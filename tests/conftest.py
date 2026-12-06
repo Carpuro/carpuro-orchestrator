@@ -12,6 +12,11 @@ FAKE = str(Path(__file__).with_name("fake_agent.py"))
 @pytest.fixture(autouse=True)
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("NEXO_HOME", str(tmp_path / "nexo-home"))
+    monkeypatch.delenv("ORCH_HOME", raising=False)
+    # Belt and braces: no test may touch the real home folder (state, memory, vault index).
+    fake_home = tmp_path / "home"
+    fake_home.mkdir(exist_ok=True)
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
     fake = agents.Agent(
         "fake",
         sys.executable,

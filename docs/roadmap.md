@@ -38,6 +38,13 @@
 - Desktop app: every background process starts hidden (no terminal pop-ups); picks the next free port if the
   usual one is held by something that is not a working Nexo
 
+## v0.8 (done)
+- Context engine and tab: knowledge graph, industry layer model, temporal facts, per-project
+  budgeted context packs injected into worker and planner prompts, automatic outcome notes
+- Connections: MCP servers and API tokens (Windows Credential Manager), scoping, per-agent
+  resolution, redaction, import from Claude Desktop / Claude Code / Codex
+- Tests fully isolated from the real home folder
+
 ## Next
 1. **Recover orphaned tasks**: mark tasks left running by a stopped server; `nexo run --detach` and batch files
 2. **Routing rules**: pick roles per task type automatically from the scoreboard

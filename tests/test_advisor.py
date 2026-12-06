@@ -79,7 +79,11 @@ def test_vague_task_suggests_planner_specific_does_not(repo):
     assert items(advisor.local(specific, str(repo)))["use_planner"]["value"] is False
 
 
-def test_ai_output_is_validated_field_by_field(repo):
+def test_ai_output_is_validated_field_by_field(repo, monkeypatch):
+    from dataclasses import replace
+
+    from nexo import agents
+    monkeypatch.setitem(agents.AGENTS, "codex", replace(agents.AGENTS["codex"], models=lambda: ["gpt-6.1-sol"]))
     draft = advisor.local("Fix the bug in totals", str(repo))
     snap = availability.snapshot()
     raw = {

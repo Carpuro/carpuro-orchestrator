@@ -82,6 +82,34 @@ Login failures and unpicked compare runs are not scored. A candidate needs 3+ re
 **Benchmark**: small coding tasks judged by hidden tests the worker never sees (one round, no reviewer,
 throwaway repo). Pick candidates (agent × model) and tasks on the Models page; results feed the scoreboard.
 
+## Context (what agents know)
+
+The **Context** tab shows a knowledge graph of your projects, memory notes, global rules,
+decisions, tasks and agents, plus the industry layer model Nexo follows:
+
+1. **Global rules**: `~/.claude/CLAUDE.md`, `~/AGENTS.md`, global facts
+2. **Project brief**: the repo's `AGENTS.md` → `CLAUDE.md` → `README.md`
+3. **Decisions & facts**: temporal (replacing one keeps history, like Zep/Graphiti)
+4. **Related memory**: your Claude memory notes that mention the project, linked by `[[links]]`
+5. **Recent outcomes**: every finished task writes a one-line outcome (structured note-taking)
+6. **Budgeted prompt**: the pack is trimmed to a token budget, lowest layers first
+
+Clicking a project shows the exact pack workers and the planner receive. Turn it off per task
+with "Include project context" in New task. Files are read in place, never copied.
+
+## Connections (what agents can use)
+
+The **Connections** tab registers MCP servers and API tokens once, scoped to all projects or
+to specific repos. New task → **Tools & access** picks what the worker gets (reviewers get nothing).
+
+- Tokens are stored only in **Windows Credential Manager**; Nexo keeps names, never values.
+- A run gets tokens as environment variables; values are replaced with `••••` in all logs.
+- Claude gets MCP servers through a temporary `--mcp-config` file (deleted after the run);
+  Codex through `-c mcp_servers.*` overrides (HTTP tokens via `bearer_token_env_var`).
+  Kimi's CLI has no MCP option, so it gets tokens only.
+- **Import** servers already configured in Claude Desktop, Claude Code or Codex; inline
+  tokens move into Credential Manager during import.
+
 ## Desktop app
 
 ```powershell

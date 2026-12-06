@@ -316,6 +316,28 @@
   .addfact .row { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; }
   h5.sec { margin: 16px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--ink-3); }
 
+  /* ---------- connections ---------- */
+  .conn-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 14px; max-width: 1400px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+  .card h3 { margin: 0 0 2px; font-size: 15px; display: flex; gap: 8px; align-items: center; }
+  .card .why { color: var(--ink-3); font-size: 12px; margin: 0 0 10px; }
+  .item { border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; margin-bottom: 8px; background: var(--bg); }
+  .item .top { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .item .top b { font-size: 13px; }
+  .item .sub { font: 11.5px var(--mono); color: var(--ink-3); margin-top: 3px; overflow-wrap: anywhere; }
+  .item .acts { margin-left: auto; display: flex; gap: 4px; }
+  .secure { font-size: 12px; color: var(--ink-2); background: var(--ok-bg); border-radius: 8px; padding: 8px 10px; margin-bottom: 12px; }
+  .secure b { color: var(--ok); }
+  .formgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+  .formgrid .full { grid-column: 1 / -1; }
+  .checks { display: flex; gap: 10px; flex-wrap: wrap; font-size: 13px; }
+  .checks label { display: inline-flex; gap: 5px; align-items: center; margin: 0; font-weight: 400; color: var(--ink); }
+  .checks input { width: auto; }
+  select[multiple] { min-height: 90px; }
+  .access-list { display: flex; flex-direction: column; gap: 5px; }
+  .access-list label { display: flex; gap: 8px; align-items: center; margin: 0; font-weight: 400; color: var(--ink); font-size: 13px; }
+  .access-list input { width: auto; }
+
   /* ---------- agent dialog ---------- */
   .ag-head { display: flex; gap: 14px; align-items: center; margin-bottom: 14px; }
   .ag-head h3 { margin: 0; }
@@ -354,6 +376,7 @@
     <button id="navTasks" class="on">Tasks</button>
     <button id="navModels">Models</button>
     <button id="navContext">Context</button>
+    <button id="navConn">Connections</button>
   </nav>
   <div class="agents" id="agents"></div>
   <div class="spacer"></div>
@@ -369,6 +392,8 @@
 </main>
 
 <section class="models" id="modelsView" hidden></section>
+
+<section class="models" id="connView" hidden></section>
 
 <section class="ctx" id="contextView" hidden>
   <details class="howto" id="ctxHow">
@@ -460,6 +485,9 @@
           <button type="button" data-v="edit" class="on" title="Claude: acceptEdits · Codex: workspace sandbox">Edit files</button>
           <button type="button" data-v="auto" title="Claude: auto mode (runs tests/builds) · Codex: + network access">Edit + run commands</button>
         </div>
+
+        <div class="lbl">Tools & access <small>· MCP servers and API tokens in scope for this repo (worker only)</small></div>
+        <div class="access-list" id="cAccess"><span class="muted">Nothing configured. Add servers and tokens in Connections.</span></div>
 
         <details class="adv" id="cAdv">
           <summary>Limits & automation</summary>
@@ -934,6 +962,25 @@ function updateSummary() {
   scheduleAdvice();
 }
 
+async function loadAccess() {
+  const box = $("cAccess");
+  try {
+    const a = await api(`/api/access?repo=${encodeURIComponent(repoValue())}`);
+    box.replaceChildren();
+    if (!a.mcp.length && !a.secrets.length) { box.append(el("span", "muted", "Nothing in scope. Add MCP servers and API tokens in Connections.")); return; }
+    for (const m of a.mcp) {
+      const l = el("label"); const cb = el("input"); cb.type = "checkbox"; cb.checked = true; cb.dataset.mcp = m.name;
+      const who = el("span", "pair"); for (const ag of m.agents) who.append(logo(ag, "sm"));
+      l.append(cb, el("span", "chip", "MCP"), el("b", null, m.name), el("span", "muted", m.description || m.type), who); box.append(l);
+    }
+    for (const t of a.secrets) {
+      const l = el("label"); const cb = el("input"); cb.type = "checkbox"; cb.checked = true; cb.dataset.secret = t.name;
+      l.append(cb, el("span", "chip", "token"), el("b", null, t.name), el("span", "muted mono", `$${t.env}`)); box.append(l);
+    }
+    box.append(el("span", "muted", "Kimi gets tokens only (its CLI has no MCP option). Reviewers get nothing."));
+  } catch (e) { box.replaceChildren(el("span", "muted", e.message)); }
+}
+
 async function loadContextInfo() {
   const info = $("cContextInfo"); info.textContent = "";
   try {
@@ -953,6 +1000,7 @@ async function loadBranches() {
     $("cErr").textContent = "";
   } catch (e) { $("cErr").textContent = e.message; }
   loadContextInfo();
+  loadAccess();
 }
 
 function repoValue() { return $("cRepo").value === "__custom" ? $("cRepoCustom").value.trim() : $("cRepo").value; }
@@ -1047,6 +1095,8 @@ function initComposer() {
           max_rounds: Number($("cRounds").value) || 3, timeout_min: Number($("cTimeout").value) || 30,
           auto_merge: $("cAutoMerge").checked, reviewer_effort: composer.reviewerOpts.effort,
           planner: composer.planner, context: $("cContext").checked,
+          mcp: [...document.querySelectorAll("#cAccess input[data-mcp]:checked")].map(i => i.dataset.mcp),
+          secrets: [...document.querySelectorAll("#cAccess input[data-secret]:checked")].map(i => i.dataset.secret),
         },
       });
       $("composer").close();
@@ -1696,17 +1746,206 @@ async function renderProjectSide(side, n) {
   side.append(el("h5", "sec", "Connections"), linkList(n.id));
 }
 
+/* ---------------- connections view ---------------- */
+let connRepos = [];
+
+async function loadConnections() {
+  const root = $("connView");
+  let data;
+  try { [data, connRepos] = await Promise.all([api("/api/connections"), api("/api/repos").then(r => r.all)]); }
+  catch (e) { root.replaceChildren(el("div", "err", e.message)); return; }
+  root.replaceChildren();
+  root.append(el("h2", null, "Connections"),
+    el("p", "intro", "Give agents tools (MCP servers) and credentials (API tokens) per project. A task only gets what is in scope for its repo and ticked in New task; reviewers get nothing."));
+  const sec = el("div", "secure");
+  sec.append(el("b", null, "🔒 How tokens are protected: "),
+    "values are stored only in Windows Credential Manager (never in Nexo's files), are never shown again after saving, reach an agent only as environment variables for that run, and are replaced with •••• in every log.");
+  root.append(sec);
+  const grid = el("div", "conn-grid"); root.append(grid);
+  grid.append(mcpCard(data), tokenCard(data), discoverCard(data));
+}
+
+function scopeText(scope) { return scope === "all" ? "all projects" : scope.map(s => s.split(/[\\/]/).pop()).join(", "); }
+
+function scopeSelect(current) {
+  const wrap = el("div");
+  const mode = el("select"); mode.append(new Option("All projects", "all"), new Option("Only selected projects", "some"));
+  const multi = el("select"); multi.multiple = true;
+  for (const r of connRepos) multi.append(new Option(r.split(/[\\/]/).pop(), r));
+  if (current && current !== "all") { mode.value = "some"; for (const o of multi.options) o.selected = current.some(c => c.toLowerCase() === o.value.toLowerCase()); }
+  multi.hidden = mode.value === "all";
+  mode.onchange = () => { multi.hidden = mode.value === "all"; };
+  wrap.append(mode, multi);
+  wrap.value = () => mode.value === "all" ? "all" : [...multi.selectedOptions].map(o => o.value);
+  return wrap;
+}
+
+function mcpCard(data) {
+  const card = el("div", "card");
+  card.append(el("h3", null, "🧩 MCP servers"), el("p", "why", "Tools agents can call: GitHub, databases, browsers, Jira… Claude gets them via --mcp-config, Codex via config overrides. Kimi's CLI has no MCP option."));
+  const list = el("div"); card.append(list);
+  const names = Object.keys(data.mcp);
+  if (!names.length) list.append(el("div", "muted", "No servers yet. Add one below or import from your other tools."));
+  for (const name of names) {
+    const s = data.mcp[name];
+    const it = el("div", "item"); const top = el("div", "top");
+    const who = el("span", "pair"); for (const a of s.agents) who.append(logo(a, "sm"));
+    top.append(el("b", null, name), el("span", "chip", s.type), who, el("span", "muted", scopeText(s.scope)));
+    if (!s.enabled) top.append(el("span", "pill s-idle", "disabled"));
+    const acts = el("span", "acts");
+    const edit = el("button", "btn sm ghost", "Edit"); edit.onclick = () => fillMcpForm(name, s);
+    const del = el("button", "btn sm bad", "Delete");
+    del.onclick = async () => { if (!confirm(`Delete MCP server '${name}'?`)) return; await post(`/api/mcp/${name}/delete`); toast("Deleted"); loadConnections(); };
+    acts.append(edit, del); top.append(acts); it.append(top);
+    it.append(el("div", "sub", s.type === "http" ? s.url + (s.bearer_secret ? `  · bearer: ${s.bearer_secret}` : "") :
+      [s.command, ...(s.args || [])].join(" ") + (Object.keys(s.env || {}).length ? `  · env: ${Object.entries(s.env).map(([k, v]) => `${k}=${v}`).join(" ")}` : "")));
+    if (s.description) it.append(el("div", "muted", s.description));
+    list.append(it);
+  }
+  card.append(el("h5", "sec", "Add or edit a server"), mcpForm(data));
+  return card;
+}
+
+let mcpFormRefs = null;
+function mcpForm(data) {
+  const f = el("div", "formgrid");
+  const name = el("input"); name.placeholder = "github";
+  const type = el("select"); type.append(new Option("stdio (command)", "stdio"), new Option("HTTP (URL)", "http"));
+  const command = el("input"); command.placeholder = "npx"; command.className = "mono";
+  const args = el("textarea"); args.placeholder = "-y\n@modelcontextprotocol/server-github"; args.className = "mono"; args.rows = 3;
+  const env = el("textarea"); env.placeholder = "GITHUB_PERSONAL_ACCESS_TOKEN=${secret:github}"; env.className = "mono"; env.rows = 2;
+  const url = el("input"); url.placeholder = "https://mcp.example.com/mcp"; url.className = "mono";
+  const bearer = el("select"); bearer.append(new Option("No token", ""));
+  for (const t of Object.keys(data.secrets)) bearer.append(new Option(t, t));
+  const agentsBox = el("div", "checks");
+  const agentCbs = {};
+  for (const a of AGENTS) {
+    const l = el("label"); const cb = el("input"); cb.type = "checkbox"; cb.checked = data.support[a]; cb.disabled = !data.support[a];
+    agentCbs[a] = cb; l.append(cb, logo(a, "sm"), NAMES[a] + (data.support[a] ? "" : " (no MCP)")); agentsBox.append(l);
+  }
+  let scope = scopeSelect("all"); const scopeWrap = el("div"); scopeWrap.append(scope);
+  const desc = el("input"); desc.placeholder = "What this server is for";
+  const enabled = el("input"); enabled.type = "checkbox"; enabled.checked = true;
+  const enL = el("label", "toggle"); enL.append(enabled, " Enabled");
+  const save = el("button", "btn primary", "Save server");
+  const field = (lbl, node, full) => { const d = el("div", full ? "full" : ""); d.append(el("label", null, lbl), node); f.append(d); return d; };
+  field("Name", name); field("Type", type);
+  const stdioRows = [field("Command", command), field("Arguments (one per line)", args, true), field("Environment (KEY=VALUE per line; use ${secret:name} for tokens)", env, true)];
+  const httpRows = [field("URL", url, true), field("Bearer token", bearer)];
+  field("Agents", agentsBox, true); field("Projects", scopeWrap, true); field("Description", desc, true);
+  const row = el("div", "full actions"); row.append(enL, save); f.append(row);
+  const sync = () => { for (const r of stdioRows) r.hidden = type.value !== "stdio"; for (const r of httpRows) r.hidden = type.value !== "http"; };
+  type.onchange = sync; sync();
+  save.onclick = async () => {
+    const envObj = {};
+    for (const line of env.value.split("\n").map(l => l.trim()).filter(Boolean)) {
+      const i = line.indexOf("="); if (i < 1) { toast(`Bad env line: ${line}`); return; }
+      envObj[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+    }
+    const spec = { type: type.value, command: command.value, args: args.value.split("\n").map(a => a.trim()).filter(Boolean),
+      env: envObj, url: url.value, bearer_secret: bearer.value, description: desc.value, enabled: enabled.checked,
+      agents: AGENTS.filter(a => agentCbs[a].checked), scope: scope.value() };
+    try { await post("/api/mcp", { name: name.value, spec }); toast(`Saved ${name.value}`); loadConnections(); }
+    catch (e) { toast(e.message); }
+  };
+  mcpFormRefs = { name, type, command, args, env, url, bearer, agentCbs, desc, enabled, scopeWrap, sync,
+                  setScope: (v) => { scope = scopeSelect(v); scopeWrap.replaceChildren(scope); } };
+  return f;
+}
+
+function fillMcpForm(name, s) {
+  const r = mcpFormRefs; if (!r) return;
+  r.name.value = name; r.type.value = s.type; r.command.value = s.command || ""; r.args.value = (s.args || []).join("\n");
+  r.env.value = Object.entries(s.env || {}).map(([k, v]) => `${k}=${v}`).join("\n"); r.url.value = s.url || "";
+  r.bearer.value = s.bearer_secret || ""; r.desc.value = s.description || ""; r.enabled.checked = s.enabled !== false;
+  for (const a of AGENTS) if (!r.agentCbs[a].disabled) r.agentCbs[a].checked = (s.agents || []).includes(a);
+  r.setScope(s.scope); r.sync(); r.name.scrollIntoView({ behavior: "smooth", block: "center" }); r.name.focus();
+}
+
+function tokenCard(data) {
+  const card = el("div", "card");
+  card.append(el("h3", null, "🔑 API tokens"), el("p", "why", "Credentials agents and MCP servers need. Given to the worker as an environment variable; reference one in a server as ${secret:name}."));
+  const list = el("div"); card.append(list);
+  const names = Object.keys(data.secrets);
+  if (!names.length) list.append(el("div", "muted", "No tokens yet."));
+  for (const name of names) {
+    const t = data.secrets[name];
+    const it = el("div", "item"); const top = el("div", "top");
+    top.append(el("b", null, name), el("span", "mono muted", "$" + t.env), el("span", "pill s-ok", "set ✓"), el("span", "muted", scopeText(t.scope)));
+    const acts = el("span", "acts");
+    const edit = el("button", "btn sm ghost", "Edit / replace"); edit.onclick = () => fillTokenForm(name, t);
+    const del = el("button", "btn sm bad", "Delete");
+    del.onclick = async () => { if (!confirm(`Delete token '${name}' from Credential Manager? Servers that reference it will stop working.`)) return;
+      await post(`/api/secrets/${name}/delete`); toast("Deleted"); loadConnections(); };
+    acts.append(edit, del); top.append(acts); it.append(top);
+    it.append(el("div", "muted", `${t.description || ""}${t.description ? " · " : ""}updated ${ago(t.updated)}`));
+    list.append(it);
+  }
+  card.append(el("h5", "sec", "Add or replace a token"), tokenForm());
+  return card;
+}
+
+let tokenRefs = null;
+function tokenForm() {
+  const f = el("div", "formgrid");
+  const name = el("input"); name.placeholder = "github";
+  const env = el("input"); env.placeholder = "GITHUB_TOKEN"; env.className = "mono";
+  const value = el("input"); value.type = "password"; value.autocomplete = "new-password"; value.placeholder = "Paste the token (stored in Windows Credential Manager)";
+  const desc = el("input"); desc.placeholder = "What it is for (e.g. read-only repo access)";
+  let scope = scopeSelect("all"); const scopeWrap = el("div"); scopeWrap.append(scope);
+  const save = el("button", "btn primary", "Save token");
+  const field = (lbl, node, full) => { const d = el("div", full ? "full" : ""); d.append(el("label", null, lbl), node); f.append(d); };
+  field("Name", name); field("Environment variable", env); field("Value", value, true); field("Description", desc, true); field("Projects", scopeWrap, true);
+  const row = el("div", "full actions"); row.append(save); f.append(row);
+  save.onclick = async () => {
+    try {
+      await post("/api/secrets", { name: name.value, env: env.value, value: value.value, description: desc.value, scope: scope.value() });
+      value.value = ""; toast(`Saved ${name.value} to Credential Manager`); loadConnections();
+    } catch (e) { toast(e.message); }
+  };
+  tokenRefs = { name, env, value, desc, setScope: (v) => { scope = scopeSelect(v); scopeWrap.replaceChildren(scope); } };
+  return f;
+}
+
+function fillTokenForm(name, t) {
+  const r = tokenRefs; if (!r) return;
+  r.name.value = name; r.env.value = t.env; r.desc.value = t.description || ""; r.value.value = "";
+  r.value.placeholder = "Leave empty to keep the current value"; r.setScope(t.scope); r.name.focus();
+}
+
+function discoverCard(data) {
+  const card = el("div", "card");
+  card.append(el("h3", null, "📥 Found in your other tools"), el("p", "why", "MCP servers already configured for Claude Desktop, Claude Code or Codex. Importing copies the server; inline tokens move into Credential Manager."));
+  if (!data.discovered.length) card.append(el("div", "muted", "None found."));
+  for (const d of data.discovered) {
+    const it = el("div", "item"); const top = el("div", "top");
+    top.append(el("b", null, d.name), el("span", "chip", d.source), el("span", "chip", d.type));
+    if (d.inline_secrets.length) top.append(el("span", "pill s-wait", `${d.inline_secrets.length} inline token(s) → vault`));
+    const acts = el("span", "acts");
+    const imp = el("button", "btn sm" + (d.imported ? " ghost" : " primary"), d.imported ? "Imported" : "Import");
+    imp.disabled = d.imported;
+    imp.onclick = async () => { try { await post("/api/mcp/import", { source: d.source, name: d.name }); toast(`Imported ${d.name}`); loadConnections(); } catch (e) { toast(e.message); } };
+    acts.append(imp); top.append(acts); it.append(top);
+    it.append(el("div", "sub", d.type === "http" ? d.url : [d.command, ...d.args].join(" ")));
+    card.append(it);
+  }
+  return card;
+}
+
 /* ---------------- view switching ---------------- */
 function setView(v) {
   view = v;
   $("tasksView").hidden = v !== "tasks"; $("modelsView").hidden = v !== "models"; $("contextView").hidden = v !== "context";
-  for (const [id, name] of [["navTasks", "tasks"], ["navModels", "models"], ["navContext", "context"]]) $(id).classList.toggle("on", v === name);
+  $("connView").hidden = v !== "connections";
+  for (const [id, name] of [["navTasks", "tasks"], ["navModels", "models"], ["navContext", "context"], ["navConn", "connections"]]) $(id).classList.toggle("on", v === name);
+  if (v === "connections") loadConnections();
   if (v === "models") loadBoard();
   if (v === "context") loadContext();
 }
 $("navTasks").onclick = () => setView("tasks");
 $("navModels").onclick = () => setView("models");
 $("navContext").onclick = () => setView("context");
+$("navConn").onclick = () => setView("connections");
 $("newBtn").onclick = openComposer;
 document.addEventListener("keydown", (e) => {
   if (e.key.toLowerCase() === "n" && !e.ctrlKey && !e.metaKey && !e.altKey && !document.querySelector("dialog[open]")
