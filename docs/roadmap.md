@@ -6,8 +6,14 @@
 - CLI: run, ls, show, approve, revise, reject, agents
 - Smoke-tested on Windows: Claude and Codex as worker and reviewer, two tasks in parallel
 
+## v0.2 (done)
+- Web dashboard (`orch ui`): task list, live streaming logs, diff and review views,
+  approve/revise/reject, new-task form; background and parallel execution
+- Local-only server with per-process token and Host check
+- Final diff archived after merge/reject
+
 ## Next
-1. **Run in background**: `orch run --detach` and parallel batches from a task file
+1. **Recover orphaned tasks**: mark tasks left running by a stopped server; `orch run --detach` and batch files
 2. **Routing rules**: config file mapping task types to worker/reviewer (docs -> kimi, review -> codex)
 3. **Per-worktree ports and env**: avoid dev-server and database collisions between tasks
 4. **Handoff notes**: worker writes a structured summary consumed by reviewer and next agent

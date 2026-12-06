@@ -66,13 +66,10 @@ def cmd_show(args) -> None:
 
 
 def cmd_decide(args, action: str) -> None:
-    row = _require(args.id)
-    if row["status"] != "awaiting_approval":
-        sys.exit(f"Task {row['id']} is '{row['status']}', not awaiting approval")
-    if action == "approve":
-        blocker = gitops.merge_blockers(Path(row["repo"]), row["base"])
-        if blocker:
-            sys.exit(f"Cannot merge yet: {blocker}")
+    try:
+        row = graph.check_decision(args.id, action)
+    except ValueError as exc:
+        sys.exit(str(exc))
     graph.resume(row["id"], action, getattr(args, "feedback", ""))
     _summary(_require(row["id"]))
 
@@ -80,6 +77,12 @@ def cmd_decide(args, action: str) -> None:
 def cmd_agents(args) -> None:
     for name, path in agents.readiness():
         print(f"{name:<7} {'OK  ' + path if path else 'MISSING'}")
+
+
+def cmd_ui(args) -> None:
+    from . import server
+
+    server.serve(args.port, open_browser=not args.no_browser)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -121,6 +124,11 @@ def main(argv: list[str] | None = None) -> None:
 
     ag = sub.add_parser("agents", help="check which agent CLIs are available")
     ag.set_defaults(func=cmd_agents)
+
+    ui = sub.add_parser("ui", help="open the local web dashboard")
+    ui.add_argument("--port", type=int, default=8765)
+    ui.add_argument("--no-browser", action="store_true")
+    ui.set_defaults(func=cmd_ui)
 
     args = p.parse_args(argv)
     args.func(args)

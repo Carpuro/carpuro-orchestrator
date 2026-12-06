@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "carpuro-orchestrator"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local orchestrator that runs Claude Code, Codex and Kimi in isolated git worktrees with review and human approval."
 requires-python = ">=3.11"
 dependencies = [
@@ -20,6 +20,9 @@ orch = "orch.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+orch = ["ui/*.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

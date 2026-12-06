@@ -158,8 +158,17 @@ def set_feedback(state: TaskState) -> TaskState:
     return {"feedback": state["decision"].get("feedback", "")}
 
 
+def _archive_diff(state: TaskState) -> None:
+    """Keep the final diff after the worktree is removed (shown by the dashboard)."""
+    wt = Path(state["worktree"])
+    if wt.exists():
+        text = gitops.diff_stat(wt, state["base"]) + "\n" + gitops.diff(wt, state["base"])
+        (config.logs_dir(state["task_id"]) / "final.diff").write_text(text, encoding="utf-8")
+
+
 def merge(state: TaskState) -> TaskState:
     repo = Path(state["repo"])
+    _archive_diff(state)
     title = state["task"].strip().splitlines()[0][:60]
     try:
         gitops.merge(repo, state["branch"], f"Merge orch task {state['task_id']}: {title}")
@@ -174,6 +183,7 @@ def merge(state: TaskState) -> TaskState:
 
 def discard(state: TaskState) -> TaskState:
     repo = Path(state["repo"])
+    _archive_diff(state)
     gitops.remove_worktree(repo, Path(state["worktree"]))
     gitops.delete_branch(repo, state["branch"])
     store.update(state["task_id"], status="rejected")
@@ -224,24 +234,38 @@ def _thread(task_id: str) -> dict:
     return {"configurable": {"thread_id": task_id}}
 
 
-def start(task: str, repo: Path, agent: str, reviewer: str | None, base: str | None = None) -> str:
-    """Create a task and run it until it pauses for approval or finishes."""
+def create(task: str, repo: Path, agent: str, reviewer: str | None, base: str | None = None) -> str:
+    """Validate inputs and register a queued task. Returns its id."""
+    if not task.strip():
+        raise ValueError("Task text is empty")
     agents.get(agent)
     if reviewer:
         agents.get(reviewer)
-    repo = gitops.repo_root(repo)
+    repo = gitops.repo_root(Path(repo))
     base = base or gitops.current_branch(repo)
     task_id = store.new_id()
-    branch = f"orch/{task_id}"
-    worktree = config.worktrees_dir() / f"{repo.name}-{task_id}"
     store.create(
-        id=task_id, task=task, repo=str(repo), base=base, branch=branch,
-        worktree=str(worktree), agent=agent, reviewer=reviewer,
+        id=task_id, task=task, repo=str(repo), base=base, branch=f"orch/{task_id}",
+        worktree=str(config.worktrees_dir() / f"{repo.name}-{task_id}"),
+        agent=agent, reviewer=reviewer,
     )
+    return task_id
+
+
+def start(task: str, repo: Path, agent: str, reviewer: str | None, base: str | None = None) -> str:
+    """Create a task and run it until it pauses for approval or finishes."""
+    task_id = create(task, repo, agent, reviewer, base)
+    execute(task_id)
+    return task_id
+
+
+def execute(task_id: str) -> None:
+    """Run a queued task until it pauses for approval or finishes."""
+    row = store.get(task_id)
     initial: TaskState = {
-        "task_id": task_id, "task": task, "repo": str(repo), "base": base,
-        "branch": branch, "worktree": str(worktree), "agent": agent, "reviewer": reviewer,
+        key: row[key] for key in ("task", "repo", "base", "branch", "worktree", "agent", "reviewer")
     }
+    initial["task_id"] = task_id
     saver = _saver()
     try:
         build(saver).invoke(initial, _thread(task_id))
@@ -250,7 +274,22 @@ def start(task: str, repo: Path, agent: str, reviewer: str | None, base: str | N
         raise
     finally:
         saver.conn.close()
-    return task_id
+
+
+def check_decision(task_id: str, action: str) -> sqlite3.Row:
+    """Validate that a task can take this decision now. Raises ValueError if not."""
+    if action not in ("approve", "reject", "revise"):
+        raise ValueError(f"Unknown action '{action}'")
+    row = store.get(task_id)
+    if row is None:
+        raise ValueError(f"No task matching '{task_id}'")
+    if row["status"] != "awaiting_approval":
+        raise ValueError(f"Task {row['id']} is '{row['status']}', not awaiting approval")
+    if action == "approve":
+        blocker = gitops.merge_blockers(Path(row["repo"]), row["base"])
+        if blocker:
+            raise ValueError(f"Cannot merge yet: {blocker}")
+    return row
 
 
 def resume(task_id: str, action: str, feedback: str = "") -> None:

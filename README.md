@@ -38,6 +38,22 @@ orch revise <id> "Also add a test"            # run the worker again with feedba
 orch reject <id>                              # drop the branch and worktree
 ```
 
+## Dashboard
+
+```powershell
+orch ui            # opens http://127.0.0.1:8765/
+```
+
+Start tasks, watch worker and reviewer logs stream live, read the colored diff
+and the review verdict, and approve, revise (with feedback) or reject from the
+browser. Tasks started from the dashboard run in the background, several at
+once. The final diff is kept after a merge or reject.
+
+The server listens on 127.0.0.1 only, rejects non-local Host headers, and every
+API call needs a random per-process token embedded in the page, so other
+websites cannot start agents. Tasks running when the server stops are left in
+their current status.
+
 The base branch defaults to the repo's current branch. `approve` refuses to merge
 if the base repo is on another branch or has uncommitted tracked changes.
 

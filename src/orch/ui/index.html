@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>orch · dashboard</title>
+<style>
+  :root {
+    --bg: #f6f5f1; --panel: #ffffff; --panel-2: #efede7; --line: #dedad0;
+    --ink: #1d1c1a; --ink-2: #5f5b52; --ink-3: #8f8a7e;
+    --accent: #2f5bd3; --accent-ink: #ffffff;
+    --ok: #1f7a4a; --ok-bg: #e2f2e8; --warn: #9a5b00; --warn-bg: #fbeed5;
+    --bad: #b3261e; --bad-bg: #fbe3e1; --run: #2f5bd3; --run-bg: #e3eafb;
+    --add: #e3f4e6; --add-ink: #1f6b3a; --del: #fbe6e4; --del-ink: #a3241c; --hunk: #6b5fb3;
+    --mono: "Cascadia Code", "JetBrains Mono", Consolas, ui-monospace, monospace;
+    --sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141413; --panel: #1c1c1a; --panel-2: #24231f; --line: #34332d;
+      --ink: #ecebe6; --ink-2: #b2aea3; --ink-3: #7d796f;
+      --accent: #7c9cff; --accent-ink: #10131c;
+      --ok: #6fd39b; --ok-bg: #18301f; --warn: #f0b45a; --warn-bg: #33270f;
+      --bad: #ff8a80; --bad-bg: #3a1a18; --run: #8fabff; --run-bg: #1b2440;
+      --add: #16301f; --add-ink: #8fe0ad; --del: #3a1a19; --del-ink: #ffa39b; --hunk: #b7aaff;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { background: var(--bg); color: var(--ink); font: 14px/1.45 var(--sans); }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  .mono { font-family: var(--mono); }
+
+  header {
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+    padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel);
+  }
+  .brand { font-family: var(--mono); font-weight: 600; letter-spacing: .02em; }
+  .brand span { color: var(--ink-3); font-weight: 400; }
+  .agents { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 999px;
+    border: 1px solid var(--line); font-size: 12px; color: var(--ink-2); background: var(--panel-2);
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); }
+  .dot.ok { background: var(--ok); } .dot.bad { background: var(--bad); }
+  .spacer { flex: 1; }
+
+  .btn {
+    border: 1px solid var(--line); background: var(--panel); border-radius: 8px;
+    padding: 6px 12px; cursor: pointer;
+  }
+  .btn:hover { border-color: var(--ink-3); }
+  .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+  .btn.ok { background: var(--ok); color: var(--panel); border-color: var(--ok); font-weight: 600; }
+  .btn.bad { color: var(--bad); border-color: var(--bad); }
+  .btn:disabled { opacity: .5; cursor: not-allowed; }
+
+  main { display: grid; grid-template-columns: minmax(280px, 380px) 1fr; height: calc(100% - 57px); }
+  .list { border-right: 1px solid var(--line); overflow: auto; }
+  .list-head {
+    display: flex; justify-content: space-between; align-items: baseline;
+    padding: 12px 16px 6px; color: var(--ink-3); font-size: 12px; text-transform: uppercase; letter-spacing: .06em;
+  }
+  .task {
+    display: block; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line);
+    background: transparent; padding: 10px 16px; cursor: pointer;
+  }
+  .task:hover { background: var(--panel-2); }
+  .task.sel { background: var(--panel); box-shadow: inset 3px 0 0 var(--accent); }
+  .task .t { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 4px; }
+  .task .m { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--ink-3); }
+
+  .pill { font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
+  .s-run { color: var(--run); background: var(--run-bg); }
+  .s-wait { color: var(--warn); background: var(--warn-bg); }
+  .s-ok { color: var(--ok); background: var(--ok-bg); }
+  .s-bad { color: var(--bad); background: var(--bad-bg); }
+  .s-idle { color: var(--ink-2); background: var(--panel-2); }
+  .pulse::before { content: "● "; animation: pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .25; } }
+
+  .detail { overflow: auto; padding: 20px 24px 40px; }
+  .empty { color: var(--ink-3); margin-top: 18vh; text-align: center; }
+  .d-head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 4px; }
+  .d-head h2 { margin: 0; font: 600 18px var(--mono); }
+  .meta { color: var(--ink-2); font-size: 13px; margin-bottom: 14px; }
+  .meta b { color: var(--ink); font-weight: 600; }
+  .tasktext {
+    white-space: pre-wrap; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; padding: 12px 14px; margin-bottom: 14px;
+  }
+  .note { color: var(--bad); font-size: 13px; margin: -6px 0 14px; white-space: pre-wrap; }
+
+  .decide {
+    border: 1px solid var(--warn); background: var(--warn-bg); border-radius: 10px;
+    padding: 12px 14px; margin-bottom: 16px;
+  }
+  .decide p { margin: 0 0 10px; color: var(--warn); font-weight: 600; }
+  .decide .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-start; }
+  .decide textarea { flex: 1 1 260px; min-height: 38px; resize: vertical; }
+
+  .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin-bottom: 0; }
+  .tab {
+    border: 0; background: transparent; padding: 8px 14px; cursor: pointer; color: var(--ink-2);
+    border-bottom: 2px solid transparent; margin-bottom: -1px;
+  }
+  .tab.on { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
+  pre.code {
+    margin: 0; background: var(--panel); border: 1px solid var(--line); border-top: 0;
+    border-radius: 0 0 10px 10px; padding: 12px 0; overflow: auto; max-height: 62vh;
+    font: 12.5px/1.5 var(--mono);
+  }
+  pre.code span { display: block; padding: 0 14px; white-space: pre; }
+  .l-add { background: var(--add); color: var(--add-ink); }
+  .l-del { background: var(--del); color: var(--del-ink); }
+  .l-hunk { color: var(--hunk); }
+  .l-file { color: var(--ink-3); }
+  .l-verdict { font-weight: 700; color: var(--accent); }
+  .stat { white-space: pre; font: 12px/1.5 var(--mono); color: var(--ink-2); margin: 0 0 12px; }
+
+  dialog {
+    border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--ink);
+    width: min(620px, calc(100vw - 32px)); padding: 20px;
+  }
+  dialog::backdrop { background: rgb(0 0 0 / .35); }
+  dialog h3 { margin: 0 0 14px; }
+  label { display: block; font-size: 12px; color: var(--ink-2); margin: 10px 0 4px; }
+  input, select, textarea {
+    width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
+  }
+  textarea { min-height: 130px; resize: vertical; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+  .err { color: var(--bad); font-size: 13px; min-height: 18px; margin-top: 8px; }
+  .toast {
+    position: fixed; bottom: 16px; right: 16px; max-width: min(420px, calc(100vw - 32px));
+    background: var(--ink); color: var(--bg); padding: 10px 14px; border-radius: 10px; opacity: 0;
+    transition: opacity .2s; pointer-events: none;
+  }
+  .toast.show { opacity: .95; }
+
+  @media (max-width: 760px) {
+    main { grid-template-columns: 1fr; height: auto; }
+    .list { border-right: 0; max-height: 40vh; }
+    .detail { padding: 16px; }
+    .grid3 { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">orch <span>/ carpuro-orchestrator</span></div>
+  <div class="agents" id="agents"></div>
+  <div class="spacer"></div>
+  <button class="btn primary" id="newBtn">+ New task</button>
+</header>
+
+<main>
+  <section class="list">
+    <div class="list-head"><span>Tasks</span><span id="count"></span></div>
+    <div id="tasks"></div>
+  </section>
+  <section class="detail" id="detail"><div class="empty">Select a task, or start a new one.</div></section>
+</main>
+
+<dialog id="newDlg">
+  <form id="newForm" method="dialog">
+    <h3>New task</h3>
+    <label for="repo">Repository (local path)</label>
+    <input id="repo" list="repos" required placeholder="C:\Users\carlo\GitHub\...">
+    <datalist id="repos"></datalist>
+    <div class="grid3">
+      <div><label for="agent">Worker</label><select id="agent"></select></div>
+      <div><label for="reviewer">Reviewer</label><select id="reviewer"></select></div>
+      <div><label for="base">Base branch</label><input id="base" placeholder="current"></div>
+    </div>
+    <label for="taskText">Task</label>
+    <textarea id="taskText" required placeholder="Describe what the agent should do…"></textarea>
+    <div class="err" id="newErr"></div>
+    <div class="actions">
+      <button type="button" class="btn" id="cancelNew">Cancel</button>
+      <button type="submit" class="btn primary" id="submitNew">Start</button>
+    </div>
+  </form>
+</dialog>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const TOKEN = "__ORCH_TOKEN__";
+const AGENTS = ["claude", "codex", "kimi"];
+const RUNNING = /^(queued|working|reviewing|approve…|reject…|revise…)/;
+const FINAL = new Set(["merged", "rejected", "no_changes", "failed", "error", "merge_failed"]);
+let tasks = [], selected = null, detail = null, tab = "diff", openLog = null;
+const drafts = {};  // feedback text per task, survives auto-refresh re-renders
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, { ...opts, headers: { "X-Orch-Token": TOKEN, "Content-Type": "application/json", ...(opts.headers || {}) } });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+function toast(msg) {
+  const t = $("toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove("show"), 3500);
+}
+
+function statusClass(t) {
+  const s = t.status;
+  if (t.running || RUNNING.test(s)) return "s-run pulse";
+  if (s === "awaiting_approval") return "s-wait";
+  if (s === "merged") return "s-ok";
+  if (["failed", "error", "merge_failed"].includes(s)) return "s-bad";
+  return "s-idle";
+}
+const label = (s) => s === "awaiting_approval" ? "needs approval" : s.replace("_", " ");
+const firstLine = (s) => (s || "").trim().split(/\r?\n/)[0];
+const ago = (iso) => {
+  const s = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (s < 60) return "just now"; if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`; return `${Math.floor(s / 86400)}d ago`;
+};
+
+function renderList() {
+  const box = $("tasks"); box.replaceChildren();
+  $("count").textContent = tasks.length ? `${tasks.filter(t => t.status === "awaiting_approval").length} need approval · ${tasks.length}` : "";
+  if (!tasks.length) { box.append(el("div", "empty", "No tasks yet.")); return; }
+  for (const t of tasks) {
+    const b = el("button", "task" + (t.id === selected ? " sel" : ""));
+    b.append(el("span", "t", firstLine(t.task)));
+    const m = el("span", "m");
+    m.append(el("span", "pill " + statusClass(t), label(t.status)), el("span", "mono", t.id),
+             el("span", null, `${t.agent}${t.reviewer ? " → " + t.reviewer : ""}`), el("span", null, ago(t.updated_at)));
+    b.append(m);
+    b.onclick = () => { selected = t.id; tab = "diff"; openLog = null; renderList(); loadDetail(); };
+    box.append(b);
+  }
+}
+
+function diffView(text) {
+  const pre = el("pre", "code");
+  if (!text) { pre.append(el("span", "l-file", "No diff (worktree removed after merge/reject, or no changes).")); return pre; }
+  for (const line of text.split("\n")) {
+    let cls = null;
+    if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("diff ") || line.startsWith("index ")) cls = "l-file";
+    else if (line.startsWith("+")) cls = "l-add";
+    else if (line.startsWith("-")) cls = "l-del";
+    else if (line.startsWith("@@")) cls = "l-hunk";
+    pre.append(el("span", cls, line || " "));
+  }
+  return pre;
+}
+
+function textView(text, highlightVerdict) {
+  const pre = el("pre", "code");
+  for (const line of (text || "").split("\n")) {
+    pre.append(el("span", highlightVerdict && /VERDICT:/i.test(line) ? "l-verdict" : null, line || " "));
+  }
+  return pre;
+}
+
+function renderDetail() {
+  const box = $("detail"); box.replaceChildren();
+  const d = detail;
+  if (!d) { box.append(el("div", "empty", "Select a task, or start a new one.")); return; }
+
+  const head = el("div", "d-head");
+  head.append(el("h2", null, d.id), el("span", "pill " + statusClass(d), label(d.status)));
+  if (d.verdict) head.append(el("span", "pill " + (d.verdict === "APPROVE" ? "s-ok" : d.verdict === "CHANGES" ? "s-bad" : "s-idle"), "review: " + d.verdict.toLowerCase()));
+  box.append(head);
+
+  const meta = el("div", "meta");
+  meta.append("Worker ", el("b", null, d.agent), " · reviewer ", el("b", null, d.reviewer || "none"),
+              " · ", el("span", "mono", `${d.base} ← ${d.branch}`), " · ", el("span", "mono", d.repo));
+  box.append(meta);
+  box.append(el("div", "tasktext", d.task.trim()));
+  if (d.note) box.append(el("div", "note", d.note));
+
+  if (d.status === "awaiting_approval" && !d.running) box.append(decisionBox(d));
+
+  const reviews = d.logs.filter(l => l.name.startsWith("review-"));
+  const tabs = el("div", "tabs");
+  for (const [key, name] of [["diff", "Diff"], ["review", `Review${reviews.length ? "" : " (none)"}`], ["logs", `Logs (${d.logs.length})`]]) {
+    const b = el("button", "tab" + (tab === key ? " on" : ""), name);
+    b.onclick = () => { tab = key; renderDetail(); };
+    tabs.append(b);
+  }
+  box.append(tabs);
+
+  if (tab === "diff") {
+    if (d.diff_stat) box.append(el("pre", "stat", d.diff_stat));
+    box.append(diffView(d.diff));
+  } else if (tab === "review") {
+    box.append(reviews.length ? textView(reviews[reviews.length - 1].text, true) : textView("No reviewer for this task."));
+  } else {
+    const names = el("div", "tabs");
+    const current = openLog && d.logs.find(l => l.name === openLog) ? openLog : (d.logs.at(-1) || {}).name;
+    for (const l of d.logs) {
+      const b = el("button", "tab" + (l.name === current ? " on" : ""), l.name);
+      b.onclick = () => { openLog = l.name; renderDetail(); };
+      names.append(b);
+    }
+    box.append(names);
+    const log = d.logs.find(l => l.name === current);
+    box.append(textView(log ? log.text : "No logs yet."));
+  }
+}
+
+function decisionBox(d) {
+  const wrap = el("div", "decide");
+  wrap.append(el("p", null, "Waiting for your decision"));
+  const row = el("div", "row");
+  const fb = el("textarea"); fb.placeholder = "Feedback for the worker (needed for Revise)…"; fb.rows = 1;
+  fb.value = drafts[d.id] || "";
+  fb.oninput = () => { drafts[d.id] = fb.value; };
+  const approve = el("button", "btn ok", "Approve & merge");
+  const revise = el("button", "btn", "Revise");
+  const reject = el("button", "btn bad", "Reject");
+  const act = async (action) => {
+    if (action === "reject" && !confirm("Reject and delete this branch and worktree?")) return;
+    for (const b of [approve, revise, reject]) b.disabled = true;
+    try {
+      await api(`/api/tasks/${d.id}/${action}`, { method: "POST", body: JSON.stringify({ feedback: fb.value }) });
+      delete drafts[d.id];
+      toast(`${action} sent for ${d.id}`);
+      await refresh();
+    } catch (e) { toast(e.message); for (const b of [approve, revise, reject]) b.disabled = false; }
+  };
+  approve.onclick = () => act("approve");
+  revise.onclick = () => fb.value.trim() ? act("revise") : (fb.focus(), toast("Write feedback for the worker first."));
+  reject.onclick = () => act("reject");
+  row.append(fb, approve, revise, reject);
+  wrap.append(row);
+  return wrap;
+}
+
+async function loadDetail() {
+  if (!selected) { detail = null; renderDetail(); return; }
+  try { detail = await api(`/api/tasks/${selected}`); } catch (e) { detail = null; }
+  // Keep the feedback box and scroll position stable while the user is deciding.
+  if (document.activeElement && document.activeElement.closest(".decide")) return;
+  renderDetail();
+}
+
+async function refresh() {
+  try { tasks = await api("/api/tasks"); renderList(); } catch (e) { toast("Server unreachable: " + e.message); return; }
+  const cur = tasks.find(t => t.id === selected);
+  if (cur && (!detail || detail.updated_at !== cur.updated_at || detail.running !== cur.running || !FINAL.has(cur.status))) await loadDetail();
+}
+
+async function loadAgents() {
+  const list = await api("/api/agents");
+  const box = $("agents"); box.replaceChildren();
+  for (const a of list) {
+    const c = el("span", "chip"); c.title = a.path || "not on PATH";
+    c.append(el("span", "dot " + (a.path ? "ok" : "bad")), a.name);
+    box.append(c);
+  }
+}
+
+function fillSelects() {
+  const agent = $("agent"), reviewer = $("reviewer");
+  for (const a of AGENTS) { agent.append(new Option(a, a)); reviewer.append(new Option(a, a)); }
+  reviewer.append(new Option("none", ""));
+  reviewer.value = "codex";
+}
+
+$("newBtn").onclick = async () => {
+  $("newErr").textContent = "";
+  try {
+    const repos = await api("/api/repos");
+    $("repos").replaceChildren(...repos.map(r => new Option(r)));
+    if (!$("repo").value && repos[0]) $("repo").value = repos[0];
+  } catch (e) {}
+  $("newDlg").showModal(); $("taskText").focus();
+};
+$("cancelNew").onclick = () => $("newDlg").close();
+$("newForm").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const btn = $("submitNew"); btn.disabled = true; $("newErr").textContent = "";
+  try {
+    const res = await api("/api/tasks", { method: "POST", body: JSON.stringify({
+      repo: $("repo").value.trim(), agent: $("agent").value, reviewer: $("reviewer").value,
+      base: $("base").value.trim(), task: $("taskText").value }) });
+    $("newDlg").close(); $("taskText").value = "";
+    selected = res.id; tab = "logs"; toast(`Task ${res.id} started`);
+    await refresh();
+  } catch (e) { $("newErr").textContent = e.message; }
+  finally { btn.disabled = false; }
+};
+
+fillSelects();
+loadAgents().catch(() => {});
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>

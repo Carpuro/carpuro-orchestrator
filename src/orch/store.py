@@ -76,6 +76,15 @@ def get(task_id: str) -> sqlite3.Row | None:
         ).fetchone()
 
 
+def recent_repos(limit: int = 15) -> list[str]:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT repo, MAX(created_at) AS last FROM tasks GROUP BY repo ORDER BY last DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return [r["repo"] for r in rows]
+
+
 def all_tasks(limit: int = 50) -> list[sqlite3.Row]:
     with connect() as conn:
         return conn.execute(

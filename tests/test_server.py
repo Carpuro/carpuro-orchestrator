@@ -1,0 +1,83 @@
+import json
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+import pytest
+
+from orch import server, store
+
+
+@pytest.fixture
+def base_url():
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}"
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def call(url, method="GET", body=None, token=server.TOKEN, host=None):
+    req = urllib.request.Request(url, method=method, data=json.dumps(body).encode() if body is not None else None)
+    req.add_header("Content-Type", "application/json")
+    if token:
+        req.add_header("X-Orch-Token", token)
+    if host:
+        req.add_header("Host", host)
+    try:
+        with urllib.request.urlopen(req) as res:
+            return res.status, json.loads(res.read() or b"null") if "json" in res.headers["Content-Type"] else res.read().decode()
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read())
+
+
+def wait_for(task_id, status, timeout=20):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        row = store.get(task_id)
+        if row and row["status"] == status and task_id not in server._active:
+            return row
+        time.sleep(0.1)
+    raise AssertionError(f"{task_id} never reached {status}: {store.get(task_id)['status']}")
+
+
+def test_page_embeds_token(base_url):
+    status, html = call(base_url + "/", token=None)
+    assert status == 200 and server.TOKEN in html
+
+
+def test_api_requires_token(base_url):
+    assert call(base_url + "/api/tasks", token=None)[0] == 401
+    assert call(base_url + "/api/tasks", token="wrong")[0] == 401
+
+
+def test_rejects_foreign_host(base_url):
+    assert call(base_url + "/api/tasks", host="evil.example.com")[0] == 403
+
+
+def test_create_review_and_approve_through_api(base_url, repo):
+    status, res = call(base_url + "/api/tasks", "POST",
+                       {"task": "Create hello.txt", "repo": str(repo), "agent": "fake", "reviewer": "fake"})
+    assert status == 201
+    task_id = res["id"]
+    wait_for(task_id, "awaiting_approval")
+
+    status, detail = call(f"{base_url}/api/tasks/{task_id}")
+    assert status == 200
+    assert "hello.txt" in detail["diff"]
+    assert any(log["name"].startswith("review-") for log in detail["logs"])
+
+    assert call(f"{base_url}/api/tasks/{task_id}/revise", "POST", {"feedback": ""})[0] == 400
+    assert call(f"{base_url}/api/tasks/{task_id}/approve", "POST", {})[0] == 202
+    wait_for(task_id, "merged")
+    assert (repo / "hello.txt").exists()
+    assert "hello.txt" in call(f"{base_url}/api/tasks/{task_id}")[1]["diff"]  # archived diff
+    assert call(f"{base_url}/api/tasks/{task_id}/approve", "POST", {})[0] == 400
+
+
+def test_bad_repo_is_a_400(base_url, tmp_path):
+    status, res = call(base_url + "/api/tasks", "POST",
+                       {"task": "x", "repo": str(tmp_path), "agent": "fake", "reviewer": ""})
+    assert status == 400 and "error" in res

@@ -85,37 +85,36 @@ def run(
     log_path: Path,
     timeout: int = 1800,
 ) -> RunResult:
-    """Run the agent as worker or reviewer and capture its output to a log."""
+    """Run the agent as worker or reviewer, streaming its output into a log file."""
     builder = agent.worker if role == "worker" else agent.reviewer
     argv, stdin_text = builder(prompt, cwd)
     argv = resolve(argv)
     timed_out = False
-    try:
-        proc = subprocess.run(
+    with open(log_path, "w", encoding="utf-8", errors="replace") as log:
+        log.write(f"$ {' '.join(argv[:4])} ...\n\n")
+        log.flush()
+        proc = subprocess.Popen(
             argv,
             cwd=cwd,
-            input=stdin_text,
-            capture_output=True,
+            stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=timeout,
         )
-        exit_code, output = proc.returncode, (proc.stdout or "") + (proc.stderr or "")
-    except subprocess.TimeoutExpired as exc:
-        timed_out = True
-        exit_code = -1
-        output = _text(exc.stdout) + _text(exc.stderr) + f"\n[orch] timed out after {timeout}s\n"
-    log_path.write_text(f"$ {' '.join(argv[:4])} ...\n\n{output}", encoding="utf-8")
+        if stdin_text is not None:
+            proc.stdin.write(stdin_text)
+            proc.stdin.close()
+        try:
+            exit_code = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            timed_out, exit_code = True, -1
+            log.write(f"\n[orch] timed out after {timeout}s\n")
+    output = log_path.read_text(encoding="utf-8", errors="replace").split("\n\n", 1)[-1]
     return RunResult(exit_code, output, log_path, timed_out)
-
-
-def _text(value: str | bytes | None) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
-    return value
 
 
 def readiness() -> list[tuple[str, str | None]]:
