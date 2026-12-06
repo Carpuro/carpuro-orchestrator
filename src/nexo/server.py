@@ -20,12 +20,13 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import advisor, agents, availability, bench, config, context, gitops, graph, insights, planner, roles, store
+from . import advisor, agents, availability, bench, config, connections, context, gitops, graph, insights, planner, roles, store
 
 TOKEN = secrets.token_urlsafe(24)
 MAX_LOG_CHARS = 40_000
 MAX_DIFF_CHARS = 200_000
 TASK_PATH = re.compile(r"^/api/tasks/([0-9a-f]{4,32})(?:/(approve|reject|revise))?$")
+DELETE_PATH = re.compile(r"^/api/(mcp|secrets)/([a-z0-9][a-z0-9_-]{0,40})/delete$")
 FACT_PATH = re.compile(r"^/api/context/facts/([0-9a-f]{8})$")
 AGENT_PATH = re.compile(r"^/api/agents/([a-z0-9-]{1,32})/verify$")
 LOGO_PATH = re.compile(r"^/logos/([a-z0-9-]{1,40})\.svg$")
@@ -135,10 +136,11 @@ def _detail(task_id: str) -> dict | None:
         stat, _, body = archived.read_text(encoding="utf-8", errors="replace").partition("\n\n")
         data["diff_stat"], data["diff"] = stat, body[:MAX_DIFF_CHARS]
     logs = []
+    secret_values = connections.known_values()  # live logs: never show a stored token
     if log_dir.exists():
         for path in sorted(log_dir.glob("*.log"), key=lambda p: p.stat().st_mtime):
             text = path.read_text(encoding="utf-8", errors="replace")
-            logs.append({"name": path.name, "text": text[-MAX_LOG_CHARS:]})
+            logs.append({"name": path.name, "text": connections.redact(text[-MAX_LOG_CHARS:], secret_values)})
     data["logs"] = logs
     return data
 
@@ -220,6 +222,11 @@ class Handler(BaseHTTPRequestHandler):
             })
         if path == "/api/roles":
             return self._json(200, roles.load())
+        if path == "/api/connections":
+            return self._json(200, {"mcp": connections.mcp_servers(), "secrets": connections.secrets(),
+                                    "discovered": connections.discover(), "support": connections.MCP_SUPPORT})
+        if path == "/api/access":
+            return self._json(200, connections.available((query.get("repo") or [None])[0]))
         if path == "/api/context/graph":
             return self._json(200, context.graph())
         if path == "/api/context/pack":
@@ -265,6 +272,19 @@ class Handler(BaseHTTPRequestHandler):
                 for task_id in ids:
                     _in_background(task_id, graph.execute, task_id)
                 return self._json(201, {"id": ids[0], "ids": ids})
+            if path == "/api/mcp":
+                return self._json(201, connections.save_mcp(body.get("name", ""), body.get("spec") or {}))
+            if path == "/api/mcp/import":
+                return self._json(201, connections.import_server(body.get("source", ""), body.get("name", "")))
+            if path == "/api/secrets":
+                value = body.get("value")
+                return self._json(201, connections.set_secret(body.get("name", ""), body.get("env", ""),
+                                                              value if value else None,
+                                                              body.get("description", ""), body.get("scope")))
+            removal = DELETE_PATH.match(path)
+            if removal:
+                (connections.delete_mcp if removal.group(1) == "mcp" else connections.delete_secret)(removal.group(2))
+                return self._json(200, {"deleted": removal.group(2)})
             if path == "/api/context/facts":
                 return self._json(201, context.add_fact(
                     body.get("project") or "global", body.get("kind", "decision"), body.get("text", ""),

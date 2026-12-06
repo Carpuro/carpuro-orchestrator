@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -148,18 +149,33 @@ def run(
     log_path: Path,
     timeout: int = 1800,
     opts: dict | None = None,
+    access=None,
 ) -> RunResult:
-    """Run the agent as worker or reviewer, streaming its output into a log file."""
+    """Run the agent as worker or reviewer, streaming its output into a log file.
+
+    `access` (connections.Access) adds env vars and MCP arguments for this run
+    only; its token values are redacted from the log and the returned output.
+    """
     builder = agent.worker if role == "worker" else agent.reviewer
     argv, stdin_text = builder(prompt, cwd, opts or {})
     argv = resolve(argv)
+    env = None
+    if access is not None:
+        at = 2 if len(argv) > 1 and argv[1] == "exec" else 1  # after `codex exec` / the executable
+        argv = argv[:at] + list(access.args) + argv[at:]
+        env = {**os.environ, **access.env} if access.env else None
     timed_out = False
     with open(log_path, "w", encoding="utf-8", errors="replace") as log:
-        log.write(f"$ {' '.join(argv[:4])} ...\n\n")
+        log.write(f"$ {' '.join(argv[:4])} ...\n")
+        if access is not None and (access.summary.get("mcp") or access.summary.get("env")):
+            log.write(f"[nexo] MCP: {', '.join(access.summary['mcp']) or 'none'} · "
+                      f"env: {', '.join(access.summary['env']) or 'none'}\n")
+        log.write("\n")
         log.flush()
         proc = subprocess.Popen(
             argv,
             cwd=cwd,
+            env=env,
             **HIDDEN,
             stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
             stdout=log,
@@ -178,7 +194,14 @@ def run(
             proc.wait()
             timed_out, exit_code = True, -1
             log.write(f"\n[nexo] timed out after {timeout}s\n")
-    output = log_path.read_text(encoding="utf-8", errors="replace").split("\n\n", 1)[-1]
+    full = log_path.read_text(encoding="utf-8", errors="replace")
+    if access is not None:
+        access.cleanup()
+        if access.redact:
+            for value in sorted(access.redact, key=len, reverse=True):
+                full = full.replace(value, "••••")
+            log_path.write_text(full, encoding="utf-8")
+    output = full.split("\n\n", 1)[-1]
     return RunResult(exit_code, output, log_path, timed_out)
 
 

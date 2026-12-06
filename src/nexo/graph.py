@@ -26,7 +26,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
-from . import agents, availability, config, context, gitops, store
+from . import agents, availability, config, connections, context, gitops, store
 from .proc import HIDDEN
 
 DEFAULT_MAX_ROUNDS = 3
@@ -159,6 +159,8 @@ def work(state: TaskState) -> TaskState:
         timeout=_timeout(state),
         opts={"model": state.get("model"), "effort": _opt(state, "effort"),
               "permission": _opt(state, "permission", "edit")},
+        # Tools and tokens for the worker only, and only what the task selected.
+        access=connections.resolve(state["agent"], state["repo"], _opt(state, "mcp", []), _opt(state, "secrets", [])),
     )
     availability.note_run(state["agent"], result.exit_code, result.output)
     login_error = result.exit_code != 0 and bool(availability.AUTH_ERROR.search(result.output))
