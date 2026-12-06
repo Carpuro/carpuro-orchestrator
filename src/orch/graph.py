@@ -16,7 +16,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
-from . import agents, config, gitops, store
+from . import agents, availability, config, gitops, store
 
 MAX_ROUNDS = 3
 MAX_DIFF_CHARS = 60_000
@@ -94,6 +94,7 @@ def work(state: TaskState) -> TaskState:
         Path(state["worktree"]),
         _log(state, f"worker-{round_}.log"),
     )
+    availability.note_run(state["agent"], result.exit_code, result.output)
     return {"round": round_, "worker_exit": result.exit_code}
 
 
@@ -126,6 +127,7 @@ def review(state: TaskState) -> TaskState:
         Path(state["worktree"]),
         _log(state, f"review-{state['round']}.log"),
     )
+    availability.note_run(reviewer, result.exit_code, result.output)
     matches = VERDICT_RE.findall(result.output)
     verdict = matches[-1].upper() if matches else "UNKNOWN"
     store.update(state["task_id"], verdict=verdict)

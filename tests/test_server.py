@@ -77,6 +77,31 @@ def test_create_review_and_approve_through_api(base_url, repo):
     assert call(f"{base_url}/api/tasks/{task_id}/approve", "POST", {})[0] == 400
 
 
+def test_logos_are_public_svg(base_url):
+    req = urllib.request.Request(base_url + "/logos/claude-color.svg")
+    with urllib.request.urlopen(req) as res:
+        assert res.headers["Content-Type"] == "image/svg+xml"
+        assert b"<svg" in res.read()
+    assert call(base_url + "/logos/unknown-agent.svg", token=None)[0] == 404
+    assert call(base_url + "/logos/..%2Fserver.svg", token=None)[0] != 200
+
+
+def test_agents_endpoint_reports_states(base_url):
+    status, agents_list = call(base_url + "/api/agents")
+    assert status == 200
+    assert {a["name"] for a in agents_list} == {"claude", "codex", "kimi"}
+    assert all("state" in a and "login_hint" in a for a in agents_list)
+
+
+def test_signed_out_agent_cannot_start_a_task(base_url, repo):
+    from orch import availability
+
+    availability._update("kimi", installed=True, signed_in=False)
+    status, res = call(base_url + "/api/tasks", "POST",
+                       {"task": "x", "repo": str(repo), "agent": "kimi", "reviewer": ""})
+    assert status == 400 and "signed out" in res["error"]
+
+
 def test_bad_repo_is_a_400(base_url, tmp_path):
     status, res = call(base_url + "/api/tasks", "POST",
                        {"task": "x", "repo": str(tmp_path), "agent": "fake", "reviewer": ""})

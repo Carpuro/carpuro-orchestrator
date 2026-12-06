@@ -62,6 +62,15 @@ State lives in `~/.orch` (override with `ORCH_HOME`): `orch.db` (task registry),
 
 ## Agents
 
+Availability has three levels, shown with each agent's logo in the dashboard:
+
+1. **Installed**: on PATH, with version
+2. **Signed in**: the CLI's own status command, no tokens (`claude auth status`, `codex login status`; Kimi has none)
+3. **Verified**: a tiny live prompt (`orch agents --test kimi`, or Test in the dashboard); the only check that catches an expired login
+
+A task log with a login error also marks that agent signed out, and the dashboard
+will not start a task on a signed-out agent.
+
 | Agent | Worker | Reviewer | Notes |
 | --- | --- | --- | --- |
 | claude | `claude -p --permission-mode acceptEdits` | `--permission-mode plan` | File edits only; shell commands are denied |

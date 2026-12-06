@@ -12,17 +12,46 @@ import re
 import secrets
 import threading
 import traceback
+from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from pathlib import Path
 
-from . import agents, config, gitops, graph, store
+from . import availability, config, gitops, graph, store
 
 TOKEN = secrets.token_urlsafe(24)
 MAX_LOG_CHARS = 40_000
 MAX_DIFF_CHARS = 200_000
 TASK_PATH = re.compile(r"^/api/tasks/([0-9a-f]{4,32})(?:/(approve|reject|revise))?$")
+AGENT_PATH = re.compile(r"^/api/agents/([a-z0-9-]{1,32})/verify$")
+LOGO_PATH = re.compile(r"^/logos/([a-z0-9-]{1,40})\.svg$")
+STALE_SECONDS = 600
+
+_refreshing = threading.Lock()
+
+
+def _stale(entry: dict) -> bool:
+    checked = entry.get("checked_at")
+    if not checked:
+        return True
+    return (datetime.now(timezone.utc) - datetime.fromisoformat(checked)).total_seconds() > STALE_SECONDS
+
+
+def _refresh_in_background() -> None:
+    """Run the free availability checks once at a time, off the request thread."""
+    if not _refreshing.acquire(blocking=False):
+        return
+
+    def target():
+        try:
+            availability.refresh()
+        except Exception:
+            traceback.print_exc()
+        finally:
+            _refreshing.release()
+
+    threading.Thread(target=target, daemon=True).start()
 
 # Task ids with a worker/merge thread running in this process.
 _active: set[str] = set()
@@ -119,12 +148,21 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/":
             html = resources.files("orch").joinpath("ui/index.html").read_text(encoding="utf-8")
             return self._send(200, html.replace("__ORCH_TOKEN__", TOKEN).encode("utf-8"), "text/html; charset=utf-8")
+        logo = LOGO_PATH.match(path)
+        if logo:
+            file = resources.files("orch").joinpath(f"ui/logos/{logo.group(1)}.svg")
+            if file.is_file():
+                return self._send(200, file.read_bytes(), "image/svg+xml")
+            return self._error(404, "Not found")
         if not self._authorized():
             return self._error(HTTPStatus.UNAUTHORIZED, "Missing or invalid token")
         if path == "/api/tasks":
             return self._json(200, [_row(r) for r in store.all_tasks(200)])
         if path == "/api/agents":
-            return self._json(200, [{"name": n, "path": p} for n, p in agents.readiness()])
+            snap = availability.snapshot()
+            if any(_stale(e) for e in snap.values()):
+                _refresh_in_background()
+            return self._json(200, list(snap.values()))
         if path == "/api/repos":
             return self._json(200, store.recent_repos())
         match = TASK_PATH.match(path)
@@ -144,7 +182,21 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, "Invalid JSON")
         path = self.path.split("?", 1)[0]
         try:
+            if path == "/api/agents/refresh":
+                return self._json(200, list(availability.refresh().values()))
+            agent = AGENT_PATH.match(path)
+            if agent:
+                name = agent.group(1)
+                if name not in availability.LOGIN_HINT:
+                    raise ValueError(f"Unknown agent '{name}'")
+                threading.Thread(target=availability.verify, args=(name,), daemon=True).start()
+                return self._json(202, {"name": name, "verifying": True})
             if path == "/api/tasks":
+                snap = availability.snapshot()
+                for role in ("agent", "reviewer"):
+                    name = body.get(role)
+                    if name in snap and snap[name]["state"] in ("signed_out", "missing"):
+                        raise ValueError(f"{name} is {snap[name]['state'].replace('_', ' ')}: {snap[name]['login_hint']}")
                 task_id = graph.create(
                     body.get("task", ""),
                     Path(body.get("repo") or "."),

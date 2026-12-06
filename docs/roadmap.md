@@ -12,6 +12,10 @@
 - Local-only server with per-process token and Host check
 - Final diff archived after merge/reject
 
+## v0.3 (done)
+- Agent logos (LobeHub, MIT) and three-level availability: installed, signed in, live-verified
+- Login errors in task logs mark the agent signed out; dashboard blocks signed-out agents
+
 ## Next
 1. **Recover orphaned tasks**: mark tasks left running by a stopped server; `orch run --detach` and batch files
 2. **Routing rules**: config file mapping task types to worker/reviewer (docs -> kimi, review -> codex)

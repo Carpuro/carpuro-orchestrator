@@ -38,11 +38,11 @@ def _claude_reviewer(prompt: str, cwd: Path):
 
 
 def _codex_worker(prompt: str, cwd: Path):
-    return ["codex", "exec", "--sandbox", "workspace-write", "-C", str(cwd), "-"], prompt
+    return ["codex", "exec", "--sandbox", "workspace-write", "--skip-git-repo-check", "-C", str(cwd), "-"], prompt
 
 
 def _codex_reviewer(prompt: str, cwd: Path):
-    return ["codex", "exec", "--sandbox", "read-only", "-C", str(cwd), "-"], prompt
+    return ["codex", "exec", "--sandbox", "read-only", "--skip-git-repo-check", "-C", str(cwd), "-"], prompt
 
 
 # Kimi's prompt mode rejects --yolo/--auto/--plan, so the role is set by the

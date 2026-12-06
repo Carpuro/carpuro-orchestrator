@@ -37,13 +37,41 @@
   }
   .brand { font-family: var(--mono); font-weight: 600; letter-spacing: .02em; }
   .brand span { color: var(--ink-3); font-weight: 400; }
-  .agents { display: flex; gap: 6px; flex-wrap: wrap; }
-  .chip {
-    display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 999px;
-    border: 1px solid var(--line); font-size: 12px; color: var(--ink-2); background: var(--panel-2);
+  .agents { display: flex; gap: 8px; flex-wrap: wrap; }
+  .agent {
+    display: inline-flex; align-items: center; gap: 9px; padding: 5px 12px 5px 6px; border-radius: 10px;
+    border: 1px solid var(--line); background: var(--panel-2); cursor: pointer; text-align: left;
   }
-  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); }
-  .dot.ok { background: var(--ok); } .dot.bad { background: var(--bad); }
+  .agent:hover { border-color: var(--ink-3); }
+  .agent .nm { display: block; font-weight: 600; font-size: 13px; line-height: 1.1; }
+  .agent .st { display: block; font-size: 11px; color: var(--ink-3); line-height: 1.2; }
+  .logo {
+    position: relative; flex: none; width: 26px; height: 26px; border-radius: 7px; background: #fff;
+    border: 1px solid #e4e1d8; display: grid; place-items: center;
+  }
+  .logo img { width: 18px; height: 18px; display: block; }
+  .logo.sm { width: 18px; height: 18px; border-radius: 5px; }
+  .logo.sm img { width: 12px; height: 12px; }
+  .logo.lg { width: 48px; height: 48px; border-radius: 12px; }
+  .logo.lg img { width: 32px; height: 32px; }
+  .logo .dot { position: absolute; right: -3px; bottom: -3px; border: 2px solid var(--panel-2); }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--ink-3); }
+  .a-ready { background: var(--ok); }
+  .a-signed_in { background: var(--ok); opacity: .6; }
+  .a-unverified { background: var(--warn); }
+  .a-signed_out { background: var(--bad); }
+  .a-missing { background: var(--ink-3); }
+  .a-verifying { background: var(--run); animation: pulse 1.2s ease-in-out infinite; }
+  .pair { display: inline-flex; align-items: center; gap: 3px; }
+  .ag-head { display: flex; gap: 14px; align-items: center; margin-bottom: 14px; }
+  .ag-head h3 { margin: 0; }
+  .facts { display: grid; grid-template-columns: 120px 1fr; gap: 6px 12px; font-size: 13px; margin: 0; }
+  .facts dt { color: var(--ink-3); }
+  .facts dd { margin: 0; overflow-wrap: anywhere; }
+  .hint {
+    margin-top: 14px; padding: 10px 12px; border-radius: 8px; background: var(--bad-bg); color: var(--bad); font-size: 13px;
+  }
+  .small { font-size: 12px; color: var(--ink-3); margin-top: 10px; }
   .spacer { flex: 1; }
 
   .btn {
@@ -185,6 +213,18 @@
   </form>
 </dialog>
 
+<dialog id="agentDlg">
+  <div class="ag-head" id="agHead"></div>
+  <dl class="facts" id="agFacts"></dl>
+  <div id="agHint"></div>
+  <p class="small">“Test” sends a tiny live prompt (a few tokens). It is the only check that catches an expired login.</p>
+  <div class="actions">
+    <button type="button" class="btn" id="agRecheck">Re-check all</button>
+    <button type="button" class="btn primary" id="agTest">Test now</button>
+    <button type="button" class="btn" id="agClose">Close</button>
+  </div>
+</dialog>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -192,6 +232,13 @@ const TOKEN = "__ORCH_TOKEN__";
 const AGENTS = ["claude", "codex", "kimi"];
 const RUNNING = /^(queued|working|reviewing|approve…|reject…|revise…)/;
 const FINAL = new Set(["merged", "rejected", "no_changes", "failed", "error", "merge_failed"]);
+const LOGOS = { claude: "/logos/claude-color.svg", codex: "/logos/codex-color.svg", kimi: "/logos/kimi-color.svg" };
+const NAMES = { claude: "Claude Code", codex: "Codex", kimi: "Kimi" };
+const STATE_TEXT = {
+  ready: "Ready", signed_in: "Signed in", unverified: "Not verified",
+  signed_out: "Signed out", missing: "Not installed", verifying: "Testing…",
+};
+let agentInfo = {}, openAgent = null;
 let tasks = [], selected = null, detail = null, tab = "diff", openLog = null;
 const drafts = {};  // feedback text per task, survives auto-refresh re-renders
 
@@ -226,6 +273,14 @@ const ago = (iso) => {
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`; return `${Math.floor(s / 86400)}d ago`;
 };
 
+function agentPair(t) {
+  const p = el("span", "pair");
+  p.title = `worker ${NAMES[t.agent] || t.agent}` + (t.reviewer ? `, reviewer ${NAMES[t.reviewer] || t.reviewer}` : "");
+  p.append(logo(t.agent, "sm"));
+  if (t.reviewer) p.append("→", logo(t.reviewer, "sm"));
+  return p;
+}
+
 function renderList() {
   const box = $("tasks"); box.replaceChildren();
   $("count").textContent = tasks.length ? `${tasks.filter(t => t.status === "awaiting_approval").length} need approval · ${tasks.length}` : "";
@@ -234,8 +289,8 @@ function renderList() {
     const b = el("button", "task" + (t.id === selected ? " sel" : ""));
     b.append(el("span", "t", firstLine(t.task)));
     const m = el("span", "m");
-    m.append(el("span", "pill " + statusClass(t), label(t.status)), el("span", "mono", t.id),
-             el("span", null, `${t.agent}${t.reviewer ? " → " + t.reviewer : ""}`), el("span", null, ago(t.updated_at)));
+    m.append(el("span", "pill " + statusClass(t), label(t.status)), agentPair(t), el("span", "mono", t.id),
+             el("span", null, ago(t.updated_at)));
     b.append(m);
     b.onclick = () => { selected = t.id; tab = "diff"; openLog = null; renderList(); loadDetail(); };
     box.append(b);
@@ -275,7 +330,8 @@ function renderDetail() {
   box.append(head);
 
   const meta = el("div", "meta");
-  meta.append("Worker ", el("b", null, d.agent), " · reviewer ", el("b", null, d.reviewer || "none"),
+  const who = (n) => { const s = el("span", "pair"); if (n) s.append(logo(n, "sm"), " ", el("b", null, NAMES[n] || n)); else s.append(el("b", null, "none")); return s; };
+  meta.append("Worker ", who(d.agent), " · reviewer ", who(d.reviewer),
               " · ", el("span", "mono", `${d.base} ← ${d.branch}`), " · ", el("span", "mono", d.repo));
   box.append(meta);
   box.append(el("div", "tasktext", d.task.trim()));
@@ -348,18 +404,83 @@ async function loadDetail() {
 }
 
 async function refresh() {
+  loadAgents().catch(() => {});
   try { tasks = await api("/api/tasks"); renderList(); } catch (e) { toast("Server unreachable: " + e.message); return; }
   const cur = tasks.find(t => t.id === selected);
   if (cur && (!detail || detail.updated_at !== cur.updated_at || detail.running !== cur.running || !FINAL.has(cur.status))) await loadDetail();
 }
 
+const agentState = (a) => a && a.verifying ? "verifying" : (a ? a.state : "unverified");
+
+function logo(name, size = "", withDot = false) {
+  const tile = el("span", "logo" + (size ? " " + size : ""));
+  if (LOGOS[name]) { const img = el("img"); img.src = LOGOS[name]; img.alt = ""; tile.append(img); }
+  else tile.append(el("span", "mono", name[0] || "?"));
+  if (withDot) tile.append(el("span", "dot a-" + agentState(agentInfo[name])));
+  tile.title = NAMES[name] || name;
+  return tile;
+}
+
+function renderAgents() {
+  const box = $("agents"); box.replaceChildren();
+  for (const name of AGENTS) {
+    const a = agentInfo[name];
+    const b = el("button", "agent");
+    const txt = el("span");
+    txt.append(el("span", "nm", NAMES[name]), el("span", "st", STATE_TEXT[agentState(a)]));
+    b.append(logo(name, "", true), txt);
+    b.title = a && a.auth_detail ? a.auth_detail : "";
+    b.onclick = () => { openAgent = name; renderAgentDialog(); $("agentDlg").showModal(); };
+    box.append(b);
+  }
+  if (openAgent && $("agentDlg").open) renderAgentDialog();
+  refreshSelectLabels();
+}
+
+function fmtTime(iso) { return iso ? `${new Date(iso).toLocaleString()} (${ago(iso)})` : "never"; }
+const yesNo = (v) => v === true ? "✓ yes" : v === false ? "✗ no" : "unknown";
+
+function renderAgentDialog() {
+  const name = openAgent, a = agentInfo[name] || {};
+  const head = $("agHead"); head.replaceChildren();
+  const t = el("div");
+  t.append(el("h3", null, NAMES[name]), el("span", "pill " + {
+    ready: "s-ok", signed_in: "s-ok", unverified: "s-wait", signed_out: "s-bad", missing: "s-idle", verifying: "s-run pulse",
+  }[agentState(a)], STATE_TEXT[agentState(a)]));
+  head.append(logo(name, "lg"), t);
+
+  const facts = $("agFacts"); facts.replaceChildren();
+  const row = (k, v) => facts.append(el("dt", null, k), el("dd", null, v ?? "—"));
+  row("Installed", a.installed ? "✓ yes" : "✗ not on PATH");
+  row("Version", a.version);
+  row("Path", a.path);
+  row("Signed in", yesNo(a.signed_in) + (a.auth_detail ? ` · ${a.auth_detail}` : ""));
+  row("Live test", a.verified_at ? `${a.verified ? "✓ passed" : "✗ failed"} · ${fmtTime(a.verified_at)}` : "not run yet");
+  if (a.verify_detail) row("Test output", a.verify_detail);
+  row("Last checked", fmtTime(a.checked_at));
+
+  const hint = $("agHint"); hint.replaceChildren();
+  if (a.state === "signed_out" || a.state === "unverified") {
+    hint.append(el("div", a.state === "signed_out" ? "hint" : "small",
+      a.state === "signed_out" ? `Signed out. ${a.login_hint}, then press Test now.` : `No status command for this agent. Press Test now to confirm the login.`));
+  }
+  $("agTest").disabled = !!a.verifying || !a.installed;
+}
+
 async function loadAgents() {
   const list = await api("/api/agents");
-  const box = $("agents"); box.replaceChildren();
-  for (const a of list) {
-    const c = el("span", "chip"); c.title = a.path || "not on PATH";
-    c.append(el("span", "dot " + (a.path ? "ok" : "bad")), a.name);
-    box.append(c);
+  agentInfo = Object.fromEntries(list.map(a => [a.name, a]));
+  renderAgents();
+}
+
+function refreshSelectLabels() {
+  for (const sel of [$("agent"), $("reviewer")]) {
+    for (const opt of sel.options) {
+      if (!opt.value) continue;
+      const st = agentState(agentInfo[opt.value]);
+      opt.textContent = `${NAMES[opt.value]} · ${STATE_TEXT[st].toLowerCase()}`;
+      opt.disabled = st === "signed_out" || st === "missing";
+    }
   }
 }
 
@@ -369,6 +490,23 @@ function fillSelects() {
   reviewer.append(new Option("none", ""));
   reviewer.value = "codex";
 }
+
+$("agClose").onclick = () => { $("agentDlg").close(); openAgent = null; };
+$("agTest").onclick = async () => {
+  try {
+    await api(`/api/agents/${openAgent}/verify`, { method: "POST" });
+    toast(`Testing ${NAMES[openAgent]}…`);
+    await loadAgents();
+  } catch (e) { toast(e.message); }
+};
+$("agRecheck").onclick = async () => {
+  $("agRecheck").disabled = true;
+  try {
+    const list = await api("/api/agents/refresh", { method: "POST" });
+    agentInfo = Object.fromEntries(list.map(a => [a.name, a])); renderAgents(); toast("Agents re-checked");
+  } catch (e) { toast(e.message); }
+  finally { $("agRecheck").disabled = false; }
+};
 
 $("newBtn").onclick = async () => {
   $("newErr").textContent = "";
@@ -395,7 +533,6 @@ $("newForm").onsubmit = async (ev) => {
 };
 
 fillSelects();
-loadAgents().catch(() => {});
 refresh();
 setInterval(refresh, 3000);
 </script>

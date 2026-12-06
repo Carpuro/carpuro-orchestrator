@@ -75,8 +75,17 @@ def cmd_decide(args, action: str) -> None:
 
 
 def cmd_agents(args) -> None:
-    for name, path in agents.readiness():
-        print(f"{name:<7} {'OK  ' + path if path else 'MISSING'}")
+    from . import availability
+
+    snap = availability.refresh()
+    for name in args.test or []:
+        print(f"testing {name}…")
+        snap[name] = availability.verify(name)
+    for name, a in snap.items():
+        line = f"{name:<7} {a['state']:<11} {a.get('version') or '-'}"
+        if a["state"] in ("signed_out", "unverified"):
+            line += f"   ({a['login_hint'] if a['state'] == 'signed_out' else 'run: orch agents --test ' + name})"
+        print(line)
 
 
 def cmd_ui(args) -> None:
@@ -122,7 +131,9 @@ def main(argv: list[str] | None = None) -> None:
     rev.add_argument("feedback")
     rev.set_defaults(func=lambda a: cmd_decide(a, "revise"))
 
-    ag = sub.add_parser("agents", help="check which agent CLIs are available")
+    ag = sub.add_parser("agents", help="check agent availability (installed, signed in, verified)")
+    ag.add_argument("--test", nargs="+", choices=["claude", "codex", "kimi"],
+                    help="also send a tiny live prompt to these agents (spends a few tokens)")
     ag.set_defaults(func=cmd_agents)
 
     ui = sub.add_parser("ui", help="open the local web dashboard")
