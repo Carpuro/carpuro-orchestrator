@@ -41,7 +41,7 @@ EXTRA_COLUMNS = {
     "finished_at": "TEXT",
 }
 
-FIELDS = ("status", "verdict", "note", "rounds", "check_status", "worker_seconds", "finished_at")
+FIELDS = ("status", "verdict", "note", "rounds", "check_status", "worker_seconds", "finished_at", "agent")
 
 
 def _now() -> str:

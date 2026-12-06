@@ -21,7 +21,7 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import advisor, agents, availability, bench, config, connections, context, gitops, graph, insights, planner, roles, store
+from . import advisor, agents, availability, bench, config, connections, context, gitops, graph, insights, planner, roles, store, usage
 
 TOKEN = secrets.token_urlsafe(24)
 MAX_LOG_CHARS = 40_000
@@ -224,6 +224,8 @@ class Handler(BaseHTTPRequestHandler):
             })
         if path == "/api/roles":
             return self._json(200, roles.load())
+        if path == "/api/usage":
+            return self._json(200, {"agents": usage.all_status(agents.names()), "policy": usage.policy()})
         if path == "/api/catalog":
             return self._json(200, [
                 {"name": n, "display": agents.DISPLAY_NAMES.get(n, n), "builtin": n in agents.BUILTIN,
@@ -285,6 +287,9 @@ class Handler(BaseHTTPRequestHandler):
                 for task_id in ids:
                     _in_background(task_id, graph.execute, task_id)
                 return self._json(201, {"id": ids[0], "ids": ids})
+            if path == "/api/usage-policy":
+                return self._json(200, usage.save_policy(body.get("reserve_percent", 20), body.get("conserve_percent", 70),
+                                                         body.get("fallback", True)))
             if path == "/api/custom-agents":
                 result = agents.save_custom(body.get("name", ""), body.get("spec") or {})
                 availability.refresh([result["name"]])

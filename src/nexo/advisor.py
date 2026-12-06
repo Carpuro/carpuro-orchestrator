@@ -147,7 +147,22 @@ def local(task: str, repo: str, title: str = "", current: dict | None = None) ->
         worker = None
         warnings.append("No agent is available: sign one in from the header.")
     if worker:
+        from . import usage
+
+        st = usage.status(worker["agent"])
+        if st["level"] in ("reserve", "limited"):
+            fallback = usage.pick_fallback(worker["agent"], usable)
+            if fallback:
+                why = (f"{agents.DISPLAY_NAMES.get(worker['agent'], worker['agent'])} is at {usage.describe(st)} "
+                       f"(keeping {usage.policy()['reserve_percent']}% for you), so using "
+                       f"{agents.DISPLAY_NAMES.get(fallback, fallback)} ({usage.describe(usage.status(fallback))})")
+                worker = {"agent": fallback, "model": ""}
+            else:
+                warnings.append(f"{worker['agent']} is near its usage limit ({usage.describe(st)}) and no other agent has headroom.")
         worker["effort"] = _effort_for(worker["agent"], complexity)
+        if usage.status(worker["agent"])["level"] == "conserve" and worker["effort"] in ("medium", "high"):
+            worker["effort"] = "low" if worker["effort"] == "medium" else "medium"
+            why += f"; usage {usage.describe(usage.status(worker['agent']))} → lighter effort"
         workers = [worker]
         if complexity == "high" and not best and len(usable) >= 2:
             other = next(a for a in usable if a != worker["agent"])

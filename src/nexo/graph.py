@@ -26,7 +26,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
-from . import agents, availability, config, connections, context, gitops, store
+from . import agents, availability, config, connections, context, gitops, store, usage
 from .proc import HIDDEN
 
 DEFAULT_MAX_ROUNDS = 3
@@ -163,6 +163,23 @@ def work(state: TaskState) -> TaskState:
         access=connections.resolve(state["agent"], state["repo"], _opt(state, "mcp", []), _opt(state, "secrets", [])),
     )
     availability.note_run(state["agent"], result.exit_code, result.output)
+    if result.exit_code != 0 and usage.LIMIT_ERROR.search(result.output) and usage.policy()["fallback"]:
+        fallback = usage.pick_fallback(state["agent"], [a for a in agents.names() if a != state["agent"]])
+        if fallback:
+            note = (f"{agents.DISPLAY_NAMES.get(state['agent'], state['agent'])} hit its usage limit in round {round_}; "
+                    f"re-ran the round on {agents.DISPLAY_NAMES.get(fallback, fallback)}.")
+            store.update(state["task_id"], agent=fallback, note=note)
+            retry = agents.run(
+                agents.get(fallback), "worker", prompt, Path(state["worktree"]),
+                _log(state, f"worker-{round_}-{fallback}.log"), timeout=_timeout(state),
+                opts={"effort": _opt(state, "effort"), "permission": _opt(state, "permission", "edit")},
+                access=connections.resolve(fallback, state["repo"], _opt(state, "mcp", []), _opt(state, "secrets", [])),
+            )
+            availability.note_run(fallback, retry.exit_code, retry.output)
+            seconds = state.get("worker_seconds", 0.0) + (time.monotonic() - started)
+            store.update(state["task_id"], worker_seconds=round(seconds, 1))
+            return {"round": round_, "worker_exit": retry.exit_code, "worker_seconds": seconds,
+                    "login_error": False, "agent": fallback, "model": None}
     login_error = result.exit_code != 0 and bool(availability.AUTH_ERROR.search(result.output))
     seconds = state.get("worker_seconds", 0.0) + (time.monotonic() - started)
     store.update(state["task_id"], worker_seconds=round(seconds, 1))

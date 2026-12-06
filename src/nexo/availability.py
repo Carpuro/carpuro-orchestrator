@@ -163,6 +163,10 @@ def note_run(name: str, exit_code: int, output: str) -> None:
     """Called after every agent run: an auth failure marks the agent signed out."""
     if name not in agents.names():
         return
+    if exit_code != 0:
+        from . import usage
+
+        usage.note_limit(name, output)
     if exit_code != 0 and AUTH_ERROR.search(output):
         _update(name, signed_in=False, verified=False, auth_error=True,
                 auth_detail=_last_line(output), verified_at=_now())

@@ -1,0 +1,243 @@
+"""Subscription usage per agent, read from each CLI's own local data (no tokens spent).
+
+- Claude Code caches plan utilization in ~/.claude.json (cachedUsageUtilization):
+  the 5-hour session window and the weekly window, with reset times.
+- Codex records rate limits in its session logs (~/.codex/sessions/**/rollout-*.jsonl):
+  primary (5-hour) and secondary (weekly) windows with used_percent and resets_at.
+- Kimi and custom agents expose nothing: Nexo shows its own run count and relies on
+  detecting "limit reached" errors in their output.
+
+A reserve (default 20%) keeps part of each window for the owner's interactive use:
+Nexo's Claude tasks draw from the same plan as their own Claude Code sessions.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from . import config
+
+DEFAULT_POLICY = {"reserve_percent": 20, "conserve_percent": 70, "fallback": True}
+LIMIT_ERROR = re.compile(
+    r"(usage limit|rate[ _-]?limit|limit reached|quota (exceeded|exhausted)|too many requests|\b429\b|"
+    r"out of (credits|usage)|hit your limit|reached your .*limit)", re.IGNORECASE)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(dt: datetime | None) -> str | None:
+    return dt.isoformat(timespec="seconds") if dt else None
+
+
+# ------------------------------------------------------------------ policy
+
+def policy() -> dict:
+    try:
+        saved = json.loads((config.home() / "usage_policy.json").read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        saved = {}
+    return {**DEFAULT_POLICY, **saved}
+
+
+def save_policy(reserve_percent: int, conserve_percent: int, fallback: bool) -> dict:
+    reserve, conserve = int(reserve_percent), int(conserve_percent)
+    if not 0 <= reserve <= 90 or not 10 <= conserve <= 100 - reserve:
+        raise ValueError("Reserve 0–90%, and 'conserve from' must be below the reserve line")
+    data = {"reserve_percent": reserve, "conserve_percent": conserve, "fallback": bool(fallback)}
+    (config.home() / "usage_policy.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+    return data
+
+
+# ------------------------------------------------------------------ readers
+
+def read_claude(home: Path | None = None) -> dict | None:
+    path = (home or Path.home()) / ".claude.json"
+    try:
+        cached = json.loads(path.read_text(encoding="utf-8")).get("cachedUsageUtilization") or {}
+    except (OSError, ValueError):
+        return None
+    limits = (cached.get("utilization") or {}).get("limits") or []
+    windows = []
+    for lim in limits:
+        name = {"session": "5-hour", "weekly_all": "weekly"}.get(lim.get("kind"), lim.get("kind", "?"))
+        windows.append({"name": name, "used": float(lim.get("percent_precise", lim.get("percent", 0)) or 0),
+                        "resets_at": lim.get("resets_at")})
+    if not windows:
+        return None
+    fetched = cached.get("fetchedAtMs")
+    return {"source": "Claude Code usage cache", "windows": windows,
+            "as_of": _iso(datetime.fromtimestamp(fetched / 1000, timezone.utc)) if fetched else None}
+
+
+def read_codex(home: Path | None = None) -> dict | None:
+    root = (home or Path.home()) / ".codex" / "sessions"
+    files = sorted(root.rglob("rollout-*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)[:5] if root.exists() else []
+    for f in files:
+        try:
+            text = f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for line in reversed(text.splitlines()):
+            if '"rate_limits"' not in line:
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            limits = _find(event, "rate_limits")
+            if not isinstance(limits, dict):
+                continue
+            windows = []
+            for key in ("primary", "secondary"):
+                w = limits.get(key)
+                if isinstance(w, dict) and "used_percent" in w:
+                    minutes = w.get("window_minutes") or 0
+                    name = "5-hour" if minutes == 300 else "weekly" if minutes == 10080 else f"{minutes} min"
+                    resets = w.get("resets_at")
+                    windows.append({"name": name, "used": float(w["used_percent"]),
+                                    "resets_at": _iso(datetime.fromtimestamp(resets, timezone.utc)) if resets else None})
+            if windows:
+                stamp = event.get("timestamp")
+                return {"source": "Codex session log", "windows": windows,
+                        "as_of": stamp or _iso(datetime.fromtimestamp(f.stat().st_mtime, timezone.utc))}
+    return None
+
+
+def _find(obj, key):
+    if isinstance(obj, dict):
+        if key in obj:
+            return obj[key]
+        for v in obj.values():
+            found = _find(v, key)
+            if found is not None:
+                return found
+    return None
+
+
+READERS = {"claude": read_claude, "codex": read_codex}
+
+
+# ------------------------------------------------------------------ limit errors
+
+def _limits_file() -> Path:
+    return config.home() / "limited.json"
+
+
+def note_limit(agent: str, output: str) -> bool:
+    """Record a 'limit reached' error from an agent run. Returns True if it was one."""
+    if not LIMIT_ERROR.search(output or ""):
+        return False
+    until = _parse_reset(output) or (_now() + timedelta(hours=1))
+    data = _load_limited()
+    data[agent] = {"until": _iso(until), "detail": _last_match_line(output)}
+    _limits_file().write_text(json.dumps(data, indent=2), encoding="utf-8")
+    return True
+
+
+def _load_limited() -> dict:
+    try:
+        return json.loads(_limits_file().read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def _parse_reset(text: str) -> datetime | None:
+    m = re.search(r"(?:try again|resets?|reset) in (\d+)\s*(second|minute|hour)", text, re.IGNORECASE)
+    if m:
+        n, unit = int(m.group(1)), m.group(2).lower()
+        return _now() + timedelta(**{unit + "s": n})
+    return None
+
+
+def _last_match_line(text: str) -> str:
+    for line in reversed(text.splitlines()):
+        if LIMIT_ERROR.search(line):
+            return line.strip()[:200]
+    return ""
+
+
+# ------------------------------------------------------------------ status
+
+def status(agent: str) -> dict:
+    """Usage windows, headroom and the resulting level for one agent."""
+    reader = READERS.get(agent)
+    data = reader() if reader else None
+    now = _now()
+    windows = []
+    for w in (data or {}).get("windows", []):
+        reset = w.get("resets_at")
+        try:
+            expired = reset and datetime.fromisoformat(reset) <= now
+        except ValueError:
+            expired = False
+        windows.append({**w, "used": 0.0 if expired else round(w["used"], 1), "expired": bool(expired)})
+    limited = _load_limited().get(agent)
+    if limited and datetime.fromisoformat(limited["until"]) <= now:
+        limited = None
+    used = max((w["used"] for w in windows), default=None)
+    pol = policy()
+    if limited:
+        level = "limited"
+    elif used is None:
+        level = "unknown"
+    elif used >= 100 - pol["reserve_percent"]:
+        level = "reserve"
+    elif used >= pol["conserve_percent"]:
+        level = "conserve"
+    else:
+        level = "ok"
+    return {"agent": agent, "windows": windows, "used": used, "headroom": None if used is None else round(100 - used, 1),
+            "level": level, "limited": limited, "source": (data or {}).get("source"), "as_of": (data or {}).get("as_of"),
+            "runs_today": _runs_today(agent)}
+
+
+def _runs_today(agent: str) -> int:
+    from . import store
+
+    today = _now().date().isoformat()
+    with store.connect() as conn:
+        return conn.execute("SELECT COUNT(*) FROM tasks WHERE agent = ? AND created_at >= ?", (agent, today)).fetchone()[0]
+
+
+def all_status(names: list[str]) -> dict:
+    return {n: status(n) for n in names}
+
+
+def _local_hhmm(iso: str) -> str:
+    try:
+        return datetime.fromisoformat(iso).astimezone().strftime("%H:%M")
+    except ValueError:
+        return iso[11:16]
+
+
+def describe(st: dict) -> str:
+    """One-line human summary used in advisor reasons and notes."""
+    if st["level"] == "limited":
+        return f"limit reached (until {_local_hhmm(st['limited']['until'])})"
+    if st["used"] is None:
+        return "no usage data"
+    parts = []
+    for w in st["windows"]:
+        reset = f", resets {_local_hhmm(w['resets_at'])}" if w.get("resets_at") and not w["expired"] else ""
+        parts.append(f"{w['name']} {w['used']:.0f}%{reset}")
+    return " · ".join(parts)
+
+
+def pick_fallback(current: str, candidates: list[str]) -> str | None:
+    """The usable agent with the most headroom, other than `current`."""
+    best, best_room = None, -1.0
+    for name in candidates:
+        if name == current:
+            continue
+        st = status(name)
+        if st["level"] in ("limited", "reserve"):
+            continue
+        room = st["headroom"] if st["headroom"] is not None else 50.0  # unknown: assume middling
+        if room > best_room:
+            best, best_room = name, room
+    return best
