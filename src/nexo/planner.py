@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import agents, availability, config, gitops, store
+from . import agents, availability, config, context, gitops, store
 
 PLAN_TEMPLATE = """\
 You are the planner in a multi-agent coding workflow. Another agent (the worker)
@@ -38,8 +38,12 @@ def plan(request: str, repo: Path, agent: str, model: str = "", effort: str = ""
     plan_id = store.new_id()
     log = config.home() / "plans" / f"{plan_id}.log"
     log.parent.mkdir(parents=True, exist_ok=True)
+    prompt = PLAN_TEMPLATE.format(request=request.strip())
+    block = context.prompt_block(str(repo))
+    if block:
+        prompt = f"{block}\n\n---\n\n{prompt}"
     result = agents.run(
-        runner, "reviewer", PLAN_TEMPLATE.format(request=request.strip()), repo, log,
+        runner, "reviewer", prompt, repo, log,
         timeout=timeout, opts={"model": model, "effort": effort},
     )
     availability.note_run(agent, result.exit_code, result.output)

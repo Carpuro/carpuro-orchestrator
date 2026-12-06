@@ -15,8 +15,8 @@ prompt = sys.stdin.read()
 if role == "worker":
     if "NOOP" not in prompt:
         revised = "previous attempt" in prompt
-        named = re.search(r"FILE=(\S+)", prompt)
-        target = named.group(1) if named else "hello.txt"
+        named = re.findall(r"FILE=([^\s”\"]+)", prompt.split("Task:")[-1])  # the task, not the context
+        target = named[0] if named else "hello.txt"
         Path(target).write_text("revised\n" if revised else "hello\n", encoding="utf-8")
     print("worker done")
 else:

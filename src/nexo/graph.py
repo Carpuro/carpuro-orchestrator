@@ -26,7 +26,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
-from . import agents, availability, config, gitops, store
+from . import agents, availability, config, context, gitops, store
 from .proc import HIDDEN
 
 DEFAULT_MAX_ROUNDS = 3
@@ -120,6 +120,11 @@ def _timeout(state: TaskState) -> int:
 def _finish(state: TaskState, status: str, **extra) -> None:
     store.update(state["task_id"], status=status, finished_at=_now(),
                  rounds=state.get("round", 0), worker_seconds=state.get("worker_seconds", 0.0), **extra)
+    if not (extra.get("note") or "").startswith("login error"):
+        try:
+            context.record_outcome(store.get(state["task_id"]))
+        except Exception:  # notes are a convenience; never fail a task over them
+            pass
 
 
 def prepare(state: TaskState) -> TaskState:
@@ -133,6 +138,12 @@ def prepare(state: TaskState) -> TaskState:
 def work(state: TaskState) -> TaskState:
     round_ = state.get("round", 0) + 1
     prompt = f"Task:\n{state['task']}\n\n{WORKER_RULES}"
+    if _opt(state, "context", True):
+        block = context.prompt_block(state["repo"], int(_opt(state, "context_budget", context.DEFAULT_BUDGET_TOKENS)))
+        if block:
+            prompt = f"{block}\n\n---\n\n{prompt}"
+            if round_ == 1:
+                _log(state, "context.md").write_text(block, encoding="utf-8")
     if _opt(state, "check_cmd"):
         prompt += f"- The orchestrator will verify your change with: {_opt(state, 'check_cmd')}\n"
     if state.get("feedback"):
@@ -358,7 +369,8 @@ def _thread(task_id: str) -> dict:
 
 
 OPTION_KEYS = ("effort", "reviewer_effort", "permission", "check_cmd", "max_rounds",
-               "timeout_min", "auto_merge", "auto_fix", "planner", "bench")
+               "timeout_min", "auto_merge", "auto_fix", "planner", "bench",
+               "context", "context_budget", "mcp", "secrets")
 
 
 def create(

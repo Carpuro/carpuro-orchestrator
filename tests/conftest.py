@@ -19,6 +19,12 @@ def env(tmp_path, monkeypatch):
         reviewer=lambda p, cwd, opts=None: ([sys.executable, FAKE, "reviewer"], p),
     )
     monkeypatch.setitem(agents.AGENTS, "fake", fake)
+    # Never read the real machine's rules, memory or repos from tests.
+    from nexo import context
+    monkeypatch.setattr(context, "GLOBAL_FILES", [])
+    monkeypatch.setattr(context, "STATUS_FILE", tmp_path / "no-status.md")
+    monkeypatch.setattr(context, "MEMORY_GLOB", "no-such-dir/*.md")
+    monkeypatch.setattr(context, "REPOS_ROOT", tmp_path / "no-repos")
 
 
 @pytest.fixture

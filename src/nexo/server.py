@@ -20,12 +20,13 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import advisor, agents, availability, bench, config, gitops, graph, insights, planner, roles, store
+from . import advisor, agents, availability, bench, config, context, gitops, graph, insights, planner, roles, store
 
 TOKEN = secrets.token_urlsafe(24)
 MAX_LOG_CHARS = 40_000
 MAX_DIFF_CHARS = 200_000
 TASK_PATH = re.compile(r"^/api/tasks/([0-9a-f]{4,32})(?:/(approve|reject|revise))?$")
+FACT_PATH = re.compile(r"^/api/context/facts/([0-9a-f]{8})$")
 AGENT_PATH = re.compile(r"^/api/agents/([a-z0-9-]{1,32})/verify$")
 LOGO_PATH = re.compile(r"^/logos/([a-z0-9-]{1,40})\.svg$")
 STALE_SECONDS = 600
@@ -219,6 +220,17 @@ class Handler(BaseHTTPRequestHandler):
             })
         if path == "/api/roles":
             return self._json(200, roles.load())
+        if path == "/api/context/graph":
+            return self._json(200, context.graph())
+        if path == "/api/context/pack":
+            try:
+                return self._json(200, context.pack((query.get("repo") or ["."])[0],
+                                                    int((query.get("budget") or [context.DEFAULT_BUDGET_TOKENS])[0])))
+            except (gitops.GitError, OSError, ValueError) as exc:
+                return self._error(400, str(exc))
+        if path == "/api/context/facts":
+            return self._json(200, context.facts((query.get("repo") or [None])[0],
+                                                 include_history=bool(query.get("history"))))
         if path == "/api/scoreboard":
             return self._json(200, {**insights.scoreboard(), "bench": bench.progress(),
                                     "suite": [{"name": t["name"], "task": t["task"]} for t in bench.SUITE]})
@@ -253,6 +265,14 @@ class Handler(BaseHTTPRequestHandler):
                 for task_id in ids:
                     _in_background(task_id, graph.execute, task_id)
                 return self._json(201, {"id": ids[0], "ids": ids})
+            if path == "/api/context/facts":
+                return self._json(201, context.add_fact(
+                    body.get("project") or "global", body.get("kind", "decision"), body.get("text", ""),
+                    pinned=bool(body.get("pinned")), replaces=body.get("replaces") or None))
+            fact = FACT_PATH.match(path)
+            if fact:
+                context.update_fact(fact.group(1), pinned=body.get("pinned"), retire=bool(body.get("retire")))
+                return self._json(200, {"id": fact.group(1)})
             if path == "/api/advise":
                 task = body.get("task") or ""
                 if len(task.strip()) < 8:
