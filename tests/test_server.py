@@ -102,7 +102,26 @@ def test_signed_out_agent_cannot_start_a_task(base_url, repo):
     assert status == 400 and "signed out" in res["error"]
 
 
-def test_bad_repo_is_a_400(base_url, tmp_path):
+def test_bad_repo_is_a_400(base_url, tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
     status, res = call(base_url + "/api/tasks", "POST",
                        {"task": "x", "repo": str(tmp_path), "agent": "fake", "reviewer": ""})
     assert status == 400 and "error" in res
+
+
+def test_repository_must_be_explicit(base_url):
+    for repo in (None, "", "   "):
+        status, res = call(base_url + "/api/tasks", "POST",
+                           {"task": "Continue Nexo", "repo": repo, "agent": "fake", "reviewer": ""})
+        assert status == 400 and "Select the repository" in res["error"]
+
+
+def test_usage_api_and_policy(base_url):
+    status, data = call(base_url + "/api/usage")
+    assert status == 200 and "claude" in data["agents"]
+    assert data["policy"]["reserve_percent"] == 20
+    assert call(base_url + "/api/usage-policy", "POST",
+                {"reserve_percent": 30, "conserve_percent": 60, "fallback": False})[0] == 200
+    assert call(base_url + "/api/usage")[1]["policy"]["fallback"] is False
+    assert call(base_url + "/api/usage-policy", "POST",
+                {"reserve_percent": 50, "conserve_percent": 70})[0] == 400

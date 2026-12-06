@@ -230,9 +230,15 @@ def describe(st: dict) -> str:
 
 def pick_fallback(current: str, candidates: list[str]) -> str | None:
     """The usable agent with the most headroom, other than `current`."""
+    from . import availability
+
+    available = availability.snapshot()
     best, best_room = None, -1.0
     for name in candidates:
         if name == current:
+            continue
+        entry = available.get(name, {})
+        if not entry.get("installed") or entry.get("signed_in") is not True:
             continue
         st = status(name)
         if st["level"] in ("limited", "reserve"):

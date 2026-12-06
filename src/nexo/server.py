@@ -96,6 +96,8 @@ def _ensure_available(names) -> None:
 
 def _create_tasks(body: dict) -> list[str]:
     """Create one task, or one per worker in compare mode (same group id)."""
+    if not str(body.get("repo") or "").strip():
+        raise ValueError("Select the repository to change before starting a task")
     workers = body.get("workers") or [{
         "agent": body.get("agent", "claude"), "model": body.get("model"), "effort": body.get("effort"),
     }]

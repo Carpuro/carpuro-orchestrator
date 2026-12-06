@@ -16,3 +16,31 @@ def test_page_script_parses():
     check = "const src = require('fs').readFileSync(0, 'utf8'); new Function(src);"
     proc = subprocess.run(["node", "-e", check], input=script, capture_output=True, text=True, encoding="utf-8")
     assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_usage_cards_render_cached_unknown_and_limited_data():
+    html = PAGE.read_text(encoding="utf-8")
+    functions = "function usageBars" + html.split("function usageBars", 1)[1].split("const yesNo", 1)[0]
+    script = r'''
+const assert = require('node:assert/strict');
+function el(tag, cls, text) {
+  return {tag, cls, text, style: {}, children: [], append(...items) { this.children.push(...items); }};
+}
+const fmtTime = x => x || 'never';
+let usageLoaded = 0;
+let usageData = {agents: {
+  codex: {level: 'reserve', source: 'cache', windows: [{name: '5-hour', used: 110}], runs_today: 1},
+  kimi: {level: 'unknown', windows: [], runs_today: 3},
+  claude: {level: 'limited', limited: {until: 'tomorrow'}, windows: [], runs_today: 2}
+}};
+''' + functions + r'''
+const known = usageBars('codex');
+assert.equal(known.cls, 'usage reserve');
+assert.equal(known.children[1].children[0].style.width, '100%');
+assert.match(usageBars('kimi').children[0].text, /Usage unknown.*3 runs/);
+assert.match(usageBars('claude').children[0].text, /Limit reached/);
+assert.equal(usageBars('missing').textContent, 'Usage unavailable');
+'''
+    proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8")
+    assert proc.returncode == 0, proc.stderr

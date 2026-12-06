@@ -81,6 +81,7 @@ class TaskState(TypedDict, total=False):
     round: int
     feedback: str
     worker_exit: int
+    worker_summary: str
     login_error: bool
     worker_seconds: float
     changed: bool
@@ -168,22 +169,32 @@ def work(state: TaskState) -> TaskState:
         if fallback:
             note = (f"{agents.DISPLAY_NAMES.get(state['agent'], state['agent'])} hit its usage limit in round {round_}; "
                     f"re-ran the round on {agents.DISPLAY_NAMES.get(fallback, fallback)}.")
-            store.update(state["task_id"], agent=fallback, note=note)
+            retry_opts = {"permission": _opt(state, "permission", "edit")}
+            effort = _opt(state, "effort")
+            if effort in agents.get(fallback).efforts:
+                retry_opts["effort"] = effort
+            fallback_opts = {**state.get("opts", {}), "effort": retry_opts.get("effort")}
+            store.update(state["task_id"], agent=fallback, model=None, note=note,
+                         options=json.dumps(fallback_opts))
             retry = agents.run(
                 agents.get(fallback), "worker", prompt, Path(state["worktree"]),
                 _log(state, f"worker-{round_}-{fallback}.log"), timeout=_timeout(state),
-                opts={"effort": _opt(state, "effort"), "permission": _opt(state, "permission", "edit")},
+                opts=retry_opts,
                 access=connections.resolve(fallback, state["repo"], _opt(state, "mcp", []), _opt(state, "secrets", [])),
             )
             availability.note_run(fallback, retry.exit_code, retry.output)
             seconds = state.get("worker_seconds", 0.0) + (time.monotonic() - started)
             store.update(state["task_id"], worker_seconds=round(seconds, 1))
             return {"round": round_, "worker_exit": retry.exit_code, "worker_seconds": seconds,
-                    "login_error": False, "agent": fallback, "model": None}
+                    "worker_summary": retry.output.strip()[-2000:],
+                    "login_error": retry.exit_code != 0 and bool(availability.AUTH_ERROR.search(retry.output)),
+                    "agent": fallback, "model": None,
+                    "opts": fallback_opts}
     login_error = result.exit_code != 0 and bool(availability.AUTH_ERROR.search(result.output))
     seconds = state.get("worker_seconds", 0.0) + (time.monotonic() - started)
     store.update(state["task_id"], worker_seconds=round(seconds, 1))
     return {"round": round_, "worker_exit": result.exit_code, "worker_seconds": seconds,
+            "worker_summary": result.output.strip()[-2000:],
             "login_error": login_error}
 
 
@@ -349,6 +360,8 @@ def finish_empty(state: TaskState) -> TaskState:
     note = f"worker exit {state.get('worker_exit')}"
     if state.get("login_error"):
         note = f"{LOGIN_ERROR_NOTE}: {state['agent']} is not signed in"
+    elif state.get("worker_summary"):
+        note += "\n" + state["worker_summary"]
     _finish(state, status, note=note)
     return {}
 

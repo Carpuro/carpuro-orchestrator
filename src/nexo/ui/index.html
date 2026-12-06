@@ -53,6 +53,10 @@
   .agent.add:hover { color: var(--accent); border-color: var(--accent); }
   .agent .nm { display: block; font-weight: 600; font-size: 13px; line-height: 1.1; }
   .agent .st { display: block; font-size: 11px; color: var(--ink-3); line-height: 1.2; }
+  .usage { min-width: 110px; margin-top: 5px; font-size: 10px; color: var(--ink-3); }
+  .usage .progress { height: 4px; margin: 2px 0 4px; }
+  .usage.conserve .progress i { background: var(--warn); }
+  .usage.reserve .progress i, .usage.limited .progress i { background: var(--bad); }
   .spacer { flex: 1; }
 
   .logo {
@@ -465,7 +469,7 @@
         <div class="row2">
           <div>
             <label for="cRepo">Repository</label>
-            <select id="cRepo"></select>
+            <select id="cRepo" required></select>
           </div>
           <div>
             <label for="cBase">Base branch</label>
@@ -569,6 +573,7 @@ const TEMPLATES = [
 ];
 
 let agentInfo = {}, openAgent = null, models = {}, rolesCfg = null, board = null;
+let usageData = null, usageLoaded = 0;
 let tasks = [], selected = null, detail = null, tab = "diff", openLog = null, view = "tasks";
 const drafts = {};
 const composer = { workers: {}, reviewer: "codex", reviewerOpts: { model: "", effort: "" }, perm: "edit", planUndo: null, planner: null };
@@ -635,6 +640,7 @@ function renderAgents() {
     const b = el("button", "agent");
     const txt = el("span");
     txt.append(el("span", "nm", NAMES[name]), el("span", "st", STATE_TEXT[agentState(a)]));
+    txt.append(usageBars(name));
     b.append(logo(name, "", true), txt);
     b.title = a && a.auth_detail ? a.auth_detail : "";
     b.onclick = () => { openAgent = name; renderAgentDialog(); $("agentDlg").showModal(); };
@@ -651,6 +657,28 @@ function renderAgents() {
 }
 
 function fmtTime(iso) { return iso ? `${new Date(iso).toLocaleString()} (${ago(iso)})` : "never"; }
+function usageBars(name) {
+  const st = usageData && usageData.agents[name];
+  const box = el("div", "usage " + (st ? st.level : "unknown"));
+  if (!st) { box.textContent = "Usage unavailable"; return box; }
+  box.title = `${st.source || "No usage source"} · updated ${fmtTime(st.as_of)}`;
+  if (st.level === "limited") box.append(el("div", null, `Limit reached · retry ${fmtTime(st.limited.until)}`));
+  if (!st.windows.length) box.append(el("div", null, `Usage unknown · ${st.runs_today} runs today`));
+  for (const w of st.windows) {
+    const line = el("div", null, `${w.name}: ${w.used}%`);
+    line.title = w.expired ? "Cached window expired; awaiting fresh usage data" : `Resets ${fmtTime(w.resets_at)}`;
+    const bar = el("div", "progress"), fill = el("i");
+    fill.style.width = `${Math.max(0, Math.min(100, w.used))}%`; bar.append(fill);
+    box.append(line, bar);
+  }
+  if (["reserve", "conserve"].includes(st.level)) box.append(el("div", null, st.level === "reserve" ? "Personal reserve" : "Conserving usage"));
+  return box;
+}
+
+async function loadUsage(force = false) {
+  if (!force && Date.now() - usageLoaded < 30000) return;
+  usageData = await api("/api/usage"); usageLoaded = Date.now();
+}
 const yesNo = (v) => v === true ? "✓ yes" : v === false ? "✗ no" : "unknown";
 
 function renderAgentDialog() {
@@ -672,6 +700,11 @@ function renderAgentDialog() {
   const m = models[name];
   if (m) row("Models", m.models.length ? m.models.map(modelLabel).join(", ") : "agent default");
   row("Last checked", fmtTime(a.checked_at));
+  if (usageData) {
+    const st = usageData.agents[name];
+    facts.append(el("dt", null, "Subscription usage"), usageBars(name));
+    if (st) for (const w of st.windows) row(`${w.name} reset`, fmtTime(w.resets_at));
+  }
   const hint = $("agHint"); hint.replaceChildren();
   if (a.state === "signed_out" || a.state === "unverified") {
     hint.append(el("div", a.state === "signed_out" ? "hint" : "small",
@@ -746,6 +779,7 @@ $("aSave").onclick = async () => {
 };
 
 async function loadAgents() {
+  await loadUsage().catch(() => {});
   const list = await api("/api/agents");
   agentInfo = Object.fromEntries(list.map(a => [a.name, a]));
   renderAgents();
@@ -1111,7 +1145,9 @@ async function openComposer() {
     const g2 = document.createElement("optgroup"); g2.label = "C:\\Users\\carlo\\GitHub";
     for (const r of repos.all.filter(r => !repos.recent.includes(r))) g2.append(new Option(r.split(/[\\/]/).pop(), r));
     sel.append(g2, new Option("Other path…", "__custom"));
-    sel.value = prev && [...sel.options].some(o => o.value === prev) ? prev : (repos.recent[0] || repos.all[0] || "__custom");
+    const placeholder = new Option("Select the repository to change…", ""); placeholder.disabled = true;
+    sel.prepend(placeholder);
+    sel.value = prev && [...sel.options].some(o => o.value === prev) ? prev : "";
     $("cRepoCustom").hidden = sel.value !== "__custom";
     await loadBranches();
   } catch (e) { $("cErr").textContent = e.message; }
@@ -1375,7 +1411,7 @@ const ROLE_INFO = {
 
 async function loadBoard() {
   try {
-    [board, rolesCfg] = await Promise.all([api("/api/scoreboard"), api("/api/roles")]);
+    [board, rolesCfg] = await Promise.all([api("/api/scoreboard"), api("/api/roles"), loadUsage(true)]);
     if (!Object.keys(models).length) models = await api("/api/models");
     renderModels();
   } catch (e) { toast(e.message); }
@@ -1431,9 +1467,40 @@ function renderModels() {
     grid.append(card);
   }
   root.append(grid);
+  root.append(usagePolicyBox());
   root.append(keepBench || benchBox());
   updateBenchProgress();
   root.scrollTop = scroll;
+}
+
+function usagePolicyBox() {
+  const box = el("div", "bench");
+  box.append(el("h3", null, "Subscription usage & personal reserve"),
+    el("p", "muted", "Nexo shares your CLI subscriptions. Usage comes from local cached data and can lag behind the provider. The reserve guides advisor recommendations and fallback selection."));
+  if (!usageData) { box.append(el("p", "muted", "Usage data unavailable. Reopen Models to retry.")); return box; }
+  const cards = el("div", "cand");
+  for (const name of AGENTS) { const card = el("div", "role"); card.append(el("b", null, NAMES[name]), usageBars(name)); cards.append(card); }
+  box.append(cards);
+  const pol = usageData.policy, fields = el("div", "row3");
+  const slider = (title, value, min, max) => {
+    const wrap = el("label"), text = el("span"), input = el("input");
+    input.type = "range"; input.min = min; input.max = max; input.value = value;
+    const update = () => { text.textContent = `${title}: ${input.value}%`; };
+    input.oninput = update; update(); wrap.append(text, input); fields.append(wrap); return input;
+  };
+  const reserve = slider("Personal reserve", pol.reserve_percent, 0, 90);
+  const conserve = slider("Conserve from", pol.conserve_percent, 10, 100 - pol.reserve_percent);
+  reserve.addEventListener("input", () => { conserve.max = 100 - Number(reserve.value); conserve.dispatchEvent(new Event("input")); });
+  const fallback = el("input"); fallback.type = "checkbox"; fallback.checked = pol.fallback;
+  const label = el("label", "cb"); label.append(fallback, "Switch agent when usage limit is reached"); fields.append(label);
+  const save = el("button", "btn primary sm", "Save usage policy");
+  save.onclick = async () => {
+    try {
+      usageData.policy = await post("/api/usage-policy", { reserve_percent: Number(reserve.value), conserve_percent: Number(conserve.value), fallback: fallback.checked });
+      await loadUsage(true); renderAgents(); toast("Usage policy saved");
+    } catch (e) { toast(e.message); }
+  };
+  box.append(fields, save); return box;
 }
 
 async function saveRole(role, agent, model, effort) {

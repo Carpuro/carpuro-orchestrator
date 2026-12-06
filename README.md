@@ -124,6 +124,19 @@ it falls back to an Edge app window, then the default browser.
 
 ## Dashboard
 
+Select the repository explicitly when opening a new task. Nexo's source lives in
+`C:\Users\carlo\GitHub\carpuro-orchestrator`; `agent-orchestration` is the older AO
+trial and does not contain Nexo. A task title does not change its target repository.
+Tasks that finish without changes show the worker's output tail in their note.
+
+Agent cards show subscription usage windows, with reset times in their details.
+Models & roles includes personal reserve and conserve thresholds and a switch for
+automatic fallback after a usage limit. These use local CLI caches, which may lag
+behind the provider; expired windows await fresh data. Reserve thresholds guide
+advisor recommendations and fallback selection, rather than blocking manual tasks.
+Fallback requires an installed, signed-in agent outside its reserve and preserves
+the current worktree, clearing model and effort options that cannot be reused.
+
 ```powershell
 nexo ui            # opens http://127.0.0.1:8765/
 ```

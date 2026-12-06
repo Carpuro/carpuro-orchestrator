@@ -41,6 +41,7 @@ def test_no_changes_finishes_without_approval(repo):
     task_id = graph.start("NOOP", repo, "fake", "fake")
     row = store.get(task_id)
     assert row["status"] == "no_changes"
+    assert "worker done" in row["note"]
     assert not Path(row["worktree"]).exists()
 
 
