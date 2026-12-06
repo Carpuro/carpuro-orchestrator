@@ -1,0 +1,62 @@
+# carpuro-orchestrator
+
+A local orchestrator that runs coding agents (Claude Code, Codex, Kimi) on real
+repos. Each task gets its own git worktree and branch, a second agent reviews the
+diff, and nothing is merged without human approval. The workflow is a LangGraph
+graph checkpointed to SQLite, so a task paused for approval survives restarts.
+
+```mermaid
+flowchart LR
+    run[orch run] --> prepare[prepare worktree]
+    prepare --> work[worker agent]
+    work --> commit[commit]
+    commit -->|no changes| empty[finish empty]
+    commit --> review[reviewer agent]
+    review --> approval{{human approval}}
+    approval -->|approve| merge[merge into base]
+    approval -->|revise + feedback| work
+    approval -->|reject| discard[discard branch]
+```
+
+## Install
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python -m pip install -e ".[dev]"
+```
+
+## Usage
+
+```powershell
+orch agents                                   # which agent CLIs are available
+orch run "Add a /health endpoint" --repo C:\path\to\repo --agent claude --reviewer codex
+orch run --file task.md --agent kimi --no-review
+orch ls                                       # all tasks and their status
+orch show <id> --diff                         # diff, logs and latest review
+orch approve <id>                             # merge into the base branch
+orch revise <id> "Also add a test"            # run the worker again with feedback
+orch reject <id>                              # drop the branch and worktree
+```
+
+The base branch defaults to the repo's current branch. `approve` refuses to merge
+if the base repo is on another branch or has uncommitted tracked changes.
+
+State lives in `~/.orch` (override with `ORCH_HOME`): `orch.db` (task registry),
+`checkpoints.db` (LangGraph state), `worktrees/` and `logs/<task>/`.
+
+## Agents
+
+| Agent | Worker | Reviewer | Notes |
+| --- | --- | --- | --- |
+| claude | `claude -p --permission-mode acceptEdits` | `--permission-mode plan` | File edits only; shell commands are denied |
+| codex | `codex exec --sandbox workspace-write` | `--sandbox read-only` | Prompt via stdin (`.cmd` shim on Windows) |
+| kimi | `kimi -p` | `kimi -p` | Prompt mode accepts no permission flags; review is read-only by instruction only |
+
+## Tests
+
+```powershell
+.venv\Scripts\python -m pytest
+```
+
+Tests use a fake agent, so they spend no tokens. See `docs/roadmap.md` for what
+comes next.
