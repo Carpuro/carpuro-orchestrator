@@ -82,6 +82,18 @@ Login failures and unpicked compare runs are not scored. A candidate needs 3+ re
 **Benchmark**: small coding tasks judged by hidden tests the worker never sees (one round, no reviewer,
 throwaway repo). Pick candidates (agent × model) and tasks on the Models page; results feed the scoreboard.
 
+## Desktop app
+
+```powershell
+orch app                                  # native window (WebView2), stops the server when closed
+.\scripts\Install-Shortcut.ps1            # Desktop + Start menu shortcut (-NoStartMenu for Desktop only)
+```
+
+Double-click **Orchestrator** on the Desktop. The app runs without a console window
+(logs in `~/.orch/app.log`), reuses a dashboard already running on the port, and asks
+before closing if agent tasks are still running (closing stops them). Without WebView2
+it falls back to an Edge app window, then the default browser.
+
 ## Dashboard
 
 ```powershell

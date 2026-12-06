@@ -183,6 +183,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/":
             html = resources.files("orch").joinpath("ui/index.html").read_text(encoding="utf-8")
             return self._send(200, html.replace("__ORCH_TOKEN__", TOKEN).encode("utf-8"), "text/html; charset=utf-8")
+        if path in ("/favicon.png", "/favicon.ico"):
+            return self._send(200, resources.files("orch").joinpath("ui/orch.png").read_bytes(), "image/png")
         logo = LOGO_PATH.match(path)
         if logo:
             file = resources.files("orch").joinpath(f"ui/logos/{logo.group(1)}.svg")

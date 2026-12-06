@@ -88,6 +88,12 @@ def cmd_agents(args) -> None:
         print(line)
 
 
+def cmd_app(args) -> None:
+    from . import app
+
+    app.run(args.port)
+
+
 def cmd_ui(args) -> None:
     from . import server
 
@@ -135,6 +141,10 @@ def main(argv: list[str] | None = None) -> None:
     ag.add_argument("--test", nargs="+", choices=["claude", "codex", "kimi"],
                     help="also send a tiny live prompt to these agents (spends a few tokens)")
     ag.set_defaults(func=cmd_agents)
+
+    app = sub.add_parser("app", help="open the dashboard as a desktop app window")
+    app.add_argument("--port", type=int, default=8765)
+    app.set_defaults(func=cmd_app)
 
     ui = sub.add_parser("ui", help="open the local web dashboard")
     ui.add_argument("--port", type=int, default=8765)

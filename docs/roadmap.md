@@ -28,6 +28,11 @@
   refinement after typing pauses (validated), with Apply / Apply all, warnings and questions
 - Repo facts (stack, test/lint/build commands, branch, dirty state) for grounded advice
 
+## v0.6 (done)
+- Desktop app (`orch app`): native WebView2 window with its own icon and taskbar group,
+  reuses a running dashboard, confirms before closing with running tasks
+- Desktop shortcut script (`scripts/Install-Shortcut.ps1`) and generated app icon
+
 ## Next
 1. **Recover orphaned tasks**: mark tasks left running by a stopped server; `orch run --detach` and batch files
 2. **Routing rules**: pick roles per task type automatically from the scoreboard
