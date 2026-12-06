@@ -20,7 +20,7 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import agents, availability, bench, config, gitops, graph, insights, planner, roles, store
+from . import advisor, agents, availability, bench, config, gitops, graph, insights, planner, roles, store
 
 TOKEN = secrets.token_urlsafe(24)
 MAX_LOG_CHARS = 40_000
@@ -251,6 +251,13 @@ class Handler(BaseHTTPRequestHandler):
                 for task_id in ids:
                     _in_background(task_id, graph.execute, task_id)
                 return self._json(201, {"id": ids[0], "ids": ids})
+            if path == "/api/advise":
+                task = body.get("task") or ""
+                if len(task.strip()) < 8:
+                    raise ValueError("Write a bit more before asking for advice")
+                fn = advisor.ai if body.get("mode") == "ai" else advisor.local
+                return self._json(200, fn(task, body.get("repo") or ".", body.get("title") or "",
+                                          body.get("current") or {}))
             if path == "/api/plan":
                 role = roles.load()["planner"]
                 agent = body.get("agent") or role["agent"]

@@ -51,10 +51,25 @@ The composer (`+ New task` or `N`) supports:
 - **Check command** (tests, lint, build) run in the worktree; a failure is sent back to the worker automatically
 - **Limits**: max rounds and a time limit per run; optional **auto-merge** when the review approves and checks pass
 
-## Roles and the best model
+## Advisor (live recommendations)
 
-Three roles, each with a default agent/model (`~/.orch/roles.json`, editable on the Models page):
-**planner** (writes instructions), **worker** (writes code), **reviewer** (checks the diff).
+The composer has an **Advisor** panel that recommends every setting for the task you are
+writing, with a one-line reason and **Apply** / **Apply all**:
+worker(s), model and effort, reviewer, check command, permissions, rounds, time limit,
+auto-merge, planner and title, plus warnings and questions worth adding to the task.
+
+- **Instant hints** (free) update on every change: task type and complexity from the text
+  (English and Spanish), the repo's real stack and test/lint/build commands, the scoreboard,
+  agent availability and your current choices (e.g. a signed-out agent, a dirty repo,
+  secrets or deploy requests in the text).
+- **AI** (toggle, on by default) runs ~2.5 s after you stop typing, only when the text or
+  repo changed: the advisor role (default Claude Haiku, ~7–20 s) refines the hints for the
+  exact wording. It gets the repo facts in the prompt and runs in an empty folder, and every
+  value it returns is validated against real agents, models and efforts.
+
+
+Four roles, each with a default agent/model (`~/.orch/roles.json`, editable on the Models page):
+**advisor** (recommends settings while you type), **planner** (writes instructions), **worker** (writes code), **reviewer** (checks the diff).
 
 The Models page ranks candidates per role from real outcomes, with the formula shown:
 

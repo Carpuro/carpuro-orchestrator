@@ -23,6 +23,11 @@
 - Model scoreboard per role from real outcomes; hidden-test benchmark
 - Fixes: Windows double-bind on the dashboard port, Python caches never committed, check runs without bytecode
 
+## v0.5 (done)
+- Advisor role and live Advisor panel: instant rule-based hints on every change plus AI
+  refinement after typing pauses (validated), with Apply / Apply all, warnings and questions
+- Repo facts (stack, test/lint/build commands, branch, dirty state) for grounded advice
+
 ## Next
 1. **Recover orphaned tasks**: mark tasks left running by a stopped server; `orch run --detach` and batch files
 2. **Routing rules**: pick roles per task type automatically from the scoreboard

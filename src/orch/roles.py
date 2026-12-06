@@ -1,4 +1,4 @@
-"""Role profiles: which agent/model plays planner, worker and reviewer by default."""
+"""Role profiles: which agent/model plays advisor, planner, worker and reviewer by default."""
 
 from __future__ import annotations
 
@@ -6,9 +6,11 @@ import json
 
 from . import config
 
-ROLES = ("planner", "worker", "reviewer")
+ROLES = ("advisor", "planner", "worker", "reviewer")
 
 DEFAULTS = {
+    # Fast and cheap: it runs after every pause while the owner types a task.
+    "advisor": {"agent": "claude", "model": "haiku", "effort": ""},
     "planner": {"agent": "claude", "model": "opus", "effort": "high"},
     "worker": {"agent": "claude", "model": "", "effort": ""},
     "reviewer": {"agent": "codex", "model": "", "effort": ""},

@@ -14,6 +14,7 @@ from typing import Callable
 CommandBuilder = Callable[..., tuple[list[str], str | None]]
 
 PERMISSIONS = ("edit", "auto")
+DISPLAY_NAMES = {"claude": "Claude Code", "codex": "Codex", "kimi": "Kimi"}
 
 
 @dataclass(frozen=True)
