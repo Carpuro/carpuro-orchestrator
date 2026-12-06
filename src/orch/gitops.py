@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import threading
 from pathlib import Path
 
 
@@ -32,25 +33,70 @@ def current_branch(repo: Path) -> str:
     return git("rev-parse", "--abbrev-ref", "HEAD", cwd=repo).strip()
 
 
+_locks: dict[str, threading.Lock] = {}
+_locks_guard = threading.Lock()
+
+
+def _repo_lock(repo: Path) -> threading.Lock:
+    """Serialize operations on a repo's shared .git (parallel tasks in one repo)."""
+    key = str(Path(repo).resolve()).lower()
+    with _locks_guard:
+        return _locks.setdefault(key, threading.Lock())
+
+
 def create_worktree(repo: Path, worktree: Path, branch: str, base: str) -> None:
-    git("worktree", "add", "-b", branch, str(worktree), base, cwd=repo)
+    with _repo_lock(repo):
+        git("worktree", "add", "-b", branch, str(worktree), base, cwd=repo)
 
 
 def remove_worktree(repo: Path, worktree: Path) -> None:
-    if worktree.exists():
-        git("worktree", "remove", "--force", str(worktree), cwd=repo)
-    git("worktree", "prune", cwd=repo)
+    with _repo_lock(repo):
+        if worktree.exists():
+            git("worktree", "remove", "--force", str(worktree), cwd=repo)
+        git("worktree", "prune", cwd=repo)
 
 
 def delete_branch(repo: Path, branch: str) -> None:
-    git("branch", "-D", branch, cwd=repo)
+    with _repo_lock(repo):
+        git("branch", "-D", branch, cwd=repo)
+
+
+def branches(repo: Path) -> dict:
+    """Local branches, excluding orchestrator task branches, plus the current one."""
+    names = git("for-each-ref", "--format=%(refname:short)", "refs/heads", cwd=repo).split()
+    return {"current": current_branch(repo), "branches": [b for b in names if not b.startswith("orch/")]}
+
+
+def discover_repos(root: Path, depth: int = 2) -> list[str]:
+    """Git repos under root (default GitHub folder), up to `depth` levels deep."""
+    found: list[str] = []
+    if not root.is_dir():
+        return found
+
+    def walk(folder: Path, level: int) -> None:
+        try:
+            children = sorted(p for p in folder.iterdir() if p.is_dir() and not p.name.startswith("."))
+        except OSError:
+            return
+        for child in children:
+            if (child / ".git").exists():
+                found.append(str(child))
+            elif level < depth:
+                walk(child, level + 1)
+
+    walk(root, 1)
+    return found
+
+
+# Never commit interpreter caches, even in repos without a .gitignore.
+CACHE_EXCLUDES = (":(exclude,glob)**/__pycache__/**", ":(exclude,glob)**/*.pyc")
 
 
 def commit_all(worktree: Path, message: str) -> bool:
     """Stage and commit everything in the worktree. Returns False if nothing changed."""
-    git("add", "-A", cwd=worktree)
-    if not git("status", "--porcelain", cwd=worktree).strip():
-        return False
+    git("add", "-A", "--", ".", *CACHE_EXCLUDES, cwd=worktree)
+    if not git("diff", "--cached", "--name-only", cwd=worktree).strip():
+        return False  # nothing staged (excluded caches may still be untracked)
     git("commit", "-q", "-m", message, cwd=worktree)
     return True
 
@@ -78,4 +124,5 @@ def merge_blockers(repo: Path, base: str) -> str | None:
 
 
 def merge(repo: Path, branch: str, message: str) -> None:
-    git("merge", "--no-ff", "-m", message, branch, cwd=repo)
+    with _repo_lock(repo):
+        git("merge", "--no-ff", "-m", message, branch, cwd=repo)

@@ -37,6 +37,14 @@ def test_failed_run_with_auth_error_marks_agent_signed_out():
     assert "no credential" in snap["auth_detail"]
 
 
+def test_refresh_keeps_failed_live_test_for_agents_without_status(monkeypatch):
+    availability.note_run("kimi", 1, "error: provider has no credential configured")
+    monkeypatch.setattr(availability.agents.shutil, "which", lambda exe: "C:/fake/" + exe)
+    monkeypatch.setattr(availability, "_run", lambda *a, **k: (0, "2.3.3"))
+    availability.refresh(["kimi"])
+    assert availability.snapshot()["kimi"]["state"] == "signed_out"
+
+
 def test_successful_run_does_not_change_state():
     availability._update("codex", installed=True, signed_in=True)
     availability.note_run("codex", 0, "401 mentioned in a file name, but exit was 0")

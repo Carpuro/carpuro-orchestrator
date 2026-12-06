@@ -15,8 +15,8 @@ def env(tmp_path, monkeypatch):
     fake = agents.Agent(
         "fake",
         sys.executable,
-        worker=lambda p, cwd: ([sys.executable, FAKE, "worker"], p),
-        reviewer=lambda p, cwd: ([sys.executable, FAKE, "reviewer"], p),
+        worker=lambda p, cwd, opts=None: ([sys.executable, FAKE, "worker"], p),
+        reviewer=lambda p, cwd, opts=None: ([sys.executable, FAKE, "reviewer"], p),
     )
     monkeypatch.setitem(agents.AGENTS, "fake", fake)
 

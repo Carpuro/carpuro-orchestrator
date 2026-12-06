@@ -8,7 +8,7 @@
   :root {
     --bg: #f6f5f1; --panel: #ffffff; --panel-2: #efede7; --line: #dedad0;
     --ink: #1d1c1a; --ink-2: #5f5b52; --ink-3: #8f8a7e;
-    --accent: #2f5bd3; --accent-ink: #ffffff;
+    --accent: #2f5bd3; --accent-ink: #ffffff; --accent-bg: #e3eafb;
     --ok: #1f7a4a; --ok-bg: #e2f2e8; --warn: #9a5b00; --warn-bg: #fbeed5;
     --bad: #b3261e; --bad-bg: #fbe3e1; --run: #2f5bd3; --run-bg: #e3eafb;
     --add: #e3f4e6; --add-ink: #1f6b3a; --del: #fbe6e4; --del-ink: #a3241c; --hunk: #6b5fb3;
@@ -19,7 +19,7 @@
     :root {
       --bg: #141413; --panel: #1c1c1a; --panel-2: #24231f; --line: #34332d;
       --ink: #ecebe6; --ink-2: #b2aea3; --ink-3: #7d796f;
-      --accent: #7c9cff; --accent-ink: #10131c;
+      --accent: #7c9cff; --accent-ink: #10131c; --accent-bg: #1b2440;
       --ok: #6fd39b; --ok-bg: #18301f; --warn: #f0b45a; --warn-bg: #33270f;
       --bad: #ff8a80; --bad-bg: #3a1a18; --run: #8fabff; --run-bg: #1b2440;
       --add: #16301f; --add-ink: #8fe0ad; --del: #3a1a19; --del-ink: #ffa39b; --hunk: #b7aaff;
@@ -30,13 +30,18 @@
   body { background: var(--bg); color: var(--ink); font: 14px/1.45 var(--sans); }
   button, input, select, textarea { font: inherit; color: inherit; }
   .mono { font-family: var(--mono); }
+  [hidden] { display: none !important; }
 
+  /* ---------- header ---------- */
   header {
-    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
-    padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel);
+    display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+    padding: 10px 20px; border-bottom: 1px solid var(--line); background: var(--panel);
   }
   .brand { font-family: var(--mono); font-weight: 600; letter-spacing: .02em; }
   .brand span { color: var(--ink-3); font-weight: 400; }
+  nav { display: flex; gap: 2px; background: var(--panel-2); border-radius: 9px; padding: 3px; }
+  nav button { border: 0; background: transparent; padding: 4px 12px; border-radius: 7px; cursor: pointer; color: var(--ink-2); }
+  nav button.on { background: var(--panel); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
   .agents { display: flex; gap: 8px; flex-wrap: wrap; }
   .agent {
     display: inline-flex; align-items: center; gap: 9px; padding: 5px 12px 5px 6px; border-radius: 10px;
@@ -45,6 +50,8 @@
   .agent:hover { border-color: var(--ink-3); }
   .agent .nm { display: block; font-weight: 600; font-size: 13px; line-height: 1.1; }
   .agent .st { display: block; font-size: 11px; color: var(--ink-3); line-height: 1.2; }
+  .spacer { flex: 1; }
+
   .logo {
     position: relative; flex: none; width: 26px; height: 26px; border-radius: 7px; background: #fff;
     border: 1px solid #e4e1d8; display: grid; place-items: center;
@@ -52,10 +59,12 @@
   .logo img { width: 18px; height: 18px; display: block; }
   .logo.sm { width: 18px; height: 18px; border-radius: 5px; }
   .logo.sm img { width: 12px; height: 12px; }
+  .logo.md { width: 34px; height: 34px; border-radius: 9px; }
+  .logo.md img { width: 22px; height: 22px; }
   .logo.lg { width: 48px; height: 48px; border-radius: 12px; }
   .logo.lg img { width: 32px; height: 32px; }
   .logo .dot { position: absolute; right: -3px; bottom: -3px; border: 2px solid var(--panel-2); }
-  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--ink-3); }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--ink-3); display: inline-block; }
   .a-ready { background: var(--ok); }
   .a-signed_in { background: var(--ok); opacity: .6; }
   .a-unverified { background: var(--warn); }
@@ -63,27 +72,20 @@
   .a-missing { background: var(--ink-3); }
   .a-verifying { background: var(--run); animation: pulse 1.2s ease-in-out infinite; }
   .pair { display: inline-flex; align-items: center; gap: 3px; }
-  .ag-head { display: flex; gap: 14px; align-items: center; margin-bottom: 14px; }
-  .ag-head h3 { margin: 0; }
-  .facts { display: grid; grid-template-columns: 120px 1fr; gap: 6px 12px; font-size: 13px; margin: 0; }
-  .facts dt { color: var(--ink-3); }
-  .facts dd { margin: 0; overflow-wrap: anywhere; }
-  .hint {
-    margin-top: 14px; padding: 10px 12px; border-radius: 8px; background: var(--bad-bg); color: var(--bad); font-size: 13px;
-  }
-  .small { font-size: 12px; color: var(--ink-3); margin-top: 10px; }
-  .spacer { flex: 1; }
 
   .btn {
     border: 1px solid var(--line); background: var(--panel); border-radius: 8px;
-    padding: 6px 12px; cursor: pointer;
+    padding: 6px 12px; cursor: pointer; white-space: nowrap;
   }
   .btn:hover { border-color: var(--ink-3); }
   .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
   .btn.ok { background: var(--ok); color: var(--panel); border-color: var(--ok); font-weight: 600; }
   .btn.bad { color: var(--bad); border-color: var(--bad); }
+  .btn.ghost { background: transparent; }
+  .btn.sm { padding: 3px 9px; font-size: 12px; }
   .btn:disabled { opacity: .5; cursor: not-allowed; }
 
+  /* ---------- tasks view ---------- */
   main { display: grid; grid-template-columns: minmax(280px, 380px) 1fr; height: calc(100% - 57px); }
   .list { border-right: 1px solid var(--line); overflow: auto; }
   .list-head {
@@ -97,7 +99,7 @@
   .task:hover { background: var(--panel-2); }
   .task.sel { background: var(--panel); box-shadow: inset 3px 0 0 var(--accent); }
   .task .t { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 4px; }
-  .task .m { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--ink-3); }
+  .task .m { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--ink-3); flex-wrap: wrap; }
 
   .pill { font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
   .s-run { color: var(--run); background: var(--run-bg); }
@@ -111,14 +113,22 @@
   .detail { overflow: auto; padding: 20px 24px 40px; }
   .empty { color: var(--ink-3); margin-top: 18vh; text-align: center; }
   .d-head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 4px; }
-  .d-head h2 { margin: 0; font: 600 18px var(--mono); }
-  .meta { color: var(--ink-2); font-size: 13px; margin-bottom: 14px; }
+  .d-head h2 { margin: 0; font-size: 18px; }
+  .d-head .id { font: 13px var(--mono); color: var(--ink-3); }
+  .meta { color: var(--ink-2); font-size: 13px; margin-bottom: 10px; display: flex; gap: 6px 14px; flex-wrap: wrap; align-items: center; }
   .meta b { color: var(--ink); font-weight: 600; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+  .chip { font-size: 12px; padding: 2px 9px; border-radius: 999px; background: var(--panel-2); color: var(--ink-2); border: 1px solid var(--line); }
   .tasktext {
     white-space: pre-wrap; background: var(--panel); border: 1px solid var(--line);
-    border-radius: 10px; padding: 12px 14px; margin-bottom: 14px;
+    border-radius: 10px; padding: 12px 14px; margin-bottom: 14px; max-height: 30vh; overflow: auto;
   }
-  .note { color: var(--bad); font-size: 13px; margin: -6px 0 14px; white-space: pre-wrap; }
+  .note { color: var(--warn); font-size: 13px; margin: -6px 0 14px; white-space: pre-wrap; }
+  .group {
+    display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 14px;
+    padding: 8px 10px; border: 1px dashed var(--line); border-radius: 10px; font-size: 12px; color: var(--ink-3);
+  }
+  .group button { display: inline-flex; gap: 6px; align-items: center; }
 
   .decide {
     border: 1px solid var(--warn); background: var(--warn-bg); border-radius: 10px;
@@ -128,7 +138,7 @@
   .decide .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-start; }
   .decide textarea { flex: 1 1 260px; min-height: 38px; resize: vertical; }
 
-  .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin-bottom: 0; }
+  .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
   .tab {
     border: 0; background: transparent; padding: 8px 14px; cursor: pointer; color: var(--ink-2);
     border-bottom: 2px solid transparent; margin-bottom: -1px;
@@ -147,44 +157,140 @@
   .l-verdict { font-weight: 700; color: var(--accent); }
   .stat { white-space: pre; font: 12px/1.5 var(--mono); color: var(--ink-2); margin: 0 0 12px; }
 
+  /* ---------- forms ---------- */
+  label, .lbl { display: block; font-size: 12px; color: var(--ink-2); margin: 12px 0 5px; font-weight: 600; }
+  .lbl small, label small { font-weight: 400; color: var(--ink-3); }
+  input, select, textarea {
+    width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px;
+  }
+  input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  textarea { resize: vertical; }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .row3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+  .err { color: var(--bad); font-size: 13px; min-height: 18px; }
+  .toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; margin: 10px 0 0; cursor: pointer; font-weight: 400; color: var(--ink); }
+  .toggle input { width: auto; }
+  .seg { display: inline-flex; background: var(--panel-2); border-radius: 9px; padding: 3px; gap: 2px; width: 100%; }
+  .seg button { flex: 1; border: 0; background: transparent; border-radius: 7px; padding: 5px 8px; cursor: pointer; color: var(--ink-2); font-size: 13px; }
+  .seg button.on { background: var(--panel); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
+
+  /* ---------- composer ---------- */
   dialog {
     border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--ink);
     width: min(620px, calc(100vw - 32px)); padding: 20px;
   }
-  dialog::backdrop { background: rgb(0 0 0 / .35); }
-  dialog h3 { margin: 0 0 14px; }
-  label { display: block; font-size: 12px; color: var(--ink-2); margin: 10px 0 4px; }
-  input, select, textarea {
-    width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
+  dialog::backdrop { background: rgb(0 0 0 / .4); }
+  dialog h3 { margin: 0 0 4px; }
+  #composer { width: min(1080px, calc(100vw - 32px)); padding: 0; max-height: calc(100vh - 32px); overflow: hidden; }
+  .c-head { display: flex; align-items: center; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+  .c-head .sub { color: var(--ink-3); font-size: 13px; }
+  .c-body { display: grid; grid-template-columns: 1.15fr 1fr; max-height: calc(100vh - 170px); overflow: auto; }
+  .c-left { padding: 6px 20px 18px; border-right: 1px solid var(--line); }
+  .c-right { padding: 6px 20px 18px; background: var(--bg); }
+  .c-foot {
+    display: flex; align-items: center; gap: 10px; padding: 12px 20px; border-top: 1px solid var(--line);
+    flex-wrap: wrap;
   }
-  textarea { min-height: 130px; resize: vertical; }
-  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .c-foot .summary { flex: 1; color: var(--ink-2); font-size: 13px; min-width: 200px; }
+  .templates { display: flex; gap: 6px; flex-wrap: wrap; }
+  .tpl { border: 1px solid var(--line); background: var(--panel-2); border-radius: 999px; padding: 3px 11px; font-size: 12px; cursor: pointer; }
+  .tpl:hover { border-color: var(--accent); color: var(--accent); }
+  #cTask { min-height: 220px; font-size: 14px; line-height: 1.5; }
+  .plan-bar { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; font-size: 12px; color: var(--ink-3); }
+
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+  .acard {
+    position: relative; border: 1.5px solid var(--line); background: var(--panel); border-radius: 11px;
+    padding: 10px; cursor: pointer; text-align: left; display: flex; gap: 10px; align-items: center;
+  }
+  .acard:hover { border-color: var(--ink-3); }
+  .acard.on { border-color: var(--accent); background: var(--accent-bg); }
+  .acard.disabled { opacity: .45; cursor: not-allowed; }
+  .acard .nm { font-weight: 600; font-size: 13px; display: block; }
+  .acard .st { font-size: 11px; color: var(--ink-3); display: block; }
+  .acard .badge {
+    position: absolute; top: -8px; right: 8px; font-size: 10px; font-weight: 700; letter-spacing: .03em;
+    background: var(--ok); color: var(--panel); padding: 1px 7px; border-radius: 999px;
+  }
+  .acard .check { position: absolute; top: 8px; right: 9px; font-size: 13px; color: var(--accent); font-weight: 700; }
+  .wopts {
+    margin-top: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel);
+    padding: 4px 12px 10px;
+  }
+  .wopts h4 { margin: 8px 0 0; font-size: 12px; display: flex; gap: 6px; align-items: center; }
+  details.adv summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--ink-2); margin-top: 14px; }
+
+  /* ---------- models view ---------- */
+  .models { padding: 20px 24px 60px; overflow: auto; height: calc(100% - 57px); }
+  .models h2 { margin: 0 0 4px; font-size: 18px; }
+  .models .intro { color: var(--ink-2); margin: 0 0 18px; max-width: 900px; }
+  .roles { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; margin-bottom: 26px; }
+  .role { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+  .role h3 { margin: 0; font-size: 15px; display: flex; gap: 8px; align-items: center; }
+  .role .why { color: var(--ink-3); font-size: 12px; margin: 2px 0 10px; }
+  .current { display: flex; gap: 10px; align-items: center; padding: 8px 10px; border-radius: 9px; background: var(--panel-2); margin-bottom: 10px; }
+  .current b { display: block; font-size: 13px; }
+  .current span { font-size: 12px; color: var(--ink-3); }
+  table.rank { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  table.rank th { text-align: left; color: var(--ink-3); font-weight: 600; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+  table.rank td { padding: 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  table.rank tr.rec td { background: var(--ok-bg); }
+  .bar { height: 6px; border-radius: 3px; background: var(--panel-2); overflow: hidden; min-width: 50px; }
+  .bar i { display: block; height: 100%; background: var(--accent); }
+  .muted { color: var(--ink-3); font-size: 12px; }
+  .bench { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; max-width: 1100px; }
+  .bench h3 { margin: 0 0 4px; font-size: 15px; }
+  .cand { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+  .cand label.cb {
+    display: inline-flex; gap: 6px; align-items: center; margin: 0; padding: 5px 10px; border: 1px solid var(--line);
+    border-radius: 999px; font-weight: 400; color: var(--ink); cursor: pointer; background: var(--panel-2);
+  }
+  .cand label.cb input { width: auto; }
+  .progress { height: 8px; border-radius: 4px; background: var(--panel-2); overflow: hidden; margin: 8px 0 4px; }
+  .progress i { display: block; height: 100%; background: var(--ok); transition: width .4s; }
+
+  /* ---------- agent dialog ---------- */
+  .ag-head { display: flex; gap: 14px; align-items: center; margin-bottom: 14px; }
+  .ag-head h3 { margin: 0; }
+  .facts { display: grid; grid-template-columns: 120px 1fr; gap: 6px 12px; font-size: 13px; margin: 0; }
+  .facts dt { color: var(--ink-3); }
+  .facts dd { margin: 0; overflow-wrap: anywhere; }
+  .hint { margin-top: 14px; padding: 10px 12px; border-radius: 8px; background: var(--bad-bg); color: var(--bad); font-size: 13px; }
+  .small { font-size: 12px; color: var(--ink-3); margin-top: 10px; }
   .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
-  .err { color: var(--bad); font-size: 13px; min-height: 18px; margin-top: 8px; }
+
   .toast {
-    position: fixed; bottom: 16px; right: 16px; max-width: min(420px, calc(100vw - 32px));
+    position: fixed; bottom: 16px; right: 16px; max-width: min(460px, calc(100vw - 32px)); z-index: 10;
     background: var(--ink); color: var(--bg); padding: 10px 14px; border-radius: 10px; opacity: 0;
     transition: opacity .2s; pointer-events: none;
   }
   .toast.show { opacity: .95; }
+  kbd { font: 11px var(--mono); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; }
 
-  @media (max-width: 760px) {
+  @media (max-width: 860px) {
     main { grid-template-columns: 1fr; height: auto; }
     .list { border-right: 0; max-height: 40vh; }
     .detail { padding: 16px; }
-    .grid3 { grid-template-columns: 1fr; }
+    .c-body { grid-template-columns: 1fr; }
+    .c-left { border-right: 0; border-bottom: 1px solid var(--line); }
+    .row3 { grid-template-columns: 1fr; }
+    .models { padding: 16px; }
   }
 </style>
 </head>
 <body>
 <header>
   <div class="brand">orch <span>/ carpuro-orchestrator</span></div>
+  <nav>
+    <button id="navTasks" class="on">Tasks</button>
+    <button id="navModels">Models</button>
+  </nav>
   <div class="agents" id="agents"></div>
   <div class="spacer"></div>
-  <button class="btn primary" id="newBtn">+ New task</button>
+  <button class="btn primary" id="newBtn" title="New task (N)">+ New task</button>
 </header>
 
-<main>
+<main id="tasksView">
   <section class="list">
     <div class="list-head"><span>Tasks</span><span id="count"></span></div>
     <div id="tasks"></div>
@@ -192,27 +298,89 @@
   <section class="detail" id="detail"><div class="empty">Select a task, or start a new one.</div></section>
 </main>
 
-<dialog id="newDlg">
-  <form id="newForm" method="dialog">
-    <h3>New task</h3>
-    <label for="repo">Repository (local path)</label>
-    <input id="repo" list="repos" required placeholder="C:\Users\carlo\GitHub\...">
-    <datalist id="repos"></datalist>
-    <div class="grid3">
-      <div><label for="agent">Worker</label><select id="agent"></select></div>
-      <div><label for="reviewer">Reviewer</label><select id="reviewer"></select></div>
-      <div><label for="base">Base branch</label><input id="base" placeholder="current"></div>
+<section class="models" id="modelsView" hidden></section>
+
+<!-- ======================= composer ======================= -->
+<dialog id="composer">
+  <form id="cForm" method="dialog">
+    <div class="c-head">
+      <div>
+        <h3>New task</h3>
+        <div class="sub">Each worker gets its own branch and worktree. Nothing merges without your approval unless you enable auto-merge.</div>
+      </div>
+      <div class="spacer"></div>
+      <button type="button" class="btn ghost" id="cClose" aria-label="Close">✕</button>
     </div>
-    <label for="taskText">Task</label>
-    <textarea id="taskText" required placeholder="Describe what the agent should do…"></textarea>
-    <div class="err" id="newErr"></div>
-    <div class="actions">
-      <button type="button" class="btn" id="cancelNew">Cancel</button>
-      <button type="submit" class="btn primary" id="submitNew">Start</button>
+
+    <div class="c-body">
+      <div class="c-left">
+        <label for="cTitle">Title <small>(optional)</small></label>
+        <input id="cTitle" placeholder="e.g. Add health endpoint">
+
+        <div class="lbl">Start from a template</div>
+        <div class="templates" id="cTemplates"></div>
+
+        <label for="cTask">What should the agent do?</label>
+        <textarea id="cTask" required placeholder="Describe the change. Mention files, behaviour and how you'll know it's done…"></textarea>
+        <div class="plan-bar">
+          <button type="button" class="btn sm" id="cPlan">✨ Improve with planner</button>
+          <button type="button" class="btn sm ghost" id="cUndoPlan" hidden>Undo</button>
+          <span id="cPlanInfo"></span>
+        </div>
+
+        <label for="cCheck">Check command <small>(optional: tests, lint, build; runs in the worktree)</small></label>
+        <input id="cCheck" class="mono" placeholder="e.g. python -m pytest -q   ·   npm test   ·   npm run build">
+        <label class="toggle"><input type="checkbox" id="cAutoFix" checked> If the check fails, send the output back to the worker automatically</label>
+      </div>
+
+      <div class="c-right">
+        <div class="row2">
+          <div>
+            <label for="cRepo">Repository</label>
+            <select id="cRepo"></select>
+          </div>
+          <div>
+            <label for="cBase">Base branch</label>
+            <select id="cBase"></select>
+          </div>
+        </div>
+        <input id="cRepoCustom" placeholder="Or paste a path: C:\…\repo" style="margin-top:6px" hidden>
+
+        <div class="lbl">Workers <small>· pick several to run the same task in parallel and compare</small></div>
+        <div class="cards" id="cWorkers"></div>
+        <div id="cWorkerOpts"></div>
+
+        <div class="lbl">Reviewer</div>
+        <div class="cards" id="cReviewers"></div>
+        <div id="cReviewerOpts"></div>
+
+        <div class="lbl">Worker permissions</div>
+        <div class="seg" id="cPerm">
+          <button type="button" data-v="edit" class="on" title="Claude: acceptEdits · Codex: workspace sandbox">Edit files</button>
+          <button type="button" data-v="auto" title="Claude: auto mode (runs tests/builds) · Codex: + network access">Edit + run commands</button>
+        </div>
+
+        <details class="adv" id="cAdv">
+          <summary>Limits & automation</summary>
+          <div class="row2">
+            <div><label for="cRounds">Max rounds</label><input id="cRounds" type="number" min="1" max="10" value="3"></div>
+            <div><label for="cTimeout">Time limit per run (min)</label><input id="cTimeout" type="number" min="1" max="240" value="30"></div>
+          </div>
+          <label class="toggle"><input type="checkbox" id="cAutoMerge"> Auto-merge when the review approves and checks pass</label>
+        </details>
+      </div>
+    </div>
+
+    <div class="c-foot">
+      <div class="summary" id="cSummary"></div>
+      <div class="err" id="cErr"></div>
+      <button type="button" class="btn" id="cCancel">Cancel</button>
+      <button type="submit" class="btn primary" id="cStart">Start <kbd>Ctrl ↵</kbd></button>
     </div>
   </form>
 </dialog>
 
+<!-- ======================= agent dialog ======================= -->
 <dialog id="agentDlg">
   <div class="ag-head" id="agHead"></div>
   <dl class="facts" id="agFacts"></dl>
@@ -230,17 +398,27 @@
 <script>
 const TOKEN = "__ORCH_TOKEN__";
 const AGENTS = ["claude", "codex", "kimi"];
-const RUNNING = /^(queued|working|reviewing|approve…|reject…|revise…)/;
-const FINAL = new Set(["merged", "rejected", "no_changes", "failed", "error", "merge_failed"]);
 const LOGOS = { claude: "/logos/claude-color.svg", codex: "/logos/codex-color.svg", kimi: "/logos/kimi-color.svg" };
 const NAMES = { claude: "Claude Code", codex: "Codex", kimi: "Kimi" };
 const STATE_TEXT = {
   ready: "Ready", signed_in: "Signed in", unverified: "Not verified",
   signed_out: "Signed out", missing: "Not installed", verifying: "Testing…",
 };
-let agentInfo = {}, openAgent = null;
-let tasks = [], selected = null, detail = null, tab = "diff", openLog = null;
-const drafts = {};  // feedback text per task, survives auto-refresh re-renders
+const RUNNING = /^(queued|working|checking|reviewing|approve…|reject…|revise…)/;
+const FINAL = new Set(["merged", "rejected", "no_changes", "failed", "error", "merge_failed"]);
+const TEMPLATES = [
+  ["🐛 Fix a bug", "Fix this bug:\n\nObserved: \nExpected: \nSteps to reproduce: \n\nFind the root cause, fix it, and add a regression test."],
+  ["✨ Add a feature", "Add this feature:\n\nWhat: \nWhere (files/screens): \nAcceptance criteria:\n- \n- "],
+  ["🧪 Add tests", "Add tests for: \n\nCover the main paths and edge cases. Do not change production behaviour."],
+  ["♻️ Refactor", "Refactor: \n\nGoal: \nKeep behaviour identical; existing tests must still pass."],
+  ["📝 Write docs", "Write or update documentation for: \n\nAudience: \nInclude setup, usage examples and limitations."],
+  ["🔍 Investigate", "Investigate: \n\nExplain the cause in a short NOTES.md (findings, evidence, suggested fix). Do not change code."],
+];
+
+let agentInfo = {}, openAgent = null, models = {}, rolesCfg = null, board = null;
+let tasks = [], selected = null, detail = null, tab = "diff", openLog = null, view = "tasks";
+const drafts = {};
+const composer = { workers: {}, reviewer: "codex", reviewerOpts: { model: "", effort: "" }, perm: "edit", planUndo: null, planner: null };
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
@@ -251,10 +429,25 @@ async function api(path, opts = {}) {
   if (!res.ok) throw new Error(data.error || res.statusText);
   return data;
 }
+const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body || {}) });
 
 function toast(msg) {
   const t = $("toast"); t.textContent = msg; t.classList.add("show");
-  clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove("show"), 3500);
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove("show"), 4000);
+}
+
+/* ---------------- shared helpers ---------------- */
+const agentState = (a) => a && a.verifying ? "verifying" : (a ? a.state : "unverified");
+const usable = (name) => !["signed_out", "missing"].includes(agentState(agentInfo[name]));
+const modelLabel = (m) => m ? m.replace(/^kimi-code\//, "") : "default";
+
+function logo(name, size = "", withDot = false) {
+  const tile = el("span", "logo" + (size ? " " + size : ""));
+  if (LOGOS[name]) { const img = el("img"); img.src = LOGOS[name]; img.alt = ""; tile.append(img); }
+  else tile.append(el("span", "mono", (name || "?")[0]));
+  if (withDot) tile.append(el("span", "dot a-" + agentState(agentInfo[name])));
+  tile.title = NAMES[name] || name;
+  return tile;
 }
 
 function statusClass(t) {
@@ -268,14 +461,94 @@ function statusClass(t) {
 const label = (s) => s === "awaiting_approval" ? "needs approval" : s.replace("_", " ");
 const firstLine = (s) => (s || "").trim().split(/\r?\n/)[0];
 const ago = (iso) => {
+  if (!iso) return "";
   const s = (Date.now() - new Date(iso).getTime()) / 1000;
   if (s < 60) return "just now"; if (s < 3600) return `${Math.floor(s / 60)}m ago`;
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`; return `${Math.floor(s / 86400)}d ago`;
 };
+const dur = (sec) => !sec ? "" : sec < 90 ? `${Math.round(sec)} s` : `${(sec / 60).toFixed(1)} min`;
+const pct = (x) => `${Math.round(x * 100)}%`;
 
+function recommended(role) {
+  const list = board && board[role];
+  return list && list[0] && list[0].recommended ? list[0] : null;
+}
+
+/* ---------------- header agents ---------------- */
+function renderAgents() {
+  const box = $("agents"); box.replaceChildren();
+  for (const name of AGENTS) {
+    const a = agentInfo[name];
+    const b = el("button", "agent");
+    const txt = el("span");
+    txt.append(el("span", "nm", NAMES[name]), el("span", "st", STATE_TEXT[agentState(a)]));
+    b.append(logo(name, "", true), txt);
+    b.title = a && a.auth_detail ? a.auth_detail : "";
+    b.onclick = () => { openAgent = name; renderAgentDialog(); $("agentDlg").showModal(); };
+    box.append(b);
+  }
+  if (openAgent && $("agentDlg").open) renderAgentDialog();
+  // Re-render composer cards only when an agent's state really changed, so an
+  // open model dropdown is not closed by the 3 s refresh.
+  const sig = AGENTS.map(n => agentState(agentInfo[n])).join();
+  if ($("composer").open && sig !== renderAgents.sig) { renderWorkerCards(); renderReviewerCards(); }
+  renderAgents.sig = sig;
+}
+
+function fmtTime(iso) { return iso ? `${new Date(iso).toLocaleString()} (${ago(iso)})` : "never"; }
+const yesNo = (v) => v === true ? "✓ yes" : v === false ? "✗ no" : "unknown";
+
+function renderAgentDialog() {
+  const name = openAgent, a = agentInfo[name] || {};
+  const head = $("agHead"); head.replaceChildren();
+  const t = el("div");
+  t.append(el("h3", null, NAMES[name]), el("span", "pill " + {
+    ready: "s-ok", signed_in: "s-ok", unverified: "s-wait", signed_out: "s-bad", missing: "s-idle", verifying: "s-run pulse",
+  }[agentState(a)], STATE_TEXT[agentState(a)]));
+  head.append(logo(name, "lg"), t);
+  const facts = $("agFacts"); facts.replaceChildren();
+  const row = (k, v) => facts.append(el("dt", null, k), el("dd", null, v ?? "—"));
+  row("Installed", a.installed ? "✓ yes" : "✗ not on PATH");
+  row("Version", a.version);
+  row("Path", a.path);
+  row("Signed in", yesNo(a.signed_in) + (a.auth_detail ? ` · ${a.auth_detail}` : ""));
+  row("Live test", a.verified_at ? `${a.verified ? "✓ passed" : "✗ failed"} · ${fmtTime(a.verified_at)}` : "not run yet");
+  if (a.verify_detail) row("Test output", a.verify_detail);
+  const m = models[name];
+  if (m) row("Models", m.models.length ? m.models.map(modelLabel).join(", ") : "agent default");
+  row("Last checked", fmtTime(a.checked_at));
+  const hint = $("agHint"); hint.replaceChildren();
+  if (a.state === "signed_out" || a.state === "unverified") {
+    hint.append(el("div", a.state === "signed_out" ? "hint" : "small",
+      a.state === "signed_out" ? `Signed out. ${a.login_hint}, then press Test now.` : `No status command for this agent. Press Test now to confirm the login.`));
+  }
+  $("agTest").disabled = !!a.verifying || !a.installed;
+}
+
+async function loadAgents() {
+  const list = await api("/api/agents");
+  agentInfo = Object.fromEntries(list.map(a => [a.name, a]));
+  renderAgents();
+}
+
+$("agClose").onclick = () => { $("agentDlg").close(); openAgent = null; };
+$("agTest").onclick = async () => {
+  try { await post(`/api/agents/${openAgent}/verify`); toast(`Testing ${NAMES[openAgent]}…`); await loadAgents(); }
+  catch (e) { toast(e.message); }
+};
+$("agRecheck").onclick = async () => {
+  $("agRecheck").disabled = true;
+  try {
+    const list = await post("/api/agents/refresh");
+    agentInfo = Object.fromEntries(list.map(a => [a.name, a])); renderAgents(); toast("Agents re-checked");
+  } catch (e) { toast(e.message); }
+  finally { $("agRecheck").disabled = false; }
+};
+
+/* ---------------- task list & detail ---------------- */
 function agentPair(t) {
   const p = el("span", "pair");
-  p.title = `worker ${NAMES[t.agent] || t.agent}` + (t.reviewer ? `, reviewer ${NAMES[t.reviewer] || t.reviewer}` : "");
+  p.title = `worker ${NAMES[t.agent] || t.agent} (${modelLabel(t.model)})` + (t.reviewer ? `, reviewer ${NAMES[t.reviewer] || t.reviewer}` : "");
   p.append(logo(t.agent, "sm"));
   if (t.reviewer) p.append("→", logo(t.reviewer, "sm"));
   return p;
@@ -283,23 +556,28 @@ function agentPair(t) {
 
 function renderList() {
   const box = $("tasks"); box.replaceChildren();
-  $("count").textContent = tasks.length ? `${tasks.filter(t => t.status === "awaiting_approval").length} need approval · ${tasks.length}` : "";
-  if (!tasks.length) { box.append(el("div", "empty", "No tasks yet.")); return; }
-  for (const t of tasks) {
+  const visible = tasks.filter(t => !(t.group_id || "").startsWith("bench-"));
+  $("count").textContent = visible.length ? `${visible.filter(t => t.status === "awaiting_approval").length} need approval · ${visible.length}` : "";
+  if (!visible.length) { box.append(el("div", "empty", "No tasks yet.")); return; }
+  for (const t of visible) {
     const b = el("button", "task" + (t.id === selected ? " sel" : ""));
-    b.append(el("span", "t", firstLine(t.task)));
+    b.append(el("span", "t", t.title || firstLine(t.task)));
     const m = el("span", "m");
-    m.append(el("span", "pill " + statusClass(t), label(t.status)), agentPair(t), el("span", "mono", t.id),
-             el("span", null, ago(t.updated_at)));
+    m.append(el("span", "pill " + statusClass(t), label(t.status)), agentPair(t));
+    if (t.group_id) m.append(el("span", "chip", "compare"));
+    if (t.check_status) m.append(el("span", "pill " + (t.check_status === "passed" ? "s-ok" : "s-bad"), "checks " + t.check_status));
+    m.append(el("span", null, ago(t.updated_at)));
     b.append(m);
-    b.onclick = () => { selected = t.id; tab = "diff"; openLog = null; renderList(); loadDetail(); };
+    b.onclick = () => select(t.id);
     box.append(b);
   }
 }
 
+function select(id) { selected = id; tab = "diff"; openLog = null; renderList(); loadDetail(); }
+
 function diffView(text) {
   const pre = el("pre", "code");
-  if (!text) { pre.append(el("span", "l-file", "No diff (worktree removed after merge/reject, or no changes).")); return pre; }
+  if (!text) { pre.append(el("span", "l-file", "No diff yet.")); return pre; }
   for (const line of text.split("\n")) {
     let cls = null;
     if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("diff ") || line.startsWith("index ")) cls = "l-file";
@@ -323,27 +601,56 @@ function renderDetail() {
   const box = $("detail"); box.replaceChildren();
   const d = detail;
   if (!d) { box.append(el("div", "empty", "Select a task, or start a new one.")); return; }
+  const o = d.options || {};
 
   const head = el("div", "d-head");
-  head.append(el("h2", null, d.id), el("span", "pill " + statusClass(d), label(d.status)));
+  head.append(el("h2", null, d.title || firstLine(d.task)), el("span", "id", d.id), el("span", "pill " + statusClass(d), label(d.status)));
   if (d.verdict) head.append(el("span", "pill " + (d.verdict === "APPROVE" ? "s-ok" : d.verdict === "CHANGES" ? "s-bad" : "s-idle"), "review: " + d.verdict.toLowerCase()));
+  if (d.check_status) head.append(el("span", "pill " + (d.check_status === "passed" ? "s-ok" : "s-bad"), "checks " + d.check_status));
   box.append(head);
 
+  const who = (n, m) => { const s = el("span", "pair"); if (n) s.append(logo(n, "sm"), " ", el("b", null, NAMES[n] || n), el("span", "muted", ` · ${modelLabel(m)}`)); else s.append(el("b", null, "none")); return s; };
   const meta = el("div", "meta");
-  const who = (n) => { const s = el("span", "pair"); if (n) s.append(logo(n, "sm"), " ", el("b", null, NAMES[n] || n)); else s.append(el("b", null, "none")); return s; };
-  meta.append("Worker ", who(d.agent), " · reviewer ", who(d.reviewer),
-              " · ", el("span", "mono", `${d.base} ← ${d.branch}`), " · ", el("span", "mono", d.repo));
+  meta.append(el("span", null, "Worker "), who(d.agent, d.model), el("span", null, "Reviewer "), who(d.reviewer, d.reviewer_model),
+              el("span", "mono", `${d.base} ← ${d.branch}`));
   box.append(meta);
+
+  const chips = el("div", "chips");
+  const chip = (t) => chips.append(el("span", "chip", t));
+  chip(`repo ${d.repo.split(/[\\/]/).pop()}`);
+  if (d.rounds) chip(`round ${d.rounds} of ${o.max_rounds || 3}`);
+  if (d.worker_seconds) chip(`worker time ${dur(d.worker_seconds)}`);
+  if (o.effort) chip(`effort ${o.effort}`);
+  chip(o.permission === "auto" ? "edit + run commands" : "edit files only");
+  if (o.check_cmd) chip(`check: ${o.check_cmd}`);
+  if (o.auto_merge) chip("auto-merge on");
+  if (o.planner) chip(`planned by ${o.planner}`);
+  box.append(chips);
+
+  if (d.group_id) {
+    const siblings = tasks.filter(t => t.group_id === d.group_id);
+    const g = el("div", "group");
+    g.append(el("span", null, "Compare runs:"));
+    for (const s of siblings) {
+      const b = el("button", "btn sm" + (s.id === d.id ? " primary" : ""));
+      b.append(logo(s.agent, "sm"), `${modelLabel(s.model)} · ${label(s.status)}`);
+      b.onclick = () => select(s.id);
+      g.append(b);
+    }
+    box.append(g);
+  }
+
   box.append(el("div", "tasktext", d.task.trim()));
   if (d.note) box.append(el("div", "note", d.note));
-
   if (d.status === "awaiting_approval" && !d.running) box.append(decisionBox(d));
 
   const reviews = d.logs.filter(l => l.name.startsWith("review-"));
+  const checks = d.logs.filter(l => l.name.startsWith("check-"));
   const tabs = el("div", "tabs");
-  for (const [key, name] of [["diff", "Diff"], ["review", `Review${reviews.length ? "" : " (none)"}`], ["logs", `Logs (${d.logs.length})`]]) {
+  for (const [key, name] of [["diff", "Diff"], ["review", `Review${reviews.length ? "" : " (none)"}`],
+                             ["checks", `Checks${checks.length ? ` (${checks.length})` : " (none)"}`], ["logs", `Logs (${d.logs.length})`]]) {
     const b = el("button", "tab" + (tab === key ? " on" : ""), name);
-    b.onclick = () => { tab = key; renderDetail(); };
+    b.onclick = () => { tab = key; openLog = null; renderDetail(); };
     tabs.append(b);
   }
   box.append(tabs);
@@ -352,18 +659,19 @@ function renderDetail() {
     if (d.diff_stat) box.append(el("pre", "stat", d.diff_stat));
     box.append(diffView(d.diff));
   } else if (tab === "review") {
-    box.append(reviews.length ? textView(reviews[reviews.length - 1].text, true) : textView("No reviewer for this task."));
+    box.append(reviews.length ? textView(reviews.at(-1).text, true) : textView("No reviewer for this task."));
   } else {
+    const pool = tab === "checks" ? checks : d.logs;
     const names = el("div", "tabs");
-    const current = openLog && d.logs.find(l => l.name === openLog) ? openLog : (d.logs.at(-1) || {}).name;
-    for (const l of d.logs) {
+    const current = openLog && pool.find(l => l.name === openLog) ? openLog : (pool.at(-1) || {}).name;
+    for (const l of pool) {
       const b = el("button", "tab" + (l.name === current ? " on" : ""), l.name);
       b.onclick = () => { openLog = l.name; renderDetail(); };
       names.append(b);
     }
     box.append(names);
-    const log = d.logs.find(l => l.name === current);
-    box.append(textView(log ? log.text : "No logs yet."));
+    const log = pool.find(l => l.name === current);
+    box.append(textView(log ? log.text : (tab === "checks" ? "No check command for this task." : "No logs yet.")));
   }
 }
 
@@ -381,7 +689,7 @@ function decisionBox(d) {
     if (action === "reject" && !confirm("Reject and delete this branch and worktree?")) return;
     for (const b of [approve, revise, reject]) b.disabled = true;
     try {
-      await api(`/api/tasks/${d.id}/${action}`, { method: "POST", body: JSON.stringify({ feedback: fb.value }) });
+      await post(`/api/tasks/${d.id}/${action}`, { feedback: fb.value });
       delete drafts[d.id];
       toast(`${action} sent for ${d.id}`);
       await refresh();
@@ -398,7 +706,6 @@ function decisionBox(d) {
 async function loadDetail() {
   if (!selected) { detail = null; renderDetail(); return; }
   try { detail = await api(`/api/tasks/${selected}`); } catch (e) { detail = null; }
-  // Keep the feedback box and scroll position stable while the user is deciding.
   if (document.activeElement && document.activeElement.closest(".decide")) return;
   renderDetail();
 }
@@ -408,131 +715,405 @@ async function refresh() {
   try { tasks = await api("/api/tasks"); renderList(); } catch (e) { toast("Server unreachable: " + e.message); return; }
   const cur = tasks.find(t => t.id === selected);
   if (cur && (!detail || detail.updated_at !== cur.updated_at || detail.running !== cur.running || !FINAL.has(cur.status))) await loadDetail();
+  if (view === "models") pollBoard();
 }
 
-const agentState = (a) => a && a.verifying ? "verifying" : (a ? a.state : "unverified");
-
-function logo(name, size = "", withDot = false) {
-  const tile = el("span", "logo" + (size ? " " + size : ""));
-  if (LOGOS[name]) { const img = el("img"); img.src = LOGOS[name]; img.alt = ""; tile.append(img); }
-  else tile.append(el("span", "mono", name[0] || "?"));
-  if (withDot) tile.append(el("span", "dot a-" + agentState(agentInfo[name])));
-  tile.title = NAMES[name] || name;
-  return tile;
+async function pollBoard() {
+  // Light refresh: only the benchmark progress, unless a run just finished.
+  try {
+    const wasRunning = Object.values((board || {}).bench || {}).some(p => p.running);
+    board = await api("/api/scoreboard");
+    const running = Object.values(board.bench || {}).some(p => p.running);
+    if (wasRunning && !running) { toast("Benchmark finished"); renderModels(); } else updateBenchProgress();
+  } catch (e) {}
 }
 
-function renderAgents() {
-  const box = $("agents"); box.replaceChildren();
+/* ---------------- composer ---------------- */
+function modelSelect(agent, value, onchange) {
+  const sel = el("select");
+  sel.append(new Option("Default (agent's own)", ""));
+  for (const m of (models[agent] || {}).models || []) sel.append(new Option(modelLabel(m), m));
+  if (value && ![...sel.options].some(o => o.value === value)) sel.append(new Option(value, value));
+  sel.append(new Option("Custom…", "__custom"));
+  sel.value = value || "";
+  sel.onchange = () => {
+    if (sel.value === "__custom") {
+      const v = prompt(`Model name for ${NAMES[agent]}`, "");
+      if (v) { sel.insertBefore(new Option(v, v), sel.lastChild); sel.value = v; } else sel.value = value || "";
+    }
+    onchange(sel.value);
+  };
+  return sel;
+}
+
+function effortSelect(agent, value, onchange) {
+  const sel = el("select");
+  const efforts = (models[agent] || {}).efforts || [];
+  sel.append(new Option(efforts.length ? "Default" : "n/a", ""));
+  for (const e of efforts) sel.append(new Option(e, e));
+  sel.value = value || ""; sel.disabled = !efforts.length;
+  sel.onchange = () => onchange(sel.value);
+  return sel;
+}
+
+function agentCard(name, on, { badge, check, onclick }) {
+  const st = agentState(agentInfo[name]);
+  const card = el("button", "acard" + (on ? " on" : "") + (usable(name) ? "" : " disabled"));
+  card.type = "button";
+  const txt = el("span");
+  txt.append(el("span", "nm", NAMES[name]), el("span", "st", STATE_TEXT[st]));
+  card.append(logo(name, "md", true), txt);
+  if (badge) card.append(el("span", "badge", badge));
+  if (on && check) card.append(el("span", "check", "✓"));
+  card.title = usable(name) ? "" : (agentInfo[name] || {}).login_hint || "unavailable";
+  card.onclick = () => { if (usable(name)) onclick(); else toast(`${NAMES[name]}: ${card.title}`); };
+  return card;
+}
+
+function renderWorkerCards() {
+  const box = $("cWorkers"); box.replaceChildren();
+  const rec = recommended("worker");
   for (const name of AGENTS) {
-    const a = agentInfo[name];
-    const b = el("button", "agent");
-    const txt = el("span");
-    txt.append(el("span", "nm", NAMES[name]), el("span", "st", STATE_TEXT[agentState(a)]));
-    b.append(logo(name, "", true), txt);
-    b.title = a && a.auth_detail ? a.auth_detail : "";
-    b.onclick = () => { openAgent = name; renderAgentDialog(); $("agentDlg").showModal(); };
+    box.append(agentCard(name, !!composer.workers[name], {
+      check: true, badge: rec && rec.agent === name ? "BEST" : null,
+      onclick: () => {
+        if (composer.workers[name]) delete composer.workers[name];
+        else composer.workers[name] = { model: rec && rec.agent === name ? rec.model : "", effort: "" };
+        renderWorkerCards(); updateSummary();
+      },
+    }));
+  }
+  const opts = $("cWorkerOpts"); opts.replaceChildren();
+  for (const [name, w] of Object.entries(composer.workers)) {
+    const box2 = el("div", "wopts");
+    const h = el("h4"); h.append(logo(name, "sm"), NAMES[name]);
+    const grid = el("div", "row2");
+    const a = el("div"); a.append(el("label", null, "Model"), modelSelect(name, w.model, v => { w.model = v; updateSummary(); }));
+    const b = el("div"); b.append(el("label", null, "Effort"), effortSelect(name, w.effort, v => { w.effort = v; updateSummary(); }));
+    grid.append(a, b); box2.append(h, grid); opts.append(box2);
+  }
+}
+
+function renderReviewerCards() {
+  const box = $("cReviewers"); box.replaceChildren();
+  const rec = recommended("reviewer");
+  for (const name of AGENTS) {
+    box.append(agentCard(name, composer.reviewer === name, {
+      badge: rec && rec.agent === name ? "BEST" : null,
+      onclick: () => { composer.reviewer = name; renderReviewerCards(); updateSummary(); },
+    }));
+  }
+  const none = el("button", "acard" + (composer.reviewer === "" ? " on" : ""));
+  none.type = "button";
+  const txt = el("span"); txt.append(el("span", "nm", "No review"), el("span", "st", "you review the diff"));
+  none.append(el("span", "logo md"), txt);
+  none.onclick = () => { composer.reviewer = ""; renderReviewerCards(); updateSummary(); };
+  box.append(none);
+
+  const opts = $("cReviewerOpts"); opts.replaceChildren();
+  if (composer.reviewer) {
+    const r = composer.reviewerOpts;
+    const w = el("div", "wopts");
+    const grid = el("div", "row2");
+    const a = el("div"); a.append(el("label", null, "Reviewer model"), modelSelect(composer.reviewer, r.model, v => { r.model = v; }));
+    const b = el("div"); b.append(el("label", null, "Reviewer effort"), effortSelect(composer.reviewer, r.effort, v => { r.effort = v; }));
+    grid.append(a, b); w.append(grid); opts.append(w);
+  }
+}
+
+function updateSummary() {
+  const ws = Object.keys(composer.workers);
+  const parts = [];
+  parts.push(ws.length === 0 ? "Pick a worker" : ws.length === 1 ? `${NAMES[ws[0]]} (${modelLabel(composer.workers[ws[0]].model)})` : `${ws.length} workers in parallel (compare)`);
+  parts.push(composer.reviewer ? `reviewed by ${NAMES[composer.reviewer]}` : "no reviewer");
+  if ($("cCheck").value.trim()) parts.push(`checks: ${$("cCheck").value.trim()}`);
+  if ($("cAutoMerge").checked && ws.length < 2) parts.push("auto-merge");
+  $("cSummary").textContent = parts.join(" · ");
+  $("cStart").disabled = ws.length === 0;
+}
+
+async function loadBranches() {
+  const sel = $("cBase"); sel.replaceChildren();
+  const repo = repoValue();
+  if (!repo) return;
+  try {
+    const b = await api(`/api/branches?repo=${encodeURIComponent(repo)}`);
+    for (const name of b.branches) sel.append(new Option(name + (name === b.current ? " (current)" : ""), name));
+    sel.value = b.current;
+    $("cErr").textContent = "";
+  } catch (e) { $("cErr").textContent = e.message; }
+}
+
+function repoValue() { return $("cRepo").value === "__custom" ? $("cRepoCustom").value.trim() : $("cRepo").value; }
+
+async function openComposer() {
+  $("cErr").textContent = "";
+  try {
+    [models, rolesCfg] = await Promise.all([api("/api/models"), api("/api/roles")]);
+    board = board || await api("/api/scoreboard").catch(() => null);
+    const repos = await api("/api/repos");
+    const sel = $("cRepo"); const prev = sel.value; sel.replaceChildren();
+    if (repos.recent.length) {
+      const g = document.createElement("optgroup"); g.label = "Recent";
+      for (const r of repos.recent) g.append(new Option(r.split(/[\\/]/).pop() + "  —  " + r, r));
+      sel.append(g);
+    }
+    const g2 = document.createElement("optgroup"); g2.label = "C:\\Users\\carlo\\GitHub";
+    for (const r of repos.all.filter(r => !repos.recent.includes(r))) g2.append(new Option(r.split(/[\\/]/).pop(), r));
+    sel.append(g2, new Option("Other path…", "__custom"));
+    sel.value = prev && [...sel.options].some(o => o.value === prev) ? prev : (repos.recent[0] || repos.all[0] || "__custom");
+    $("cRepoCustom").hidden = sel.value !== "__custom";
+    await loadBranches();
+  } catch (e) { $("cErr").textContent = e.message; }
+
+  if (!Object.keys(composer.workers).length && rolesCfg) {
+    const w = rolesCfg.worker;
+    if (usable(w.agent)) composer.workers[w.agent] = { model: w.model, effort: w.effort };
+    composer.reviewer = usable(rolesCfg.reviewer.agent) ? rolesCfg.reviewer.agent : "";
+    composer.reviewerOpts = { model: rolesCfg.reviewer.model, effort: rolesCfg.reviewer.effort };
+  }
+  renderWorkerCards(); renderReviewerCards(); updateSummary();
+  const p = rolesCfg && rolesCfg.planner;
+  $("cPlan").textContent = p ? `✨ Improve with planner (${NAMES[p.agent]} · ${modelLabel(p.model)})` : "✨ Improve with planner";
+  $("composer").showModal(); $("cTask").focus();
+}
+
+function initComposer() {
+  const box = $("cTemplates");
+  for (const [name, text] of TEMPLATES) {
+    const b = el("button", "tpl", name); b.type = "button";
+    b.onclick = () => {
+      if ($("cTask").value.trim() && !confirm("Replace the current text with this template?")) return;
+      $("cTask").value = text; $("cTask").focus();
+    };
     box.append(b);
   }
-  if (openAgent && $("agentDlg").open) renderAgentDialog();
-  refreshSelectLabels();
-}
-
-function fmtTime(iso) { return iso ? `${new Date(iso).toLocaleString()} (${ago(iso)})` : "never"; }
-const yesNo = (v) => v === true ? "✓ yes" : v === false ? "✗ no" : "unknown";
-
-function renderAgentDialog() {
-  const name = openAgent, a = agentInfo[name] || {};
-  const head = $("agHead"); head.replaceChildren();
-  const t = el("div");
-  t.append(el("h3", null, NAMES[name]), el("span", "pill " + {
-    ready: "s-ok", signed_in: "s-ok", unverified: "s-wait", signed_out: "s-bad", missing: "s-idle", verifying: "s-run pulse",
-  }[agentState(a)], STATE_TEXT[agentState(a)]));
-  head.append(logo(name, "lg"), t);
-
-  const facts = $("agFacts"); facts.replaceChildren();
-  const row = (k, v) => facts.append(el("dt", null, k), el("dd", null, v ?? "—"));
-  row("Installed", a.installed ? "✓ yes" : "✗ not on PATH");
-  row("Version", a.version);
-  row("Path", a.path);
-  row("Signed in", yesNo(a.signed_in) + (a.auth_detail ? ` · ${a.auth_detail}` : ""));
-  row("Live test", a.verified_at ? `${a.verified ? "✓ passed" : "✗ failed"} · ${fmtTime(a.verified_at)}` : "not run yet");
-  if (a.verify_detail) row("Test output", a.verify_detail);
-  row("Last checked", fmtTime(a.checked_at));
-
-  const hint = $("agHint"); hint.replaceChildren();
-  if (a.state === "signed_out" || a.state === "unverified") {
-    hint.append(el("div", a.state === "signed_out" ? "hint" : "small",
-      a.state === "signed_out" ? `Signed out. ${a.login_hint}, then press Test now.` : `No status command for this agent. Press Test now to confirm the login.`));
+  for (const b of $("cPerm").querySelectorAll("button")) {
+    b.onclick = () => { composer.perm = b.dataset.v; for (const x of $("cPerm").children) x.classList.toggle("on", x === b); };
   }
-  $("agTest").disabled = !!a.verifying || !a.installed;
+  $("cRepo").onchange = () => { $("cRepoCustom").hidden = $("cRepo").value !== "__custom"; loadBranches(); };
+  $("cRepoCustom").onchange = loadBranches;
+  for (const id of ["cCheck", "cAutoMerge"]) $(id).oninput = updateSummary;
+  $("cClose").onclick = $("cCancel").onclick = () => $("composer").close();
+  $("cTask").onkeydown = $("cForm").onkeydown = (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $("cForm").requestSubmit(); } };
+
+  $("cPlan").onclick = async () => {
+    const text = $("cTask").value.trim();
+    if (!text) { toast("Write a rough request first"); return; }
+    const btn = $("cPlan"); btn.disabled = true; $("cPlanInfo").textContent = "Planner is reading the repo…";
+    try {
+      const res = await post("/api/plan", { request: text, repo: repoValue() });
+      composer.planUndo = text; composer.planner = res.planner;
+      $("cTask").value = res.instructions;
+      $("cUndoPlan").hidden = false; $("cPlanInfo").textContent = `Rewritten by ${res.planner}`;
+    } catch (e) { $("cPlanInfo").textContent = ""; toast(e.message); }
+    finally { btn.disabled = false; }
+  };
+  $("cUndoPlan").onclick = () => {
+    if (composer.planUndo != null) $("cTask").value = composer.planUndo;
+    composer.planUndo = null; composer.planner = null; $("cUndoPlan").hidden = true; $("cPlanInfo").textContent = "";
+  };
+
+  $("cForm").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const workers = Object.entries(composer.workers).map(([agent, w]) => ({ agent, model: w.model, effort: w.effort }));
+    if (!workers.length) { $("cErr").textContent = "Pick at least one worker"; return; }
+    if (!$("cTask").value.trim()) { $("cErr").textContent = "Describe the task"; return; }
+    const btn = $("cStart"); btn.disabled = true; $("cErr").textContent = "";
+    try {
+      const res = await post("/api/tasks", {
+        title: $("cTitle").value.trim(), task: $("cTask").value, repo: repoValue(), base: $("cBase").value,
+        workers, reviewer: composer.reviewer, reviewer_model: composer.reviewerOpts.model,
+        options: {
+          permission: composer.perm, check_cmd: $("cCheck").value.trim(), auto_fix: $("cAutoFix").checked,
+          max_rounds: Number($("cRounds").value) || 3, timeout_min: Number($("cTimeout").value) || 30,
+          auto_merge: $("cAutoMerge").checked, reviewer_effort: composer.reviewerOpts.effort,
+          planner: composer.planner,
+        },
+      });
+      $("composer").close();
+      $("cTitle").value = ""; $("cTask").value = ""; composer.planUndo = null; composer.planner = null;
+      $("cUndoPlan").hidden = true; $("cPlanInfo").textContent = "";
+      toast(res.ids.length > 1 ? `${res.ids.length} parallel runs started` : `Task ${res.id} started`);
+      setView("tasks"); selected = res.id; tab = "logs";
+      await refresh();
+    } catch (e) { $("cErr").textContent = e.message; }
+    finally { btn.disabled = false; updateSummary(); }
+  };
 }
 
-async function loadAgents() {
-  const list = await api("/api/agents");
-  agentInfo = Object.fromEntries(list.map(a => [a.name, a]));
-  renderAgents();
+/* ---------------- models view ---------------- */
+const ROLE_INFO = {
+  planner: ["🧭", "Planner", "Turns your rough request into precise instructions. Scored by the success of the tasks it planned."],
+  worker: ["🛠️", "Worker", "Writes the code. Score = 60% success + 25% first-try + 15% speed (plus hidden-test benchmark)."],
+  reviewer: ["🔍", "Reviewer", "Checks the diff. Score = how often its verdict matched the final outcome and the checks."],
+};
+
+async function loadBoard() {
+  try {
+    [board, rolesCfg] = await Promise.all([api("/api/scoreboard"), api("/api/roles")]);
+    if (!Object.keys(models).length) models = await api("/api/models");
+    renderModels();
+  } catch (e) { toast(e.message); }
 }
 
-function refreshSelectLabels() {
-  for (const sel of [$("agent"), $("reviewer")]) {
-    for (const opt of sel.options) {
-      if (!opt.value) continue;
-      const st = agentState(agentInfo[opt.value]);
-      opt.textContent = `${NAMES[opt.value]} · ${STATE_TEXT[st].toLowerCase()}`;
-      opt.disabled = st === "signed_out" || st === "missing";
+function renderModels() {
+  const root = $("modelsView");
+  const keepBench = root.querySelector("#benchBox");
+  const scroll = root.scrollTop;
+  root.replaceChildren();
+  root.append(el("h2", null, "Models & roles"));
+  root.append(el("p", "intro",
+    "Each role has a default agent and model. The scoreboard ranks candidates from real outcomes: your tasks plus benchmark runs with hidden tests. " +
+    `A candidate needs ${board.min_samples}+ results before it is marked BEST.`));
+
+  const grid = el("div", "roles");
+  for (const role of ["planner", "worker", "reviewer"]) {
+    const [icon, name, why] = ROLE_INFO[role];
+    const card = el("div", "role");
+    const h = el("h3"); h.append(icon, " ", name); card.append(h, el("div", "why", why));
+    const cur = rolesCfg[role];
+    const c = el("div", "current");
+    const t = el("div"); t.append(el("b", null, `${NAMES[cur.agent]} · ${modelLabel(cur.model)}`), el("span", null, `default ${cur.effort ? "· effort " + cur.effort : ""}`));
+    c.append(logo(cur.agent, "md", true), t);
+    const edit = el("button", "btn sm ghost", "Change"); edit.onclick = () => editRole(role, card);
+    c.append(el("span", "spacer"), edit);
+    card.append(c);
+
+    const list = board[role] || [];
+    if (!list.length) card.append(el("div", "muted", role === "planner" ? "No planned tasks yet. Use ✨ Improve with planner in New task." : "No results yet. Run tasks or the benchmark below."));
+    else {
+      const table = el("table", "rank");
+      const head = el("tr");
+      for (const th of role === "worker" ? ["Candidate", "Score", "Success", "1st try", "Avg time", "Bench", "n", ""] : ["Candidate", "Score", role === "reviewer" ? "Agreement" : "Success", "n", ""]) head.append(el("th", null, th));
+      table.append(head);
+      for (const c2 of list) {
+        const tr = el("tr", c2.recommended ? "rec" : "");
+        const cand = el("td"); const p = el("span", "pair"); p.append(logo(c2.agent, "sm"), " ", `${NAMES[c2.agent] || c2.agent} · ${modelLabel(c2.model)}`); cand.append(p);
+        if (c2.recommended) cand.append(" ", el("span", "pill s-ok", "BEST"));
+        const score = el("td"); const bar = el("div", "bar"); const i = el("i"); i.style.width = c2.score + "%"; bar.append(i); score.append(el("b", null, c2.score), bar);
+        tr.append(cand, score);
+        if (role === "worker") tr.append(el("td", null, pct(c2.success)), el("td", null, pct(c2.first_try)), el("td", null, dur(c2.avg_seconds)), el("td", null, c2.bench || "—"));
+        else tr.append(el("td", null, pct(role === "reviewer" ? c2.agreement : c2.success)));
+        tr.append(el("td", "muted", c2.n + (c2.n < board.min_samples ? " (low)" : "")));
+        const act = el("td"); const use = el("button", "btn sm", "Use");
+        use.onclick = async () => { await saveRole(role, c2.agent, c2.model, ""); };
+        act.append(use); tr.append(act);
+        table.append(tr);
+      }
+      card.append(table);
+    }
+    grid.append(card);
+  }
+  root.append(grid);
+  root.append(keepBench || benchBox());
+  updateBenchProgress();
+  root.scrollTop = scroll;
+}
+
+async function saveRole(role, agent, model, effort) {
+  try { rolesCfg = await post("/api/roles", { role, agent, model, effort }); toast(`${ROLE_INFO[role][1]} default → ${NAMES[agent]} · ${modelLabel(model)}`); renderModels(); }
+  catch (e) { toast(e.message); }
+}
+
+function editRole(role, card) {
+  const cur = rolesCfg[role];
+  const box = el("div", "wopts");
+  let agent = cur.agent, model = cur.model, effort = cur.effort;
+  const agentSel = el("select"); for (const a of AGENTS) agentSel.append(new Option(NAMES[a], a)); agentSel.value = agent;
+  const mWrap = el("div"), eWrap = el("div");
+  const draw = () => {
+    mWrap.replaceChildren(el("label", null, "Model"), modelSelect(agent, model, v => model = v));
+    eWrap.replaceChildren(el("label", null, "Effort"), effortSelect(agent, effort, v => effort = v));
+  };
+  agentSel.onchange = () => { agent = agentSel.value; model = ""; effort = ""; draw(); };
+  draw();
+  const a = el("div"); a.append(el("label", null, "Agent"), agentSel);
+  const grid = el("div", "row3"); grid.append(a, mWrap, eWrap);
+  const save = el("button", "btn primary sm", "Save"); save.onclick = () => saveRole(role, agent, model, effort);
+  const actions = el("div", "actions"); actions.append(save);
+  box.append(grid, actions);
+  card.append(box);
+}
+
+function benchBox() {
+  const box = el("div", "bench"); box.id = "benchBox";
+  box.append(el("h3", null, "🏁 Benchmark"),
+    el("p", "muted", "Runs small coding tasks judged by hidden tests the worker never sees: one round, no reviewer, " +
+      "throwaway repo. Results feed the worker scoreboard. Each candidate × task is one real agent run (tokens + time)."));
+  box.append(el("div", "lbl", "Candidates"));
+  const cands = el("div", "cand"); cands.id = "benchCands";
+  for (const a of AGENTS) {
+    const opts = [""].concat(((models[a] || {}).models || []).slice(0, 4));
+    for (const m of opts) {
+      const l = el("label", "cb"); const cb = el("input"); cb.type = "checkbox"; cb.dataset.agent = a; cb.dataset.model = m;
+      cb.disabled = !usable(a); cb.checked = usable(a) && m === "";
+      l.append(cb, logo(a, "sm"), `${modelLabel(m)}`);
+      if (!usable(a)) l.title = STATE_TEXT[agentState(agentInfo[a])];
+      cands.append(l);
     }
   }
+  box.append(cands);
+  box.append(el("div", "lbl", "Tasks"));
+  const tlist = el("div", "cand"); tlist.id = "benchTasks";
+  for (const t of board.suite) {
+    const l = el("label", "cb"); const cb = el("input"); cb.type = "checkbox"; cb.value = t.name; cb.checked = true;
+    l.title = t.task; l.append(cb, t.name); tlist.append(l);
+  }
+  box.append(tlist);
+  const est = el("div", "muted"); est.id = "benchEst"; box.append(est);
+  const prog = el("div"); prog.id = "benchProg"; box.append(prog);
+  const run = el("button", "btn primary", "Run benchmark"); run.id = "benchRun";
+  run.onclick = async () => {
+    const candidates = [...$("benchCands").querySelectorAll("input:checked")].map(c => ({ agent: c.dataset.agent, model: c.dataset.model }));
+    const tasksSel = [...$("benchTasks").querySelectorAll("input:checked")].map(c => c.value);
+    if (!candidates.length || !tasksSel.length) { toast("Pick at least one candidate and one task"); return; }
+    if (!confirm(`Run ${candidates.length * tasksSel.length} agent runs? This spends tokens and takes a few minutes.`)) return;
+    run.disabled = true;
+    try { const r = await post("/api/bench", { candidates, tasks: tasksSel }); toast(`Benchmark ${r.run_id} started`); }
+    catch (e) { toast(e.message); run.disabled = false; }
+  };
+  const updateEst = () => {
+    const n = box.querySelectorAll("#benchCands input:checked").length * box.querySelectorAll("#benchTasks input:checked").length;
+    est.textContent = `${n} runs selected`;
+  };
+  box.addEventListener("change", updateEst); updateEst();
+  const actions = el("div", "actions"); actions.append(run); box.append(actions);
+  return box;
 }
 
-function fillSelects() {
-  const agent = $("agent"), reviewer = $("reviewer");
-  for (const a of AGENTS) { agent.append(new Option(a, a)); reviewer.append(new Option(a, a)); }
-  reviewer.append(new Option("none", ""));
-  reviewer.value = "codex";
+function updateBenchProgress() {
+  const prog = $("benchProg"); if (!prog || !board) return;
+  prog.replaceChildren();
+  const runs = Object.entries(board.bench || {});
+  let active = false;
+  for (const [id, p] of runs.slice(-3)) {
+    active = active || p.running;
+    const line = el("div", "muted", `${id}: ${p.done}/${p.total} ${p.running ? "running…" : "done"}`);
+    const bar = el("div", "progress"); const i = el("i"); i.style.width = `${(100 * p.done) / Math.max(1, p.total)}%`; bar.append(i);
+    prog.append(line, bar);
+  }
+  if ($("benchRun")) $("benchRun").disabled = active;
 }
 
-$("agClose").onclick = () => { $("agentDlg").close(); openAgent = null; };
-$("agTest").onclick = async () => {
-  try {
-    await api(`/api/agents/${openAgent}/verify`, { method: "POST" });
-    toast(`Testing ${NAMES[openAgent]}…`);
-    await loadAgents();
-  } catch (e) { toast(e.message); }
-};
-$("agRecheck").onclick = async () => {
-  $("agRecheck").disabled = true;
-  try {
-    const list = await api("/api/agents/refresh", { method: "POST" });
-    agentInfo = Object.fromEntries(list.map(a => [a.name, a])); renderAgents(); toast("Agents re-checked");
-  } catch (e) { toast(e.message); }
-  finally { $("agRecheck").disabled = false; }
-};
+/* ---------------- view switching ---------------- */
+function setView(v) {
+  view = v;
+  $("tasksView").hidden = v !== "tasks"; $("modelsView").hidden = v !== "models";
+  $("navTasks").classList.toggle("on", v === "tasks"); $("navModels").classList.toggle("on", v === "models");
+  if (v === "models") loadBoard();
+}
+$("navTasks").onclick = () => setView("tasks");
+$("navModels").onclick = () => setView("models");
+$("newBtn").onclick = openComposer;
+document.addEventListener("keydown", (e) => {
+  if (e.key.toLowerCase() === "n" && !e.ctrlKey && !e.metaKey && !e.altKey && !document.querySelector("dialog[open]")
+      && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) { e.preventDefault(); openComposer(); }
+});
 
-$("newBtn").onclick = async () => {
-  $("newErr").textContent = "";
-  try {
-    const repos = await api("/api/repos");
-    $("repos").replaceChildren(...repos.map(r => new Option(r)));
-    if (!$("repo").value && repos[0]) $("repo").value = repos[0];
-  } catch (e) {}
-  $("newDlg").showModal(); $("taskText").focus();
-};
-$("cancelNew").onclick = () => $("newDlg").close();
-$("newForm").onsubmit = async (ev) => {
-  ev.preventDefault();
-  const btn = $("submitNew"); btn.disabled = true; $("newErr").textContent = "";
-  try {
-    const res = await api("/api/tasks", { method: "POST", body: JSON.stringify({
-      repo: $("repo").value.trim(), agent: $("agent").value, reviewer: $("reviewer").value,
-      base: $("base").value.trim(), task: $("taskText").value }) });
-    $("newDlg").close(); $("taskText").value = "";
-    selected = res.id; tab = "logs"; toast(`Task ${res.id} started`);
-    await refresh();
-  } catch (e) { $("newErr").textContent = e.message; }
-  finally { btn.disabled = false; }
-};
-
-fillSelects();
+initComposer();
+api("/api/models").then(m => models = m).catch(() => {});
+api("/api/scoreboard").then(b => board = b).catch(() => {});
 refresh();
 setInterval(refresh, 3000);
 </script>

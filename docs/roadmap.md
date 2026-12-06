@@ -16,9 +16,16 @@
 - Agent logos (LobeHub, MIT) and three-level availability: installed, signed in, live-verified
 - Login errors in task logs mark the agent signed out; dashboard blocks signed-out agents
 
+## v0.4 (done)
+- Composer: templates, title, repo/branch pickers, multi-worker compare mode, per-agent model/effort,
+  reviewer model, permissions, check command with auto-fix rounds, limits, auto-merge
+- Roles (planner/worker/reviewer) with defaults; planner rewrites requests into precise instructions
+- Model scoreboard per role from real outcomes; hidden-test benchmark
+- Fixes: Windows double-bind on the dashboard port, Python caches never committed, check runs without bytecode
+
 ## Next
 1. **Recover orphaned tasks**: mark tasks left running by a stopped server; `orch run --detach` and batch files
-2. **Routing rules**: config file mapping task types to worker/reviewer (docs -> kimi, review -> codex)
+2. **Routing rules**: pick roles per task type automatically from the scoreboard
 3. **Per-worktree ports and env**: avoid dev-server and database collisions between tasks
 4. **Handoff notes**: worker writes a structured summary consumed by reviewer and next agent
 5. **Per-agent status files**: replace concurrent edits to AGENT_STATUS.md

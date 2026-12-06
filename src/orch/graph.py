@@ -1,14 +1,24 @@
-"""LangGraph workflow: prepare -> work -> commit -> review -> approval -> merge/discard.
+"""LangGraph workflow:
+
+prepare -> work -> commit -> checks -> review -> gate -> approval -> merge/discard
+                     ^          |                  |
+                     |__________| (check failed,   |-> merge (auto-merge when the
+                        auto-fix round)               review approves and checks pass)
 
 Each task is one graph thread (thread_id = task id). State is checkpointed to
 SQLite, so a task paused at the approval step survives restarts and can be
-resumed later from the CLI.
+resumed later from the CLI or the dashboard.
 """
 
 from __future__ import annotations
 
+import json
+import os
 import re
 import sqlite3
+import subprocess
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, TypedDict
 
@@ -18,8 +28,11 @@ from langgraph.types import Command, interrupt
 
 from . import agents, availability, config, gitops, store
 
-MAX_ROUNDS = 3
+DEFAULT_MAX_ROUNDS = 3
+DEFAULT_TIMEOUT_MIN = 30
 MAX_DIFF_CHARS = 60_000
+MAX_CHECK_OUTPUT = 6_000
+LOGIN_ERROR_NOTE = "login error (not counted in scores)"
 
 WORKER_RULES = """\
 Rules:
@@ -39,9 +52,10 @@ Diff against {base}:
 ```diff
 {diff}
 ```
-
+{checks}
 Check correctness, scope (only what the task asked), obvious bugs and missing
-pieces. Be concise. End your answer with exactly one line:
+pieces. Judge the diff above: untracked caches or build/test artifacts in the
+working tree are not part of the change. Be concise. End your answer with exactly one line:
 VERDICT: APPROVE
 or
 VERDICT: CHANGES
@@ -53,24 +67,58 @@ VERDICT_RE = re.compile(r"VERDICT:\s*(APPROVE|CHANGES)", re.IGNORECASE)
 class TaskState(TypedDict, total=False):
     task_id: str
     task: str
+    title: str | None
     repo: str
     base: str
     branch: str
     worktree: str
     agent: str
     reviewer: str | None
+    model: str | None
+    reviewer_model: str | None
+    opts: dict
     round: int
     feedback: str
     worker_exit: int
+    login_error: bool
+    worker_seconds: float
     changed: bool
     diff_stat: str
+    check_ok: bool | None
+    check_output: str
     review: str
     verdict: str | None
     decision: dict
 
 
+def _title(state: TaskState) -> str:
+    return (state.get("title") or state["task"].strip().splitlines()[0])[:60]
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
 def _log(state: TaskState, name: str) -> Path:
     return config.logs_dir(state["task_id"]) / name
+
+
+def _opt(state: TaskState, key: str, default=None):
+    value = (state.get("opts") or {}).get(key)
+    return default if value in (None, "") else value
+
+
+def _max_rounds(state: TaskState) -> int:
+    return max(1, min(10, int(_opt(state, "max_rounds", DEFAULT_MAX_ROUNDS))))
+
+
+def _timeout(state: TaskState) -> int:
+    return int(float(_opt(state, "timeout_min", DEFAULT_TIMEOUT_MIN)) * 60)
+
+
+def _finish(state: TaskState, status: str, **extra) -> None:
+    store.update(state["task_id"], status=status, finished_at=_now(),
+                 rounds=state.get("round", 0), worker_seconds=state.get("worker_seconds", 0.0), **extra)
 
 
 def prepare(state: TaskState) -> TaskState:
@@ -78,37 +126,80 @@ def prepare(state: TaskState) -> TaskState:
         Path(state["repo"]), Path(state["worktree"]), state["branch"], state["base"]
     )
     store.update(state["task_id"], status="working")
-    return {"round": 0, "feedback": ""}
+    return {"round": 0, "feedback": "", "worker_seconds": 0.0}
 
 
 def work(state: TaskState) -> TaskState:
     round_ = state.get("round", 0) + 1
     prompt = f"Task:\n{state['task']}\n\n{WORKER_RULES}"
+    if _opt(state, "check_cmd"):
+        prompt += f"- The orchestrator will verify your change with: {_opt(state, 'check_cmd')}\n"
     if state.get("feedback"):
-        prompt += f"\nReviewer/owner feedback on your previous attempt (address it):\n{state['feedback']}\n"
-    store.update(state["task_id"], status=f"working (round {round_})")
+        prompt += f"\nFeedback on your previous attempt (address it):\n{state['feedback']}\n"
+    store.update(state["task_id"], status=f"working (round {round_})", rounds=round_)
+    started = time.monotonic()
     result = agents.run(
         agents.get(state["agent"]),
         "worker",
         prompt,
         Path(state["worktree"]),
         _log(state, f"worker-{round_}.log"),
+        timeout=_timeout(state),
+        opts={"model": state.get("model"), "effort": _opt(state, "effort"),
+              "permission": _opt(state, "permission", "edit")},
     )
     availability.note_run(state["agent"], result.exit_code, result.output)
-    return {"round": round_, "worker_exit": result.exit_code}
+    login_error = result.exit_code != 0 and bool(availability.AUTH_ERROR.search(result.output))
+    seconds = state.get("worker_seconds", 0.0) + (time.monotonic() - started)
+    store.update(state["task_id"], worker_seconds=round(seconds, 1))
+    return {"round": round_, "worker_exit": result.exit_code, "worker_seconds": seconds,
+            "login_error": login_error}
 
 
 def commit(state: TaskState) -> TaskState:
     wt = Path(state["worktree"])
-    title = state["task"].strip().splitlines()[0][:60]
-    gitops.commit_all(wt, f"orch({state['task_id']}) round {state['round']}: {title}")
+    gitops.commit_all(wt, f"orch({state['task_id']}) round {state['round']}: {_title(state)}")
     changed = gitops.has_commits_since(wt, state["base"])
     stat = gitops.diff_stat(wt, state["base"]) if changed else ""
     return {"changed": changed, "diff_stat": stat}
 
 
-def after_commit(state: TaskState) -> Literal["review", "finish_empty"]:
-    return "review" if state["changed"] else "finish_empty"
+def after_commit(state: TaskState) -> Literal["checks", "finish_empty"]:
+    return "checks" if state["changed"] else "finish_empty"
+
+
+def checks(state: TaskState) -> TaskState:
+    """Run the optional check command (tests, lint, build) in the worktree."""
+    cmd = _opt(state, "check_cmd")
+    if not cmd:
+        return {"check_ok": None, "check_output": ""}
+    store.update(state["task_id"], status="checking")
+    try:
+        # No bytecode: a __pycache__ left by the check would look like a stray change.
+        env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+        proc = subprocess.run(
+            cmd, shell=True, cwd=state["worktree"], capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=_timeout(state), env=env,
+        )
+        ok, output = proc.returncode == 0, (proc.stdout or "") + (proc.stderr or "")
+        output += f"\n[orch] exit {proc.returncode}\n"
+    except subprocess.TimeoutExpired:
+        ok, output = False, f"[orch] check timed out after {_timeout(state)}s\n"
+    _log(state, f"check-{state['round']}.log").write_text(f"$ {cmd}\n\n{output}", encoding="utf-8")
+    store.update(state["task_id"], check_status="passed" if ok else "failed")
+    return {"check_ok": ok, "check_output": output[-MAX_CHECK_OUTPUT:]}
+
+
+def after_checks(state: TaskState) -> Literal["check_feedback", "review"]:
+    if (state.get("check_ok") is False and _opt(state, "auto_fix", True)
+            and state["round"] < _max_rounds(state)):
+        return "check_feedback"
+    return "review"
+
+
+def check_feedback(state: TaskState) -> TaskState:
+    return {"feedback": f"The check command `{_opt(state, 'check_cmd')}` failed. "
+                        f"Fix the cause. Output:\n{state.get('check_output', '')}"}
 
 
 def review(state: TaskState) -> TaskState:
@@ -119,19 +210,46 @@ def review(state: TaskState) -> TaskState:
     diff = gitops.diff(Path(state["worktree"]), state["base"])
     if len(diff) > MAX_DIFF_CHARS:
         diff = diff[:MAX_DIFF_CHARS] + "\n... [diff truncated]"
-    prompt = REVIEW_TEMPLATE.format(task=state["task"], base=state["base"], diff=diff)
+    checks_text = ""
+    if state.get("check_ok") is not None:
+        status = "PASSED" if state["check_ok"] else "FAILED"
+        checks_text = (f"\nCheck command `{_opt(state, 'check_cmd')}` {status}. "
+                       f"Output tail:\n```\n{state.get('check_output', '')[-2000:]}\n```\n")
+    prompt = REVIEW_TEMPLATE.format(task=state["task"], base=state["base"], diff=diff, checks=checks_text)
     result = agents.run(
         agents.get(reviewer),
         "reviewer",
         prompt,
         Path(state["worktree"]),
         _log(state, f"review-{state['round']}.log"),
+        timeout=_timeout(state),
+        opts={"model": state.get("reviewer_model"), "effort": _opt(state, "reviewer_effort")},
     )
     availability.note_run(reviewer, result.exit_code, result.output)
     matches = VERDICT_RE.findall(result.output)
     verdict = matches[-1].upper() if matches else "UNKNOWN"
     store.update(state["task_id"], verdict=verdict)
     return {"review": result.output, "verdict": verdict}
+
+
+def gate(state: TaskState) -> TaskState:
+    """Decide auto-merge before pausing. Kept separate from `approval` so a
+    resumed approval never re-evaluates (and overrides) the owner's decision."""
+    if not _opt(state, "auto_merge", False):
+        return {"decision": {}}
+    reviewed_ok = state.get("verdict") == "APPROVE" or (
+        not state.get("reviewer") and state.get("check_ok") is True)
+    checks_ok = state.get("check_ok") is not False
+    blocker = gitops.merge_blockers(Path(state["repo"]), state["base"])
+    if reviewed_ok and checks_ok and not blocker:
+        return {"decision": {"action": "approve", "auto": True}}
+    reason = blocker or ("review did not approve" if not reviewed_ok else "checks failed")
+    store.update(state["task_id"], note=f"auto-merge skipped: {reason}")
+    return {"decision": {}}
+
+
+def after_gate(state: TaskState) -> Literal["merge", "approval"]:
+    return "merge" if state["decision"].get("auto") else "approval"
 
 
 def approval(state: TaskState) -> TaskState:
@@ -147,12 +265,12 @@ def approval(state: TaskState) -> TaskState:
     return {"decision": decision}
 
 
-def after_approval(state: TaskState) -> Literal["merge", "discard", "work"]:
+def after_approval(state: TaskState) -> Literal["merge", "discard", "set_feedback"]:
     action = state["decision"].get("action")
     if action == "approve":
         return "merge"
-    if action == "revise" and state["round"] < MAX_ROUNDS:
-        return "work"
+    if action == "revise" and state["round"] < _max_rounds(state):
+        return "set_feedback"
     return "discard"
 
 
@@ -171,15 +289,15 @@ def _archive_diff(state: TaskState) -> None:
 def merge(state: TaskState) -> TaskState:
     repo = Path(state["repo"])
     _archive_diff(state)
-    title = state["task"].strip().splitlines()[0][:60]
     try:
-        gitops.merge(repo, state["branch"], f"Merge orch task {state['task_id']}: {title}")
+        gitops.merge(repo, state["branch"], f"Merge orch task {state['task_id']}: {_title(state)}")
     except gitops.GitError as exc:
-        store.update(state["task_id"], status="merge_failed", note=str(exc))
+        _finish(state, "merge_failed", note=str(exc))
         return {}
     gitops.remove_worktree(repo, Path(state["worktree"]))
     gitops.delete_branch(repo, state["branch"])
-    store.update(state["task_id"], status="merged")
+    auto = state.get("decision", {}).get("auto")
+    _finish(state, "merged", **({"note": "auto-merged (review approved, checks passed)"} if auto else {}))
     return {}
 
 
@@ -188,7 +306,7 @@ def discard(state: TaskState) -> TaskState:
     _archive_diff(state)
     gitops.remove_worktree(repo, Path(state["worktree"]))
     gitops.delete_branch(repo, state["branch"])
-    store.update(state["task_id"], status="rejected")
+    _finish(state, "rejected")
     return {}
 
 
@@ -197,30 +315,32 @@ def finish_empty(state: TaskState) -> TaskState:
     gitops.remove_worktree(repo, Path(state["worktree"]))
     gitops.delete_branch(repo, state["branch"])
     status = "no_changes" if state.get("worker_exit", 0) == 0 else "failed"
-    store.update(state["task_id"], status=status, note=f"worker exit {state.get('worker_exit')}")
+    note = f"worker exit {state.get('worker_exit')}"
+    if state.get("login_error"):
+        note = f"{LOGIN_ERROR_NOTE}: {state['agent']} is not signed in"
+    _finish(state, status, note=note)
     return {}
 
 
 def build(checkpointer):
     g = StateGraph(TaskState)
-    g.add_node("prepare", prepare)
-    g.add_node("work", work)
-    g.add_node("commit", commit)
-    g.add_node("review", review)
-    g.add_node("approval", approval)
-    g.add_node("set_feedback", set_feedback)
-    g.add_node("merge", merge)
-    g.add_node("discard", discard)
-    g.add_node("finish_empty", finish_empty)
+    for name, fn in [
+        ("prepare", prepare), ("work", work), ("commit", commit), ("checks", checks),
+        ("check_feedback", check_feedback), ("review", review), ("gate", gate),
+        ("approval", approval), ("set_feedback", set_feedback), ("merge", merge),
+        ("discard", discard), ("finish_empty", finish_empty),
+    ]:
+        g.add_node(name, fn)
 
     g.add_edge(START, "prepare")
     g.add_edge("prepare", "work")
     g.add_edge("work", "commit")
     g.add_conditional_edges("commit", after_commit)
-    g.add_edge("review", "approval")
-    g.add_conditional_edges(
-        "approval", after_approval, {"merge": "merge", "discard": "discard", "work": "set_feedback"}
-    )
+    g.add_conditional_edges("checks", after_checks)
+    g.add_edge("check_feedback", "work")
+    g.add_edge("review", "gate")
+    g.add_conditional_edges("gate", after_gate)
+    g.add_conditional_edges("approval", after_approval)
     g.add_edge("set_feedback", "work")
     g.add_edge("merge", END)
     g.add_edge("discard", END)
@@ -229,34 +349,56 @@ def build(checkpointer):
 
 
 def _saver() -> SqliteSaver:
-    return SqliteSaver(sqlite3.connect(config.checkpoint_path(), check_same_thread=False))
+    return SqliteSaver(sqlite3.connect(config.checkpoint_path(), check_same_thread=False, timeout=15))
 
 
 def _thread(task_id: str) -> dict:
     return {"configurable": {"thread_id": task_id}}
 
 
-def create(task: str, repo: Path, agent: str, reviewer: str | None, base: str | None = None) -> str:
+OPTION_KEYS = ("effort", "reviewer_effort", "permission", "check_cmd", "max_rounds",
+               "timeout_min", "auto_merge", "auto_fix", "planner", "bench")
+
+
+def create(
+    task: str,
+    repo: Path,
+    agent: str,
+    reviewer: str | None,
+    base: str | None = None,
+    *,
+    title: str | None = None,
+    model: str | None = None,
+    reviewer_model: str | None = None,
+    options: dict | None = None,
+    group_id: str | None = None,
+) -> str:
     """Validate inputs and register a queued task. Returns its id."""
     if not task.strip():
         raise ValueError("Task text is empty")
     agents.get(agent)
     if reviewer:
         agents.get(reviewer)
+    options = {k: v for k, v in (options or {}).items() if k in OPTION_KEYS and v not in (None, "")}
+    if options.get("permission") and options["permission"] not in agents.PERMISSIONS:
+        raise ValueError(f"Unknown permission '{options['permission']}'")
     repo = gitops.repo_root(Path(repo))
     base = base or gitops.current_branch(repo)
+    gitops.git("rev-parse", "--verify", base, cwd=repo)  # fail early on a bad branch
     task_id = store.new_id()
     store.create(
         id=task_id, task=task, repo=str(repo), base=base, branch=f"orch/{task_id}",
         worktree=str(config.worktrees_dir() / f"{repo.name}-{task_id}"),
-        agent=agent, reviewer=reviewer,
+        agent=agent, reviewer=reviewer, title=(title or "").strip() or None,
+        model=model or None, reviewer_model=reviewer_model or None,
+        options=json.dumps(options), group_id=group_id,
     )
     return task_id
 
 
-def start(task: str, repo: Path, agent: str, reviewer: str | None, base: str | None = None) -> str:
+def start(task: str, repo: Path, agent: str, reviewer: str | None, base: str | None = None, **kwargs) -> str:
     """Create a task and run it until it pauses for approval or finishes."""
-    task_id = create(task, repo, agent, reviewer, base)
+    task_id = create(task, repo, agent, reviewer, base, **kwargs)
     execute(task_id)
     return task_id
 
@@ -265,14 +407,16 @@ def execute(task_id: str) -> None:
     """Run a queued task until it pauses for approval or finishes."""
     row = store.get(task_id)
     initial: TaskState = {
-        key: row[key] for key in ("task", "repo", "base", "branch", "worktree", "agent", "reviewer")
+        key: row[key]
+        for key in ("task", "title", "repo", "base", "branch", "worktree", "agent", "reviewer", "model", "reviewer_model")
     }
     initial["task_id"] = task_id
+    initial["opts"] = store.options(row)
     saver = _saver()
     try:
         build(saver).invoke(initial, _thread(task_id))
     except Exception as exc:
-        store.update(task_id, status="error", note=str(exc))
+        store.update(task_id, status="error", note=str(exc), finished_at=_now())
         raise
     finally:
         saver.conn.close()
@@ -304,7 +448,7 @@ def resume(task_id: str, action: str, feedback: str = "") -> None:
         graph.invoke(Command(resume={"action": action, "feedback": feedback}), _thread(task_id))
     except Exception as exc:
         if not isinstance(exc, RuntimeError):
-            store.update(task_id, status="error", note=str(exc))
+            store.update(task_id, status="error", note=str(exc), finished_at=_now())
         raise
     finally:
         saver.conn.close()

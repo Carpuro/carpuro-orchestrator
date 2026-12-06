@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import sys
 import threading
 import traceback
 from datetime import datetime, timezone
@@ -17,8 +18,9 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
-from . import availability, config, gitops, graph, store
+from . import agents, availability, bench, config, gitops, graph, insights, planner, roles, store
 
 TOKEN = secrets.token_urlsafe(24)
 MAX_LOG_CHARS = 40_000
@@ -27,6 +29,7 @@ TASK_PATH = re.compile(r"^/api/tasks/([0-9a-f]{4,32})(?:/(approve|reject|revise)
 AGENT_PATH = re.compile(r"^/api/agents/([a-z0-9-]{1,32})/verify$")
 LOGO_PATH = re.compile(r"^/logos/([a-z0-9-]{1,40})\.svg$")
 STALE_SECONDS = 600
+REPOS_ROOT = Path.home() / "GitHub"
 
 _refreshing = threading.Lock()
 
@@ -80,11 +83,43 @@ def _in_background(task_id: str, fn, *args) -> None:
     threading.Thread(target=target, name=f"orch-{task_id}", daemon=True).start()
 
 
+def _ensure_available(names) -> None:
+    snap = availability.snapshot()
+    for name in names:
+        if name in snap and snap[name]["state"] in ("signed_out", "missing"):
+            raise ValueError(f"{name} is {snap[name]['state'].replace('_', ' ')}: {snap[name]['login_hint']}")
+
+
+def _create_tasks(body: dict) -> list[str]:
+    """Create one task, or one per worker in compare mode (same group id)."""
+    workers = body.get("workers") or [{
+        "agent": body.get("agent", "claude"), "model": body.get("model"), "effort": body.get("effort"),
+    }]
+    if not 1 <= len(workers) <= 4:
+        raise ValueError("Pick between 1 and 4 workers")
+    reviewer = body.get("reviewer") or None
+    _ensure_available([w.get("agent") for w in workers] + [reviewer])
+    group_id = "cmp-" + store.new_id() if len(workers) > 1 else None
+    base_options = dict(body.get("options") or {})
+    ids = []
+    for w in workers:
+        options = {**base_options, "effort": w.get("effort") or base_options.get("effort")}
+        if len(workers) > 1:
+            options["auto_merge"] = False  # compare runs are always reviewed by the owner
+        ids.append(graph.create(
+            body.get("task", ""), Path(body.get("repo") or "."), w.get("agent") or "claude", reviewer,
+            body.get("base") or None, title=body.get("title"), model=w.get("model"),
+            reviewer_model=body.get("reviewer_model"), options=options, group_id=group_id,
+        ))
+    return ids
+
+
 def _detail(task_id: str) -> dict | None:
     row = store.get(task_id)
     if row is None:
         return None
     data = _row(row)
+    data["options"] = store.options(row)
     wt = Path(row["worktree"])
     data["diff_stat"] = data["diff"] = ""
     if wt.exists():
@@ -163,8 +198,28 @@ class Handler(BaseHTTPRequestHandler):
             if any(_stale(e) for e in snap.values()):
                 _refresh_in_background()
             return self._json(200, list(snap.values()))
+        query = parse_qs(urlsplit(self.path).query)
         if path == "/api/repos":
-            return self._json(200, store.recent_repos())
+            recent = store.recent_repos()
+            found = gitops.discover_repos(REPOS_ROOT)
+            return self._json(200, {"recent": recent, "all": sorted(set(found) | set(recent), key=str.lower)})
+        if path == "/api/branches":
+            try:
+                repo = gitops.repo_root(Path((query.get("repo") or ["."])[0]))
+                return self._json(200, gitops.branches(repo))
+            except (gitops.GitError, OSError) as exc:
+                return self._error(400, f"Not a git repo: {exc}")
+        if path == "/api/models":
+            return self._json(200, {
+                name: {"models": a.models(), "efforts": list(a.efforts),
+                       "permissions": name != "kimi"}
+                for name, a in agents.AGENTS.items() if name in availability.LOGIN_HINT
+            })
+        if path == "/api/roles":
+            return self._json(200, roles.load())
+        if path == "/api/scoreboard":
+            return self._json(200, {**insights.scoreboard(), "bench": bench.progress(),
+                                    "suite": [{"name": t["name"], "task": t["task"]} for t in bench.SUITE]})
         match = TASK_PATH.match(path)
         if match and not match.group(2):
             detail = _detail(match.group(1))
@@ -192,20 +247,27 @@ class Handler(BaseHTTPRequestHandler):
                 threading.Thread(target=availability.verify, args=(name,), daemon=True).start()
                 return self._json(202, {"name": name, "verifying": True})
             if path == "/api/tasks":
-                snap = availability.snapshot()
-                for role in ("agent", "reviewer"):
-                    name = body.get(role)
-                    if name in snap and snap[name]["state"] in ("signed_out", "missing"):
-                        raise ValueError(f"{name} is {snap[name]['state'].replace('_', ' ')}: {snap[name]['login_hint']}")
-                task_id = graph.create(
-                    body.get("task", ""),
-                    Path(body.get("repo") or "."),
-                    body.get("agent", "claude"),
-                    body.get("reviewer") or None,
-                    body.get("base") or None,
+                ids = _create_tasks(body)
+                for task_id in ids:
+                    _in_background(task_id, graph.execute, task_id)
+                return self._json(201, {"id": ids[0], "ids": ids})
+            if path == "/api/plan":
+                role = roles.load()["planner"]
+                agent = body.get("agent") or role["agent"]
+                _ensure_available([agent])
+                result = planner.plan(
+                    body.get("request", ""), Path(body.get("repo") or "."), agent,
+                    body.get("model", role["model"]) or "", body.get("effort", role["effort"]) or "",
                 )
-                _in_background(task_id, graph.execute, task_id)
-                return self._json(201, {"id": task_id})
+                return self._json(200, result)
+            if path == "/api/roles":
+                return self._json(200, roles.save(body.get("role"), body.get("agent"),
+                                                  body.get("model", ""), body.get("effort", "")))
+            if path == "/api/bench":
+                candidates = body.get("candidates") or []
+                _ensure_available([c.get("agent") for c in candidates])
+                run_id = bench.run(candidates, body.get("tasks") or None)
+                return self._json(202, {"run_id": run_id})
             match = TASK_PATH.match(path)
             if match and match.group(2):
                 action = match.group(2)
@@ -221,8 +283,19 @@ class Handler(BaseHTTPRequestHandler):
         return self._error(404, "Not found")
 
 
+class Server(ThreadingHTTPServer):
+    # On Windows SO_REUSEADDR lets a second server bind the same port silently,
+    # leaving an old process answering requests. Refuse instead.
+    allow_reuse_address = sys.platform != "win32"
+    daemon_threads = True
+
+
 def serve(port: int = 8765, open_browser: bool = True) -> None:
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    try:
+        httpd = Server(("127.0.0.1", port), Handler)
+    except OSError:
+        sys.exit(f"Port {port} is already in use: another `orch ui` is probably running. "
+                 f"Open http://127.0.0.1:{port}/ or use --port.")
     url = f"http://127.0.0.1:{port}/"
     print(f"orch dashboard on {url}  (Ctrl+C to stop)")
     if open_browser:

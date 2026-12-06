@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -27,19 +28,40 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 """
 
-FIELDS = ("status", "verdict", "note")
+# Columns added after v0.3; existing databases are migrated on connect.
+EXTRA_COLUMNS = {
+    "title": "TEXT",
+    "model": "TEXT",            # worker model ('' = agent default)
+    "reviewer_model": "TEXT",
+    "options": "TEXT",          # JSON: effort, permission, check_cmd, max_rounds, timeout_min, auto_merge
+    "group_id": "TEXT",         # tasks launched together in compare mode
+    "rounds": "INTEGER",
+    "check_status": "TEXT",     # passed | failed | NULL (no check command)
+    "worker_seconds": "REAL",   # total worker wall time across rounds
+    "finished_at": "TEXT",
+}
+
+FIELDS = ("status", "verdict", "note", "rounds", "check_status", "worker_seconds", "finished_at")
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _migrate(conn: sqlite3.Connection) -> None:
+    existing = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
+    for name, kind in EXTRA_COLUMNS.items():
+        if name not in existing:
+            conn.execute(f"ALTER TABLE tasks ADD COLUMN {name} {kind}")
+
+
 @contextmanager
 def connect():
-    conn = sqlite3.connect(config.db_path())
+    conn = sqlite3.connect(config.db_path(), timeout=15)
     conn.row_factory = sqlite3.Row
     try:
         conn.executescript(SCHEMA)
+        _migrate(conn)
         yield conn
         conn.commit()
     finally:
@@ -83,6 +105,22 @@ def recent_repos(limit: int = 15) -> list[str]:
             (limit,),
         ).fetchall()
     return [r["repo"] for r in rows]
+
+
+def options(row: sqlite3.Row) -> dict:
+    try:
+        return json.loads(row["options"] or "{}")
+    except (ValueError, IndexError):
+        return {}
+
+
+def finished_tasks() -> list[sqlite3.Row]:
+    """Tasks with an outcome, for the model scoreboard."""
+    with connect() as conn:
+        return conn.execute(
+            "SELECT * FROM tasks WHERE status IN "
+            "('merged','rejected','no_changes','failed','error','merge_failed','awaiting_approval')"
+        ).fetchall()
 
 
 def all_tasks(limit: int = 50) -> list[sqlite3.Row]:

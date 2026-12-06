@@ -38,6 +38,35 @@ orch revise <id> "Also add a test"            # run the worker again with feedba
 orch reject <id>                              # drop the branch and worktree
 ```
 
+## New task options
+
+The composer (`+ New task` or `N`) supports:
+
+- **Templates** (bug, feature, tests, refactor, docs, investigate) and an optional title
+- **Improve with planner**: the planner role reads the repo read-only and rewrites a rough request into Goal / Context / Steps / Acceptance criteria / Out of scope (undoable)
+- **Repo and branch pickers**: every repo under `~/GitHub` plus recent ones; local branches read from git
+- **Workers as logo cards**: pick 2–4 to run the same task in parallel (compare mode), each with its own model and effort
+- **Reviewer** with its own model and effort, or no review
+- **Permissions**: edit files only, or edit + run commands (Claude `auto` mode, Codex network access)
+- **Check command** (tests, lint, build) run in the worktree; a failure is sent back to the worker automatically
+- **Limits**: max rounds and a time limit per run; optional **auto-merge** when the review approves and checks pass
+
+## Roles and the best model
+
+Three roles, each with a default agent/model (`~/.orch/roles.json`, editable on the Models page):
+**planner** (writes instructions), **worker** (writes code), **reviewer** (checks the diff).
+
+The Models page ranks candidates per role from real outcomes, with the formula shown:
+
+- worker: 60% success + 25% first-try + 15% speed
+- reviewer: how often its verdict matched the final outcome and the checks
+- planner: success rate of the tasks it planned
+
+Login failures and unpicked compare runs are not scored. A candidate needs 3+ results to be marked BEST.
+
+**Benchmark**: small coding tasks judged by hidden tests the worker never sees (one round, no reviewer,
+throwaway repo). Pick candidates (agent × model) and tasks on the Models page; results feed the scoreboard.
+
 ## Dashboard
 
 ```powershell

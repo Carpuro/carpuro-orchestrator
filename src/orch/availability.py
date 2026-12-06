@@ -95,7 +95,7 @@ def _signed_in(name: str, exe: str) -> tuple[bool | None, str]:
 
 def refresh(names: list[str] | None = None) -> dict:
     """Re-run the free checks (installed, version, signed in) for each agent."""
-    for name in names or list(agents.AGENTS):
+    for name in names or list(LOGIN_HINT):
         agent = agents.AGENTS[name]
         exe = agents.shutil.which(agent.executable)
         fields = {"installed": exe is not None, "path": exe, "checked_at": _now()}
@@ -106,9 +106,14 @@ def refresh(names: list[str] | None = None) -> dict:
                 fields["version"] = None
             signed, detail = _signed_in(name, exe)
             # Keep a failed live test authoritative over a status command that says yes.
+            # A CLI without a status command (signed is None) keeps a failed live result.
             previous = _load().get(name, {})
-            if signed and previous.get("verified") is False and previous.get("auth_error"):
+            failed_live = previous.get("verified") is False and previous.get("auth_error")
+            if signed and failed_live:
                 signed = None
+            elif signed is None and failed_live:
+                signed = False
+                detail = previous.get("auth_detail") or detail
             fields.update(signed_in=signed, auth_detail=detail)
         else:
             fields.update(version=None, signed_in=None, auth_detail="not on PATH")
