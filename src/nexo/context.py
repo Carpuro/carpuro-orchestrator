@@ -297,7 +297,8 @@ def graph(task_limit: int = 60) -> dict:
         node("file:status", "rule", "AGENT_STATUS.md", path=str(STATUS_FILE))
         edge("layer:global", "file:status", "contains")
 
-    for name, display in agents.DISPLAY_NAMES.items():
+    for name in agents.names():
+        display = agents.DISPLAY_NAMES.get(name, name)
         node(f"agent:{name}", "agent", display)
         edge(f"agent:{name}", "file:status", "reports to")
 

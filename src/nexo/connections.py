@@ -29,7 +29,17 @@ NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
 ENV_RE = re.compile(r"^[A-Z_][A-Z0-9_]{0,60}$")
 SECRET_REF = re.compile(r"\$\{secret:([a-z0-9][a-z0-9_-]{0,40})\}")
 SECRETISH_KEY = re.compile(r"(TOKEN|KEY|SECRET|PASSWORD|PASS|AUTH|CREDENTIAL)", re.IGNORECASE)
-MCP_SUPPORT = {"claude": True, "codex": True, "kimi": False}
+MCP_SUPPORT = {"claude": True, "codex": True, "kimi": False}  # custom agents: tokens only
+
+
+def mcp_support(name: str) -> bool:
+    return MCP_SUPPORT.get(name, False)
+
+
+def support() -> dict:
+    from . import agents
+
+    return {n: mcp_support(n) for n in agents.names()}
 
 
 # ------------------------------------------------------------ credential store
@@ -158,7 +168,7 @@ def save_mcp(name: str, spec: dict) -> dict:
     kind = spec.get("type", "stdio")
     clean = {"type": kind, "description": str(spec.get("description", ""))[:200],
              "enabled": bool(spec.get("enabled", True)), "scope": _scope(spec.get("scope")),
-             "agents": [a for a in (spec.get("agents") or ["claude", "codex"]) if MCP_SUPPORT.get(a)]}
+             "agents": [a for a in (spec.get("agents") or ["claude", "codex"]) if mcp_support(a)]}
     if kind == "stdio":
         command = str(spec.get("command", "")).strip()
         if not command:
@@ -286,7 +296,7 @@ def available(repo: str | None) -> dict:
                 for n, s in mcp_servers().items() if in_scope(s, repo) and s.get("enabled", True)],
         "secrets": [{"name": n, "env": m["env"], "description": m.get("description", "")}
                     for n, m in secrets().items() if in_scope(m, repo)],
-        "support": MCP_SUPPORT,
+        "support": support(),
     }
 
 
@@ -318,7 +328,7 @@ def resolve(agent: str, repo: str, mcp_names: list[str] | None, secret_names: li
 
     servers = {n: s for n, s in mcp_servers().items()
                if n in (mcp_names or []) and s.get("enabled", True) and in_scope(s, repo) and agent in s.get("agents", [])}
-    if servers and MCP_SUPPORT.get(agent):
+    if servers and mcp_support(agent):
         if agent == "claude":
             payload = {"mcpServers": {}}
             for name, s in servers.items():
@@ -352,6 +362,6 @@ def resolve(agent: str, repo: str, mcp_names: list[str] | None, secret_names: li
                         inline = ", ".join(f"{k} = {json.dumps(v)}" for k, v in env.items())
                         access.args += ["-c", f"{key}.env={{ {inline} }}"]
     access.redact = [v for v in used.values() if len(v) >= 6]
-    access.summary = {"mcp": sorted(servers) if MCP_SUPPORT.get(agent) else [], "secrets": sorted(n for n in (secret_names or []) if n in used),
+    access.summary = {"mcp": sorted(servers) if mcp_support(agent) else [], "secrets": sorted(n for n in (secret_names or []) if n in used),
                       "env": sorted(access.env)}
     return access

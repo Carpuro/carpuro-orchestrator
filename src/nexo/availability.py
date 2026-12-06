@@ -38,6 +38,13 @@ LOGIN_HINT = {
     "kimi": "Run `kimi` in a terminal and log in",
 }
 
+def hint(name: str) -> str:
+    if name in LOGIN_HINT:
+        return LOGIN_HINT[name]
+    spec = agents.custom_spec(name) or {}
+    return spec.get("login_hint") or f"Run `{name}` in a terminal and sign in"
+
+
 _lock = threading.Lock()
 _verifying: set[str] = set()
 
@@ -96,7 +103,7 @@ def _signed_in(name: str, exe: str) -> tuple[bool | None, str]:
 
 def refresh(names: list[str] | None = None) -> dict:
     """Re-run the free checks (installed, version, signed in) for each agent."""
-    for name in names or list(LOGIN_HINT):
+    for name in names or agents.names():
         agent = agents.AGENTS[name]
         exe = agents.shutil.which(agent.executable)
         fields = {"installed": exe is not None, "path": exe, "checked_at": _now()}
@@ -154,7 +161,7 @@ def verify(name: str) -> dict:
 
 def note_run(name: str, exit_code: int, output: str) -> None:
     """Called after every agent run: an auth failure marks the agent signed out."""
-    if name not in LOGIN_HINT:
+    if name not in agents.names():
         return
     if exit_code != 0 and AUTH_ERROR.search(output):
         _update(name, signed_in=False, verified=False, auth_error=True,
@@ -188,12 +195,12 @@ def snapshot() -> dict:
         verifying = set(_verifying)
     out = {}
     for name in agents.AGENTS:
-        if name not in LOGIN_HINT:
+        if name not in agents.names():
             continue
         entry = dict(data.get(name, {}))
         entry["name"] = name
         entry["state"] = state(entry)
         entry["verifying"] = name in verifying
-        entry["login_hint"] = LOGIN_HINT[name]
+        entry["login_hint"] = hint(name)
         out[name] = entry
     return out

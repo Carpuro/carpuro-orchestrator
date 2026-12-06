@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 from .proc import HIDDEN
-from typing import Callable
 
 # A builder returns (argv, stdin_text). Prompts go through stdin when the CLI
 # is a .cmd shim on Windows, because batch files mangle multi-line arguments.
@@ -126,7 +128,157 @@ AGENTS: dict[str, Agent] = {
 }
 
 
+BUILTIN = ("claude", "codex", "kimi")
+LOGOS = {"claude": "claude-color", "codex": "codex-color", "kimi": "kimi-color"}
+
+# ------------------------------------------------------------------ custom agents
+# Any headless coding CLI can be added from the dashboard. A spec is a command
+# template: {prompt} is replaced by the prompt (or the prompt goes through stdin),
+# {prompt_file} by a temp file holding it, {model} by the chosen model.
+#
+# Presets are starting points for popular CLIs; flags change between versions,
+# so each one is meant to be checked with "Test" after adding.
+PRESETS = {
+    "gemini": {"display": "Gemini CLI", "executable": "gemini", "logo": "gemini-color",
+               "worker": ["gemini", "--yolo"], "reviewer": ["gemini"], "prompt_via": "stdin",
+               "model_args": ["-m", "{model}"], "install": "npm install -g @google/gemini-cli"},
+    "copilot": {"display": "GitHub Copilot CLI", "executable": "copilot", "logo": "githubcopilot",
+                "worker": ["copilot", "-p", "{prompt}", "--allow-all-tools"], "reviewer": ["copilot", "-p", "{prompt}"],
+                "prompt_via": "arg", "model_args": ["--model", "{model}"], "install": "npm install -g @github/copilot"},
+    "qwen": {"display": "Qwen Code", "executable": "qwen", "logo": "qwen-color",
+             "worker": ["qwen", "--yolo"], "reviewer": ["qwen"], "prompt_via": "stdin",
+             "model_args": ["-m", "{model}"], "install": "npm install -g @qwen-code/qwen-code"},
+    "opencode": {"display": "opencode", "executable": "opencode", "logo": "opencode",
+                 "worker": ["opencode", "run", "{prompt}"], "reviewer": ["opencode", "run", "{prompt}"],
+                 "prompt_via": "arg", "model_args": ["-m", "{model}"], "install": "npm install -g opencode-ai"},
+    "cursor": {"display": "Cursor Agent", "executable": "cursor-agent", "logo": "cursor",
+               "worker": ["cursor-agent", "-p", "{prompt}", "--force"], "reviewer": ["cursor-agent", "-p", "{prompt}"],
+               "prompt_via": "arg", "model_args": ["--model", "{model}"], "install": "see cursor.com/cli"},
+    "goose": {"display": "Goose", "executable": "goose", "logo": "goose",
+              "worker": ["goose", "run", "-t", "{prompt}"], "reviewer": ["goose", "run", "-t", "{prompt}"],
+              "prompt_via": "arg", "model_args": [], "install": "see block.github.io/goose"},
+    "amp": {"display": "Amp", "executable": "amp", "logo": "amp",
+            "worker": ["amp", "--dangerously-allow-all", "-x", "{prompt}"], "reviewer": ["amp", "-x", "{prompt}"],
+            "prompt_via": "arg", "model_args": [], "install": "npm install -g @sourcegraph/amp"},
+}
+CUSTOM_FILE = "custom_agents.json"
+_NAME = re.compile(r"^[a-z][a-z0-9-]{1,24}$")
+
+
+def _custom_specs() -> dict:
+    from . import config
+
+    try:
+        return json.loads((config.home() / CUSTOM_FILE).read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def _template_builder(template: list[str], spec: dict):
+    def build(prompt: str, cwd: Path, opts: dict | None = None):
+        opts = opts or {}
+        via = spec.get("prompt_via", "stdin")
+        argv, prompt_file = [], None
+        for part in template:
+            if "{prompt_file}" in part:
+                if prompt_file is None:
+                    import tempfile
+
+                    fd, prompt_file = tempfile.mkstemp(prefix="nexo-prompt-", suffix=".md")
+                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                        fh.write(prompt)
+                argv.append(part.replace("{prompt_file}", prompt_file))
+            elif "{prompt}" in part:
+                text = prompt
+                exe = shutil.which(template[0]) or ""
+                if exe.lower().endswith((".cmd", ".bat")):
+                    # Batch shims cannot carry newlines or quotes safely in arguments.
+                    text = " ".join(prompt.replace('"', "'").split())
+                argv.append(part.replace("{prompt}", text))
+            else:
+                argv.append(part)
+        if opts.get("model") and spec.get("model_args"):
+            argv[1:1] = [a.replace("{model}", opts["model"]) for a in spec["model_args"]]
+        return argv, (prompt if via == "stdin" else None)
+    return build
+
+
+def _make_custom(name: str, spec: dict) -> Agent:
+    return Agent(name, spec["executable"], _template_builder(spec["worker"], spec),
+                 _template_builder(spec.get("reviewer") or spec["worker"], spec),
+                 models=lambda: list(spec.get("models") or []))
+
+
+def refresh_custom() -> None:
+    """(Re)load custom agents from ~/.nexo/custom_agents.json into the registry."""
+    specs = _custom_specs()
+    for name in [n for n in AGENTS if n not in BUILTIN and n not in specs and getattr(AGENTS[n], "custom", False)]:
+        AGENTS.pop(name, None)
+    for name, spec in specs.items():
+        agent = _make_custom(name, spec)
+        object.__setattr__(agent, "custom", True)
+        AGENTS[name] = agent
+        DISPLAY_NAMES[name] = spec.get("display") or name
+        LOGOS[name] = spec.get("logo") or ""
+
+
+def save_custom(name: str, spec: dict) -> dict:
+    from . import config
+
+    name = name.strip().lower()
+    if not _NAME.match(name):
+        raise ValueError("Name: lowercase letters, digits and - (2–25 chars), starting with a letter")
+    if name in BUILTIN:
+        raise ValueError(f"'{name}' is a built-in agent")
+    worker = [str(a) for a in (spec.get("worker") or []) if str(a).strip()]
+    reviewer = [str(a) for a in (spec.get("reviewer") or []) if str(a).strip()] or worker
+    via = spec.get("prompt_via", "stdin")
+    if not worker:
+        raise ValueError("Worker command is empty")
+    if via not in ("stdin", "arg"):
+        raise ValueError("Prompt must go through stdin or an argument")
+    if via == "arg" and not any("{prompt" in a for a in worker):
+        raise ValueError("With 'argument' mode the command needs {prompt} or {prompt_file}")
+    clean = {
+        "display": (spec.get("display") or name).strip()[:40], "executable": worker[0],
+        "worker": worker, "reviewer": reviewer, "prompt_via": via,
+        "model_args": [str(a) for a in (spec.get("model_args") or []) if str(a).strip()],
+        "models": [str(m) for m in (spec.get("models") or []) if str(m).strip()][:20],
+        "logo": spec.get("logo") if spec.get("logo") in {p["logo"] for p in PRESETS.values()} else "",
+        "login_hint": str(spec.get("login_hint") or f"Run `{worker[0]}` in a terminal and sign in")[:160],
+    }
+    specs = _custom_specs()
+    specs[name] = clean
+    (config.home() / CUSTOM_FILE).write_text(json.dumps(specs, indent=2), encoding="utf-8")
+    refresh_custom()
+    return {"name": name}
+
+
+def delete_custom(name: str) -> None:
+    from . import config
+
+    specs = _custom_specs()
+    if specs.pop(name, None) is None:
+        raise ValueError(f"'{name}' is not a custom agent")
+    (config.home() / CUSTOM_FILE).write_text(json.dumps(specs, indent=2), encoding="utf-8")
+    AGENTS.pop(name, None)
+    refresh_custom()
+
+
+def names() -> list[str]:
+    """Real agents (built-in first, then custom); excludes test doubles."""
+    refresh_custom()
+    custom = [n for n in AGENTS if getattr(AGENTS[n], "custom", False)]
+    return list(BUILTIN) + sorted(custom)
+
+
+def custom_spec(name: str) -> dict | None:
+    return _custom_specs().get(name)
+
+
 def get(name: str) -> Agent:
+    if name not in AGENTS:
+        refresh_custom()
     try:
         return AGENTS[name]
     except KeyError:

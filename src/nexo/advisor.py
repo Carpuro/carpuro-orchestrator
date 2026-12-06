@@ -126,7 +126,7 @@ def local(task: str, repo: str, title: str = "", current: dict | None = None) ->
     except Exception as exc:  # not a repo yet: still advise on the text
         facts = {"stack": ["unknown"], "checks": {}, "dirty": False, "branch": "", "error": str(exc)}
 
-    usable = [a for a in ("claude", "codex", "kimi") if _usable(snap, a)]
+    usable = [a for a in agents.names() if _usable(snap, a)]
     items, warnings = [], []
 
     def add(field, value, label, reason):

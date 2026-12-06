@@ -138,7 +138,7 @@ def main(argv: list[str] | None = None) -> None:
     rev.set_defaults(func=lambda a: cmd_decide(a, "revise"))
 
     ag = sub.add_parser("agents", help="check agent availability (installed, signed in, verified)")
-    ag.add_argument("--test", nargs="+", choices=["claude", "codex", "kimi"],
+    ag.add_argument("--test", nargs="+", metavar="AGENT",
                     help="also send a tiny live prompt to these agents (spends a few tokens)")
     ag.set_defaults(func=cmd_agents)
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import shutil
 import sys
 import threading
 import traceback
@@ -26,6 +27,7 @@ TOKEN = secrets.token_urlsafe(24)
 MAX_LOG_CHARS = 40_000
 MAX_DIFF_CHARS = 200_000
 TASK_PATH = re.compile(r"^/api/tasks/([0-9a-f]{4,32})(?:/(approve|reject|revise))?$")
+CUSTOM_DELETE = re.compile(r"^/api/custom-agents/([a-z][a-z0-9-]{1,24})/delete$")
 DELETE_PATH = re.compile(r"^/api/(mcp|secrets)/([a-z0-9][a-z0-9_-]{0,40})/delete$")
 FACT_PATH = re.compile(r"^/api/context/facts/([0-9a-f]{8})$")
 AGENT_PATH = re.compile(r"^/api/agents/([a-z0-9-]{1,32})/verify$")
@@ -217,14 +219,25 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/models":
             return self._json(200, {
                 name: {"models": a.models(), "efforts": list(a.efforts),
-                       "permissions": name != "kimi"}
-                for name, a in agents.AGENTS.items() if name in availability.LOGIN_HINT
+                       "permissions": name in ("claude", "codex")}
+                for name, a in ((n, agents.get(n)) for n in agents.names())
             })
         if path == "/api/roles":
             return self._json(200, roles.load())
+        if path == "/api/catalog":
+            return self._json(200, [
+                {"name": n, "display": agents.DISPLAY_NAMES.get(n, n), "builtin": n in agents.BUILTIN,
+                 "logo": f"/logos/{agents.LOGOS[n]}.svg" if agents.LOGOS.get(n) else "",
+                 "mcp": connections.mcp_support(n), "spec": agents.custom_spec(n)}
+                for n in agents.names()])
+        if path == "/api/agent-presets":
+            added = set(agents.names())
+            return self._json(200, [
+                {"key": k, **p, "installed": bool(shutil.which(p["executable"])), "added": k in added}
+                for k, p in agents.PRESETS.items()])
         if path == "/api/connections":
             return self._json(200, {"mcp": connections.mcp_servers(), "secrets": connections.secrets(),
-                                    "discovered": connections.discover(), "support": connections.MCP_SUPPORT})
+                                    "discovered": connections.discover(), "support": connections.support()})
         if path == "/api/access":
             return self._json(200, connections.available((query.get("repo") or [None])[0]))
         if path == "/api/context/graph":
@@ -263,7 +276,7 @@ class Handler(BaseHTTPRequestHandler):
             agent = AGENT_PATH.match(path)
             if agent:
                 name = agent.group(1)
-                if name not in availability.LOGIN_HINT:
+                if name not in agents.names():
                     raise ValueError(f"Unknown agent '{name}'")
                 threading.Thread(target=availability.verify, args=(name,), daemon=True).start()
                 return self._json(202, {"name": name, "verifying": True})
@@ -272,6 +285,14 @@ class Handler(BaseHTTPRequestHandler):
                 for task_id in ids:
                     _in_background(task_id, graph.execute, task_id)
                 return self._json(201, {"id": ids[0], "ids": ids})
+            if path == "/api/custom-agents":
+                result = agents.save_custom(body.get("name", ""), body.get("spec") or {})
+                availability.refresh([result["name"]])
+                return self._json(201, result)
+            custom = CUSTOM_DELETE.match(path)
+            if custom:
+                agents.delete_custom(custom.group(1))
+                return self._json(200, {"deleted": custom.group(1)})
             if path == "/api/mcp":
                 return self._json(201, connections.save_mcp(body.get("name", ""), body.get("spec") or {}))
             if path == "/api/mcp/import":

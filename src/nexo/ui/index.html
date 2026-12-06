@@ -49,6 +49,8 @@
     border: 1px solid var(--line); background: var(--panel-2); cursor: pointer; text-align: left;
   }
   .agent:hover { border-color: var(--ink-3); }
+  .agent.add { padding: 5px 12px; color: var(--ink-2); border-style: dashed; background: transparent; font-weight: 600; }
+  .agent.add:hover { color: var(--accent); border-color: var(--accent); }
   .agent .nm { display: block; font-weight: 600; font-size: 13px; line-height: 1.1; }
   .agent .st { display: block; font-size: 11px; color: var(--ink-3); line-height: 1.2; }
   .spacer { flex: 1; }
@@ -522,11 +524,33 @@
   </div>
 </dialog>
 
+<dialog id="addAgentDlg" style="width:min(860px, calc(100vw - 32px))">
+  <h3>Add an agent</h3>
+  <p class="small" style="margin-top:2px">Any headless coding CLI works. Pick a preset or describe the command; Nexo adds worktrees, review, checks, context and tokens around it. Flags change between CLI versions, so press <b>Test</b> after adding.</p>
+  <div class="cards" id="presetCards" style="margin:12px 0"></div>
+  <div class="formgrid" id="agentForm">
+    <div><label>Name (id)</label><input id="aName" placeholder="gemini"></div>
+    <div><label>Display name</label><input id="aDisplay" placeholder="Gemini CLI"></div>
+    <div class="full"><label>Worker command <small>(one argument per line; placeholders: {prompt}, {prompt_file}, {model})</small></label><textarea id="aWorker" class="mono" rows="3" placeholder="gemini&#10;--yolo"></textarea></div>
+    <div class="full"><label>Reviewer command <small>(optional, read-only mode; defaults to the worker command)</small></label><textarea id="aReviewer" class="mono" rows="2" placeholder="gemini"></textarea></div>
+    <div><label>Prompt goes through</label><select id="aVia"><option value="stdin">stdin (safest on Windows)</option><option value="arg">an argument ({prompt} / {prompt_file})</option></select></div>
+    <div><label>Model flag <small>(optional, one per line)</small></label><textarea id="aModelArgs" class="mono" rows="2" placeholder="-m&#10;{model}"></textarea></div>
+    <div><label>Known models <small>(comma separated, optional)</small></label><input id="aModels" placeholder="gemini-2.5-pro, gemini-2.5-flash"></div>
+    <div><label>How to sign in</label><input id="aHint" placeholder="Run `gemini` in a terminal and sign in"></div>
+    <input type="hidden" id="aLogo">
+  </div>
+  <div class="err" id="aErr"></div>
+  <div class="actions">
+    <button type="button" class="btn" id="aCancel">Cancel</button>
+    <button type="button" class="btn primary" id="aSave">Add & test</button>
+  </div>
+</dialog>
+
 <div class="toast" id="toast"></div>
 
 <script>
 const TOKEN = "__NEXO_TOKEN__";
-const AGENTS = ["claude", "codex", "kimi"];
+const AGENTS = ["claude", "codex", "kimi"];  // replaced by /api/catalog at startup (custom agents included)
 const LOGOS = { claude: "/logos/claude-color.svg", codex: "/logos/codex-color.svg", kimi: "/logos/kimi-color.svg" };
 const NAMES = { claude: "Claude Code", codex: "Codex", kimi: "Kimi" };
 const STATE_TEXT = {
@@ -616,6 +640,8 @@ function renderAgents() {
     b.onclick = () => { openAgent = name; renderAgentDialog(); $("agentDlg").showModal(); };
     box.append(b);
   }
+  const add = el("button", "agent add", "+ Add agent"); add.title = "Add another coding agent (Gemini, Copilot, Qwen, opencode…)";
+  add.onclick = openAddAgent; box.append(add);
   if (openAgent && $("agentDlg").open) renderAgentDialog();
   // Re-render composer cards only when an agent's state really changed, so an
   // open model dropdown is not closed by the 3 s refresh.
@@ -652,7 +678,72 @@ function renderAgentDialog() {
       a.state === "signed_out" ? `Signed out. ${a.login_hint}, then press Test now.` : `No status command for this agent. Press Test now to confirm the login.`));
   }
   $("agTest").disabled = !!a.verifying || !a.installed;
+  const info = catalog[name];
+  if (info && !info.builtin) {
+    const spec = info.spec || {};
+    row("Worker command", (spec.worker || []).join(" "));
+    row("Prompt via", spec.prompt_via);
+    const rm = el("button", "btn sm bad", "Remove this agent");
+    rm.onclick = async () => {
+      if (!confirm(`Remove ${NAMES[name]} from Nexo? (The CLI itself is not uninstalled.)`)) return;
+      try { await post(`/api/custom-agents/${name}/delete`); $("agentDlg").close(); openAgent = null; await loadCatalog(); toast("Agent removed"); }
+      catch (e) { toast(e.message); }
+    };
+    hint.append(rm);
+  }
 }
+
+let catalog = {};
+async function loadCatalog() {
+  try {
+    const list = await api("/api/catalog");
+    catalog = Object.fromEntries(list.map(c => [c.name, c]));
+    AGENTS.splice(0, AGENTS.length, ...list.map(c => c.name));
+    for (const c of list) { NAMES[c.name] = c.display; if (c.logo) LOGOS[c.name] = c.logo; else delete LOGOS[c.name]; }
+    models = await api("/api/models").catch(() => models);
+    renderAgents.sig = null; await loadAgents();
+  } catch (e) {}
+}
+
+async function openAddAgent() {
+  $("aErr").textContent = "";
+  const box = $("presetCards"); box.replaceChildren();
+  try {
+    for (const p of await api("/api/agent-presets")) {
+      const card = el("button", "acard" + (p.added ? " disabled" : "")); card.type = "button";
+      const txt = el("span");
+      txt.append(el("span", "nm", p.display), el("span", "st", p.added ? "already added" : p.installed ? "installed ✓" : "not installed"));
+      const tile = el("span", "logo md"); const img = el("img"); img.src = `/logos/${p.logo}.svg`; tile.append(img);
+      card.append(tile, txt);
+      card.title = p.installed ? p.executable : `Not found on PATH. Install: ${p.install}`;
+      card.onclick = () => { if (!p.added) fillAgentForm(p); };
+      box.append(card);
+    }
+  } catch (e) { $("aErr").textContent = e.message; }
+  $("addAgentDlg").showModal();
+}
+
+function fillAgentForm(p) {
+  $("aName").value = p.key; $("aDisplay").value = p.display; $("aWorker").value = p.worker.join("\n");
+  $("aReviewer").value = (p.reviewer || []).join("\n"); $("aVia").value = p.prompt_via;
+  $("aModelArgs").value = (p.model_args || []).join("\n"); $("aModels").value = ""; $("aLogo").value = p.logo;
+  $("aHint").value = `Run \`${p.executable}\` in a terminal and sign in`;
+  $("aErr").textContent = p.installed ? "" : `${p.display} is not on PATH yet. Install: ${p.install}`;
+}
+
+$("aCancel").onclick = () => $("addAgentDlg").close();
+$("aSave").onclick = async () => {
+  const lines = (id) => $(id).value.split("\n").map(x => x.trim()).filter(Boolean);
+  const spec = { display: $("aDisplay").value, worker: lines("aWorker"), reviewer: lines("aReviewer"), prompt_via: $("aVia").value,
+                 model_args: lines("aModelArgs"), models: $("aModels").value.split(",").map(x => x.trim()).filter(Boolean),
+                 login_hint: $("aHint").value, logo: $("aLogo").value };
+  try {
+    const res = await post("/api/custom-agents", { name: $("aName").value, spec });
+    $("addAgentDlg").close(); await loadCatalog();
+    if (agentInfo[res.name] && agentInfo[res.name].installed) { await post(`/api/agents/${res.name}/verify`); toast(`${NAMES[res.name]} added · testing…`); }
+    else toast(`${NAMES[res.name]} added (not installed yet: install it, then press Test)`);
+  } catch (e) { $("aErr").textContent = e.message; }
+};
 
 async function loadAgents() {
   const list = await api("/api/agents");
@@ -1954,6 +2045,7 @@ document.addEventListener("keydown", (e) => {
 
 initComposer();
 initContextCanvas();
+loadCatalog();
 api("/api/models").then(m => models = m).catch(() => {});
 api("/api/scoreboard").then(b => board = b).catch(() => {});
 refresh();
