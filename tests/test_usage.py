@@ -36,6 +36,18 @@ def test_codex_reader_skips_partial_lines(tmp_path):
     assert result["windows"][0]["name"] == "5-hour"
 
 
+def test_codex_large_transcript_reads_recent_tail_only(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    root = tmp_path / ".codex" / "sessions"
+    root.mkdir(parents=True)
+    event = {"payload": {"rate_limits": {"primary": {"used_percent": 23, "window_minutes": 300}}}}
+    (root / "rollout-large.jsonl").write_bytes(b"x" * 1_200_000 + b"\n" + json.dumps(event).encode())
+    # Reading an entire growing transcript would reintroduce the startup cost.
+    monkeypatch.setattr(Path, "read_text", lambda *a, **k: pytest.fail("unbounded transcript read"))
+    assert usage.read_codex(tmp_path)["windows"][0]["used"] == 23
+
+
 @pytest.mark.parametrize("used,level", [(20, "ok"), (70, "conserve"), (80, "reserve")])
 def test_usage_thresholds_and_expired_windows(monkeypatch, used, level):
     future = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()

@@ -54,6 +54,17 @@
   .menu-panel button { display: block; text-align: left; width: 100%; padding: 9px 10px; }
   .menu-panel button:hover { background: var(--panel-2); }
   .menu-panel button small { display: block; color: var(--ink-2); font-size: 11px; margin-top: 2px; font-weight: 400; }
+  .nav-entry, #menuCurrent { display: inline-flex; align-items: center; gap: 8px; }
+  .nav-icon { display: inline-flex; align-items: center; flex: none; width: 17px; height: 17px; color: var(--ink-2); vertical-align: middle; }
+  .nav-icon svg { width: 100%; height: 100%; }
+  .agent-library { display: grid; grid-template-columns: 250px minmax(0, 1fr); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; min-height: 440px; }
+  .agent-library-list { border-right: 1px solid var(--line); background: var(--panel-2); max-height: 65vh; overflow: auto; }
+  .agent-library-list button { width: 100%; display: flex; align-items: center; gap: 10px; padding: 12px; background: transparent; border: 0; border-bottom: 1px solid var(--line); text-align: left; cursor: pointer; }
+  .agent-library-list button.on { background: var(--accent-bg); color: var(--accent); }
+  .agent-library-detail { padding: 24px; background: var(--panel); min-width: 0; }
+  .agent-library-detail pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--panel-2); padding: 14px; border-radius: 8px; font: 12px/1.6 var(--mono); }
+  .agent-library-detail .meta { margin: 18px 0; }
+  @media (max-width: 700px) { .agent-library { grid-template-columns: 165px minmax(0, 1fr); } .agent-library-detail { padding: 14px; } }
   .menu-group { padding: 8px 10px 3px; font-size: 10px; text-transform: uppercase; letter-spacing: .09em; color: var(--ink-3); }
   .menu-customize { margin-top: 8px; border-top: 1px solid var(--line) !important; border-radius: 0 !important; color: var(--accent); }
   #navSettingsDlg { width: min(640px, calc(100vw - 32px)); }
@@ -471,6 +482,7 @@
         <div class="menu-group">Pages & actions</div>
         <div id="menuLinks">
         <button id="navTasks" class="on">Tasks<small>Runs, reviews and approvals</small></button>
+        <button id="navAgents">Agents<small>Catalog, models, health and harnesses</small></button>
         <button id="navWorkspace">Workspace<small>Files, editor and interactive terminals</small></button>
         <button id="navContext">Context<small>Project memory and knowledge graph</small></button>
         <button id="navModels">Models & usage<small>Roles, benchmarks and personal reserve</small></button>
@@ -527,6 +539,7 @@
 </main>
 
 <section class="models" id="modelsView" hidden></section>
+<section class="models" id="agentsView" hidden></section>
 
 <section class="models" id="connView" hidden></section>
 
@@ -728,10 +741,20 @@ const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 
 async function api(path, opts = {}) {
-  const res = await fetch(path, { ...opts, headers: { "X-Nexo-Token": TOKEN, "Content-Type": "application/json", ...(opts.headers || {}) } });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || res.statusText);
-  return data;
+  const controller = new AbortController();
+  const { timeout = opts.method === "POST" ? 120000 : 10000, ...request } = opts;
+  const timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    const res = await fetch(path, { ...request, signal: controller.signal, headers: { "X-Nexo-Token": TOKEN, "Content-Type": "application/json", ...(opts.headers || {}) } });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    return data;
+  } catch (e) {
+    if (e.name === "AbortError") throw new Error(opts.method === "POST"
+      ? "Nexo did not respond in time. Check the result before sending this action again."
+      : "Nexo did not respond in time. Retry, or close and reopen the app.");
+    throw e;
+  } finally { clearTimeout(timer); }
 }
 const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body || {}) });
 
@@ -833,9 +856,12 @@ function usageBars(name) {
   return box;
 }
 
+let usagePending = null;
 async function loadUsage(force = false) {
   if (!force && Date.now() - usageLoaded < 30000) return;
-  usageData = await api("/api/usage"); usageLoaded = Date.now();
+  if (usagePending) return usagePending;
+  usagePending = api("/api/usage").then(data => { usageData = data; usageLoaded = Date.now(); }).finally(() => usagePending = null);
+  return usagePending;
 }
 const yesNo = (v) => v === true ? "✓ yes" : v === false ? "✗ no" : "unknown";
 
@@ -902,10 +928,10 @@ async function loadCatalog() {
 /* Agent setup is implemented in interface.js. */
 
 async function loadAgents() {
-  await loadUsage().catch(() => {});
   const list = await api("/api/agents");
   agentInfo = Object.fromEntries(list.map(a => [a.name, a]));
   renderAgents();
+  loadUsage().then(renderAgents).catch(() => {});
 }
 
 $("agClose").onclick = () => { $("agentDlg").close(); openAgent = null; };
@@ -1095,12 +1121,17 @@ async function loadDetail() {
   renderDetail();
 }
 
+let refreshPending = false;
 async function refresh() {
+  if (refreshPending) return;
+  refreshPending = true;
+  try {
   loadAgents().catch(() => {});
   try { tasks = await api("/api/tasks"); renderList(); } catch (e) { toast("Server unreachable: " + e.message); return; }
   const cur = tasks.find(t => t.id === selected);
   if (cur && (!detail || detail.updated_at !== cur.updated_at || detail.running !== cur.running || !FINAL.has(cur.status))) await loadDetail();
   if (view === "models") pollBoard();
+  } finally { refreshPending = false; }
 }
 
 async function pollBoard() {
@@ -2040,9 +2071,13 @@ let connRepos = [];
 
 async function loadConnections() {
   const root = $("connView");
+  root.replaceChildren(el("div", "empty", "Loading connections…"));
   let data;
   try { [data, connRepos] = await Promise.all([api("/api/connections"), api("/api/repos").then(r => r.all)]); }
-  catch (e) { root.replaceChildren(el("div", "err", e.message)); return; }
+  catch (e) {
+    const retry = el("button", "btn", "Retry connections"); retry.onclick = loadConnections;
+    root.replaceChildren(el("div", "err", e.message), retry); return;
+  }
   root.replaceChildren();
   root.append(el("h2", null, "Connections"),
     el("p", "intro", "Give agents tools (MCP servers) and credentials (API tokens) per project. A task only gets what is in scope for its repo and ticked in New task; reviewers get nothing."));
@@ -2227,16 +2262,19 @@ function setView(v) {
   $("tasksView").hidden = v !== "tasks"; $("modelsView").hidden = v !== "models"; $("contextView").hidden = v !== "context";
   $("connView").hidden = v !== "connections";
   $("workspaceView").hidden = v !== "workspace";
+  $("agentsView").hidden = v !== "agents";
   document.body.classList.toggle("workspace-open", v === "workspace");
-  $("menuCurrent").textContent = navigationLabel(v);
+  renderNavigationTitle(v);
   $("appMenu").open = false;
-  for (const [id, name] of [["navTasks", "tasks"], ["navWorkspace", "workspace"], ["navModels", "models"], ["navContext", "context"], ["navConn", "connections"]]) $(id).classList.toggle("on", v === name);
+  for (const [id, name] of [["navTasks", "tasks"], ["navAgents", "agents"], ["navWorkspace", "workspace"], ["navModels", "models"], ["navContext", "context"], ["navConn", "connections"]]) $(id).classList.toggle("on", v === name);
+  if (v === "agents") loadAgentLibrary().catch(e => toast(e.message));
   if (v === "workspace") loadWorkspace().catch(e => toast(e.message));
   if (v === "connections") loadConnections();
   if (v === "models") loadBoard();
   if (v === "context") loadContext();
 }
 $("navTasks").onclick = () => setView("tasks");
+$("navAgents").onclick = () => setView("agents");
 $("navModels").onclick = () => setView("models");
 $("navContext").onclick = () => setView("context");
 $("navConn").onclick = () => setView("connections");

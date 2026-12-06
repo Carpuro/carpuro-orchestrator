@@ -124,7 +124,29 @@ it falls back to an Edge app window, then the default browser.
 
 ## Dashboard
 
+Startup checks the backend's health and version before attaching a window to an
+existing server. Unresponsive or older instances are skipped without terminating
+their tasks. API reads time out after 10 seconds; actions have a 120-second limit
+and are never retried automatically. Connections shows loading/error/retry states,
+and agent cards do not wait for optional usage data. Codex usage reads only the
+latest 1 MB per candidate transcript, rather than loading entire session histories.
+Desktop logs are in `~/.nexo/app.log`; an in-app diagnostic viewer, export bundle
+and future installer logs are tracked in the roadmap.
+
 ### Workspace, editor and terminals (v0.9)
+
+**Agents** provides a searchable catalog with agent icons and Account & health,
+Models and Harness panels. The harness panel exposes the actual adapter commands,
+prompt transport and permission boundaries without launching a CLI. There are
+three integrated agents and eleven additional starting templates. Newly added
+templates are not installations or live-verified integrations:
+[Aider](https://aider.chat/docs/config/options.html),
+[Continue](https://docs.continue.dev/cli/headless-mode),
+[Auggie](https://github.com/augmentcode/auggie), and
+[Cline](https://github.com/cline/cline/tree/main/apps/cli).
+Check their installed CLI versions with Test after setup. The four new icons use
+local monogram badges; existing provider artwork keeps its original attribution.
+Navigation icons are retained when labels/order/visibility are customized.
 
 Use the searchable navigation dropdown to reach Tasks, Workspace, Context,
 Models & usage and Connections, or to create a task, add an agent or open a terminal.

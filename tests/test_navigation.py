@@ -39,6 +39,17 @@ def test_corrupt_saved_navigation_recovers_defaults():
     assert navigation.load() == navigation.defaults()
 
 
+def test_adding_agents_page_preserves_existing_menu_preferences():
+    old = navigation.defaults()
+    old["items"] = [i for i in old["items"] if i["id"] != "agents"]
+    old["items"][1].update(label="My editor", visible=False)
+    (config.home() / "navigation.json").write_text(json.dumps(old), encoding="utf-8")
+    saved = navigation.load()
+    assert next(i for i in saved["items"] if i["id"] == "workspace")["label"] == "My editor"
+    assert not next(i for i in saved["items"] if i["id"] == "workspace")["visible"]
+    assert any(i["id"] == "agents" for i in saved["items"])
+
+
 def test_navigation_api_requires_token_and_returns_saved_settings(base_url):
     assert call(base_url + "/api/navigation", token=None)[0] == 401
     status, data = call(base_url + "/api/navigation")

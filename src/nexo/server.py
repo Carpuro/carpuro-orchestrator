@@ -22,6 +22,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import advisor, agents, availability, bench, config, connections, context, gitops, graph, insights, navigation, planner, roles, store, terminals, usage, workspace
+from . import __version__
 
 TOKEN = secrets.token_urlsafe(24)
 MAX_LOG_CHARS = 40_000
@@ -160,6 +161,10 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # keep the console quiet
         pass
 
+    def _asset(self, name: str) -> bytes:
+        snapshot = getattr(self.server, "ui_files", {})
+        return snapshot[name] if name in snapshot else resources.files("nexo").joinpath(name).read_bytes()
+
     def _send(self, status: int, body: bytes, content_type: str) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -192,14 +197,16 @@ class Handler(BaseHTTPRequestHandler):
         if not self._local_host():
             return self._error(HTTPStatus.FORBIDDEN, "Host not allowed")
         path = self.path.split("?", 1)[0]
+        if path == "/api/health":
+            return self._json(200, {"app": "nexo", "version": __version__})
         if path == "/":
-            html = resources.files("nexo").joinpath("ui/index.html").read_text(encoding="utf-8")
+            html = self._asset("ui/index.html").decode("utf-8")
             return self._send(200, html.replace("__NEXO_TOKEN__", TOKEN).encode("utf-8"), "text/html; charset=utf-8")
         if path in ("/favicon.png", "/favicon.ico"):
             return self._send(200, resources.files("nexo").joinpath("ui/nexo.png").read_bytes(), "image/png")
         if path in ASSETS:
             file, mime = ASSETS[path]
-            return self._send(200, resources.files("nexo").joinpath(file).read_bytes(), mime)
+            return self._send(200, self._asset(file), mime)
         logo = LOGO_PATH.match(path)
         if logo:
             file = resources.files("nexo").joinpath(f"ui/logos/{logo.group(1)}.svg")
@@ -265,6 +272,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, [
                 {"key": k, **p, "installed": bool(shutil.which(p["executable"])), "added": k in added}
                 for k, p in agents.PRESETS.items()])
+        if path == "/api/harnesses":
+            return self._json(200, {n: agents.harness_info(n) for n in agents.names()})
         if path == "/api/connections":
             return self._json(200, {"mcp": connections.mcp_servers(), "secrets": connections.secrets(),
                                     "discovered": connections.discover(), "support": connections.support()})
@@ -412,6 +421,12 @@ class Server(ThreadingHTTPServer):
     # leaving an old process answering requests. Refuse instead.
     allow_reuse_address = sys.platform != "win32"
     daemon_threads = True
+
+    def __init__(self, *args, **kwargs):
+        # Keep one coherent UI/backend version while source files are updated.
+        names = {"ui/index.html", *(file for file, _ in ASSETS.values())}
+        self.ui_files = {name: resources.files("nexo").joinpath(name).read_bytes() for name in names}
+        super().__init__(*args, **kwargs)
 
     def server_close(self):
         terminals.manager.close_all()

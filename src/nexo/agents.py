@@ -139,6 +139,20 @@ LOGOS = {"claude": "claude-color", "codex": "codex-color", "kimi": "kimi-color"}
 # Presets are starting points for popular CLIs; flags change between versions,
 # so each one is meant to be checked with "Test" after adding.
 PRESETS = {
+    "aider": {"display": "Aider", "executable": "aider", "logo": "aider",
+              "worker": ["aider", "--yes-always", "--no-auto-commits", "--message", "{prompt}"],
+              "reviewer": ["aider", "--yes-always", "--no-auto-commits", "--dry-run", "--message", "{prompt}"],
+              "prompt_via": "arg", "model_args": ["--model", "{model}"], "install": "pip install aider-chat"},
+    "continue": {"display": "Continue", "executable": "cn", "logo": "continue",
+                 "worker": ["cn", "-p", "{prompt}", "--allow", "Write", "--allow", "Edit", "--allow", "Bash"],
+                 "reviewer": ["cn", "-p", "{prompt}", "--readonly"], "prompt_via": "arg",
+                 "model_args": ["--model", "{model}"], "install": "npm install -g @continuedev/cli"},
+    "auggie": {"display": "Auggie", "executable": "auggie", "logo": "auggie",
+               "worker": ["auggie", "--print", "{prompt}"], "reviewer": ["auggie", "--print", "{prompt}"],
+               "prompt_via": "arg", "model_args": [], "install": "npm install -g @augmentcode/auggie"},
+    "cline": {"display": "Cline", "executable": "cline", "logo": "cline",
+              "worker": ["cline", "--yolo", "{prompt}"], "reviewer": ["cline", "--plan", "{prompt}"],
+              "prompt_via": "arg", "model_args": [], "install": "npm install -g cline"},
     "gemini": {"display": "Gemini CLI", "executable": "gemini", "logo": "gemini-color",
                "worker": ["gemini", "--yolo"], "reviewer": ["gemini"], "prompt_via": "stdin",
                "model_args": ["-m", "{model}"], "install": "npm install -g @google/gemini-cli"},
@@ -360,3 +374,26 @@ def run(
 def readiness() -> list[tuple[str, str | None]]:
     """Return (agent, resolved path or None) for every registered agent."""
     return [(name, shutil.which(agent.executable)) for name, agent in AGENTS.items()]
+
+
+def harness_info(name: str) -> dict:
+    """Describe adapter templates without starting a CLI or resolving credentials."""
+    agent = get(name)
+    spec = custom_spec(name)
+    if spec:
+        worker, reviewer = spec["worker"], spec["reviewer"]
+        stdin = review_stdin = "{prompt}" if spec.get("prompt_via") == "stdin" else None
+    else:
+        worker, stdin = agent.worker("{prompt}", Path("."), {})
+        reviewer, review_stdin = agent.reviewer("{prompt}", Path("."), {})
+    protections = {
+        "claude": "Worker: acceptEdits; reviewer: plan mode. Shell execution needs the task's command permission.",
+        "codex": "Worker: workspace-write sandbox; reviewer: read-only sandbox.",
+        "kimi": "Prompt-mode CLI has no permission flags; reviewer restrictions are instructions only.",
+    }
+    return {"agent": name, "executable": agent.executable, "worker": worker, "reviewer": reviewer,
+            "prompt_via": "stdin" if stdin is not None else "argument or file",
+            "review_prompt_via": "stdin" if review_stdin is not None else "argument or file",
+            "restrictions": protections.get(name, "Custom CLI: restrictions depend on its command flags and configuration; Nexo does not add an OS sandbox."),
+            "workflow": "Isolated worktree → worker → checks → review → approval → merge",
+            "tools": "Task-scoped context, MCP and secrets are resolved for the worker only; support varies by CLI."}

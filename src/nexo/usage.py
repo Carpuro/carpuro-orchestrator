@@ -79,7 +79,16 @@ def read_codex(home: Path | None = None) -> dict | None:
     files = sorted(root.rglob("rollout-*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)[:5] if root.exists() else []
     for f in files:
         try:
-            text = f.read_text(encoding="utf-8", errors="replace")
+            # Session transcripts grow large; only recent rate-limit events are
+            # relevant. Bound memory and IO so usage cannot stall the dashboard.
+            with f.open("rb") as stream:
+                size = stream.seek(0, 2)
+                offset = max(0, size - 1_000_000)
+                stream.seek(offset)
+                raw = stream.read(1_000_000)
+            if offset:
+                raw = raw.partition(b"\n")[2]  # skip a partial JSON record
+            text = raw.decode("utf-8", errors="replace")
         except OSError:
             continue
         for line in reversed(text.splitlines()):

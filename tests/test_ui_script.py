@@ -10,6 +10,33 @@ PAGE = Path(__file__).resolve().parents[1] / "src" / "nexo" / "ui" / "index.html
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_ui_request_times_out_and_agents_do_not_wait_for_usage():
+    html = PAGE.read_text(encoding="utf-8")
+    api_function = "async function api(" + html.split("async function api(", 1)[1].split("const post", 1)[0]
+    agents_function = "async function loadAgents()" + html.split("async function loadAgents()", 1)[1].split('$("agClose")', 1)[0]
+    script = r'''
+const assert = require('node:assert/strict');
+const TOKEN='test'; let calls=0;
+let fetch = (path, opts) => { calls++; return new Promise((resolve,reject)=>
+  opts.signal.addEventListener('abort',()=>{const e=new Error();e.name='AbortError';reject(e);})); };
+''' + api_function + r'''
+(async()=>{
+  await assert.rejects(api('/hung',{method:'POST',timeout:5}),/did not respond/);
+  assert.equal(calls,1);
+  fetch=async()=>({ok:true,json:async()=>[{name:'codex'}]});
+  let agentInfo={}, rendered=0;
+  const renderAgents=()=>rendered++;
+  const loadUsage=()=>new Promise(()=>{});
+''' + agents_function + r'''
+  await loadAgents();
+  assert.equal(rendered,1); assert.equal(agentInfo.codex.name,'codex');
+})().catch(e=>{console.error(e);process.exitCode=1;});
+'''
+    proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8")
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_page_script_parses():
     html = PAGE.read_text(encoding="utf-8")
     script = html.split("<script>")[1].split("</script>")[0]

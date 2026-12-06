@@ -8,7 +8,7 @@ import threading
 from . import config
 
 DEFAULTS = [
-    ("tasks", "Tasks"), ("workspace", "Workspace"), ("context", "Context"),
+    ("tasks", "Tasks"), ("workspace", "Workspace"), ("agents", "Agents"), ("context", "Context"),
     ("models", "Models & usage"), ("connections", "Connections"),
     ("new_task", "New task"), ("new_terminal", "New terminal"), ("add_agent", "Add agent"),
 ]
@@ -42,7 +42,12 @@ def validate(data):
 
 def load():
     try:
-        return validate(json.loads((config.home() / "navigation.json").read_text(encoding="utf-8")))
+        saved = json.loads((config.home() / "navigation.json").read_text(encoding="utf-8"))
+        if isinstance(saved, dict) and isinstance(saved.get("items"), list):
+            ids = [i.get("id") for i in saved["items"] if isinstance(i, dict)]
+            if len(ids) == len(DEFAULTS) - 1 and set(ids) == {k for k, _ in DEFAULTS} - {"agents"}:
+                saved["items"].insert(1, {"id": "agents", "label": "Agents", "visible": True})
+        return validate(saved)
     except (OSError, ValueError, TypeError):
         return defaults()
 

@@ -70,6 +70,24 @@ def test_delete_custom():
         agents.delete_custom("claude")
 
 
+def test_harness_describes_templates_without_running_or_creating_prompt_files(monkeypatch):
+    import tempfile
+
+    assert "read-only" in agents.harness_info("codex")["restrictions"]
+    agents.save_custom("sample", {"worker": ["sample", "{prompt_file}"], "prompt_via": "arg"})
+    monkeypatch.setattr(tempfile, "mkstemp",
+                        lambda *a, **k: pytest.fail("Harness inspection created a prompt file"))
+    assert agents.harness_info("sample")["worker"] == ["sample", "{prompt_file}"]
+
+
+def test_extended_presets_have_existing_icons_and_headless_commands():
+    for name in ["aider", "continue", "auggie", "cline"]:
+        spec = agents.PRESETS[name]
+        assert spec["worker"] and spec["reviewer"] and spec["install"]
+        assert (Path(__file__).resolve().parents[1] / "src/nexo/ui/logos" / (spec["logo"] + ".svg")).is_file()
+    assert "--no-auto-commits" in agents.PRESETS["aider"]["worker"]
+
+
 def test_catalog_and_presets_endpoints(repo):
     import threading
     import urllib.request

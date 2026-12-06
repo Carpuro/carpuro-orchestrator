@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import logging
 import shutil
 import subprocess
@@ -39,9 +40,10 @@ def _log() -> logging.Logger:
 
 def _already_running(url: str) -> bool:
     try:
-        with urllib.request.urlopen(url, timeout=2) as res:
-            return "<title>Nexo</title>" in res.read(4000).decode("utf-8", "replace")
-    except OSError:
+        with urllib.request.urlopen(url.rstrip("/") + "/api/health", timeout=2) as res:
+            health = json.loads(res.read(4096))
+            return health.get("app") == "nexo" and health.get("version") == __version__
+    except (OSError, ValueError, AttributeError):
         return False
 
 

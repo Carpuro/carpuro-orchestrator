@@ -46,6 +46,12 @@
 - Tests fully isolated from the real home folder
 
 ## Next
+0. **Startup diagnostics and support bundle** (requested by Carlos): in-app log viewer
+   with startup phases, UI errors, backend version/health, slow requests and retries;
+   rotated logs and a user-triggered diagnostic export with secrets redacted.
+   When a Windows installer is introduced, include installation/update/repair logs,
+   dependency checks and a clear path to retrieve them after a failed installation.
+   Existing desktop log: `~/.nexo/app.log`. Full diagnostic UI/installer logging is pending.
 1. **Recover orphaned tasks**: mark tasks left running by a stopped server; `nexo run --detach` and batch files
 2. **Routing rules**: pick roles per task type automatically from the scoreboard
 3. **Per-worktree ports and env**: avoid dev-server and database collisions between tasks
@@ -57,6 +63,11 @@
 9. **Scheduled jobs** and phone notifications for pending approvals
 10. **Remote workers** on the homelab over SSH
 11. **Knowledge graph** of projects, tasks, agents and decisions
+12. **Harness evolution**: capability-aware adapters with version checks, explicit
+    per-provider permission policies, bootstrap commands and compatibility smoke
+    tests; session resume/attach support where the provider exposes it. Current
+    Agents → Harness shows command templates and limitations; unverified presets
+    must be tested after installation. Nexo's adapter is distinct from the LLM/model.
 
 ## Known limitations
 - Kimi prompt mode has no sandbox or permission flags
