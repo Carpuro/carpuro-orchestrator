@@ -127,34 +127,28 @@ function previewAgent(spec, custom = false) {
   }
 }
 
-async function openAddAgent(name = null) {
-  agentEditing = typeof name === "string" ? name : null;
-  resetAgentForm();
-  $("aTitle").textContent = agentEditing ? "Edit agent" : "Add an agent";
-  const select = $("aPreset"); select.replaceChildren(new Option("Choose an agent…", "")); select.disabled = !!agentEditing;
-  $("aSave").disabled = true; $("aSave").textContent = agentSaveLabel();
-  $("addAgentDlg").showModal();
-  try {
-    agentPresets = await api("/api/agent-presets");
-    for (const [installed, title] of [[true, "Detected on this machine"], [false, "Available CLIs"]]) {
-      const group = el("optgroup"); group.label = title;
-      for (const preset of agentPresets.filter(p => p.installed === installed)) {
-        const option = new Option(preset.display + (preset.added ? " · already added" : ""), preset.key);
-        option.disabled = preset.added; group.append(option);
-      }
-      if (group.children.length) select.append(group);
-    }
-  } catch (e) { $("aErr").textContent = `Presets unavailable: ${e.message}. You can still configure a custom CLI.`; }
-  select.append(new Option("Custom CLI…", "__custom"));
-  if (agentEditing) {
-    const entry = catalog[agentEditing];
-    if (!entry || entry.builtin) { $("aErr").textContent = "Only custom agents have editable command settings."; return; }
-    select.append(new Option(entry.display, "__editing")); select.value = "__editing";
-    populateAgent(entry.spec, agentEditing); $("aName").readOnly = true;
-    previewAgent({ ...entry.spec, installed: !!(agentInfo[agentEditing] || {}).installed });
-    if (!(agentInfo[agentEditing] || {}).installed) { $("aTest").checked = false; $("aTest").disabled = true; }
-    $("aAdvanced").open = true; $("aSave").disabled = false;
-  }
+function restoreAgentSetup() {
+  const panel = $("agentSetupPanel");
+  if (panel && panel.parentElement !== $("addAgentDlg")) $("addAgentDlg").append(panel);
+}
+
+function openAddAgent(name = null) {
+  if (typeof name === "string") { librarySelected = name; libraryTab = "setup"; }
+  else { librarySelected = null; libraryTab = "account"; }
+  setView("agents");
+}
+
+function beginAgentSetup(item, host) {
+  resetAgentForm(); agentEditing = item.registered ? item.name : null;
+  const spec = item.registered ? item.spec : item.custom ? {} : agentPresets.find(p => p.key === item.name) || item;
+  populateAgent(spec, item.custom ? "" : item.name);
+  $("aName").readOnly = !!agentEditing;
+  $("aAdvanced").open = !!item.custom || !!agentEditing;
+  previewAgent({ ...spec, installed: !!(item.health || item).installed }, !!item.custom);
+  if (!item.custom && !(item.health || item).installed) { $("aTest").checked = false; $("aTest").disabled = true; }
+  $("aSave").disabled = false; $("aSave").textContent = agentSaveLabel();
+  $("aCancel").textContent = "Back";
+  host.append($("agentSetupPanel"));
 }
 
 function selectAgentPreset() {
@@ -183,7 +177,7 @@ async function saveAgentSetup() {
   button.disabled = true; button.textContent = "Saving…"; $("aErr").textContent = "";
   try {
     const result = await post("/api/custom-agents", { name, spec });
-    await loadCatalog(); $("addAgentDlg").close(); toast(`${NAMES[name] || name} saved`);
+    await loadCatalog(); libraryTab = "account"; restoreAgentSetup(); toast(`${NAMES[name] || name} saved`);
     if (view === "agents") await loadAgentLibrary();
     if (test && (agentInfo[result.name] || {}).installed) {
       try { await post(`/api/agents/${result.name}/verify`); toast(`${NAMES[name] || name} saved · testing connection…`); }
@@ -210,12 +204,13 @@ function initInterface() {
   };
   $("aPreset").onchange = selectAgentPreset;
   $("aTest").onchange = () => $("aSave").textContent = agentSaveLabel();
-  $("aCancel").onclick = () => $("addAgentDlg").close();
+  $("aCancel").onclick = () => { restoreAgentSetup(); libraryTab = "account"; renderLibraryDetail(); };
   $("aSave").onclick = saveAgentSetup;
 }
 
 let libraryItems = [], librarySelected = null, libraryTab = "account", libraryHarnesses = {}, libraryModels = {};
 async function loadAgentLibrary() {
+  restoreAgentSetup();
   const root = $("agentsView"); root.replaceChildren(el("div", "empty", "Loading agents…"));
   try {
     const [registered, presets, harnesses, modelInfo, availability] = await Promise.all([
@@ -224,12 +219,14 @@ async function loadAgentLibrary() {
     const health = Object.fromEntries(availability.map(a => [a.name, a]));
     libraryItems = registered.map(a => ({ ...a, registered: true, health: health[a.name] || {} }));
     for (const p of presets) if (!p.added) libraryItems.push({ ...p, name: p.key, logo: `/logos/${p.logo}.svg`, registered: false });
-    if (!libraryItems.some(a => a.name === librarySelected)) librarySelected = libraryItems[0]?.name;
+    libraryItems.push({name: "__custom", display: "Custom CLI", custom: true, registered: false});
+    agentPresets = presets;
+    if (!libraryItems.some(a => a.name === librarySelected)) librarySelected = libraryItems.find(a => !a.registered)?.name || libraryItems[0]?.name;
     root.replaceChildren();
-    const head = el("div", "ws-toolbar"); head.append(el("h2", null, `Agents · ${libraryItems.length}`));
+    const head = el("div", "ws-toolbar"); head.append(el("h2", null, `Agents · ${libraryItems.length - 1}`));
     const search = el("input"); search.type = "search"; search.placeholder = "Search agents…"; search.setAttribute("aria-label", "Search agents");
     search.oninput = () => renderLibraryList(search.value);
-    const add = el("button", "btn primary", "Add agent"); add.onclick = () => openAddAgent();
+    const add = el("button", "btn", "Custom CLI"); add.onclick = () => { librarySelected = "__custom"; libraryTab = "setup"; renderLibraryList(search.value); renderLibraryDetail(); };
     head.append(search, el("span", "spacer"), add); root.append(head);
     const layout = el("div", "agent-library"), list = el("div", "agent-library-list"), detail = el("div", "agent-library-detail");
     list.id = "libraryList"; detail.id = "libraryDetail"; layout.append(list, detail); root.append(layout);
@@ -249,24 +246,30 @@ function renderLibraryList(query) {
   for (const item of libraryItems.filter(a => a.display.toLowerCase().includes(query.toLowerCase()))) {
     const button = el("button", item.name === librarySelected ? "on" : "");
     const text = el("span"); text.append(el("b", null, item.display), el("small", "muted", item.registered ? " · configured" : " · available"));
-    button.append(libraryLogo(item), text);
+    text.style.flex = "1";
+    const state = item.registered ? agentState(item.health) : item.installed ? "signed_in" : "missing";
+    const dot = el("span", "dot a-" + state); dot.title = item.registered ? STATE_TEXT[state] || "Not checked" : item.installed ? "Detected" : "Not installed";
+    button.append(libraryLogo(item), text, dot);
     button.onclick = () => { librarySelected = item.name; renderLibraryList(query); renderLibraryDetail(); };
     list.append(button);
   }
   if (!list.children.length) list.append(el("p", "small", "No matching agents"));
 }
 function renderLibraryDetail() {
+  restoreAgentSetup();
   const item = libraryItems.find(a => a.name === librarySelected), root = $("libraryDetail"); root.replaceChildren();
   if (!item) return;
+  if (item.builtin && libraryTab === "setup") libraryTab = "account";
   const title = el("div", "meta"); title.append(libraryLogo(item), el("h3", null, item.display)); root.append(title);
-  const tabs = el("div", "actions");
-  for (const [id, label] of [["account", "Account & health"], ["models", "Models"], ["harness", "Harness"]]) {
+  const tabs = el("div", "actions library-tabs");
+  for (const [id, label] of [["account", "Account"], ["models", "Models"], ["health", "Health"], ["harness", "Harness"], ...(!item.builtin ? [["setup", "Configuration"]] : [])]) {
     const button = el("button", "btn sm" + (libraryTab === id ? " primary" : ""), label);
     button.onclick = () => { libraryTab = id; renderLibraryDetail(); }; tabs.append(button);
   }
   root.append(tabs);
   const h = item.health || {}, harness = libraryHarnesses[item.name];
-  if (libraryTab === "account") {
+  if (libraryTab === "setup" && !item.builtin) { beginAgentSetup(item, root); return; }
+  if (libraryTab === "account" || libraryTab === "health") {
     root.append(el("h4", null, item.registered ? STATE_TEXT[agentState(h)] || "Not checked" : "Available to add"),
       el("p", "small", item.registered ? h.path || "CLI not detected on PATH" : item.installed ? "CLI detected on this machine" : "Not installed on this machine"));
     if (h.version) root.append(el("pre", null, h.version));
@@ -289,10 +292,9 @@ function renderLibraryDetail() {
     if (harness) root.append(el("p", "small", harness.workflow), el("p", "small", harness.tools));
   }
   const actions = el("div", "actions"), configure = el("button", "btn primary", item.registered ? item.builtin ? "View status" : "Edit configuration" : "Add this agent");
-  configure.onclick = async () => {
+  configure.onclick = () => {
     if (item.registered && item.builtin) { openAgent = item.name; renderAgentDialog(); $("agentDlg").showModal(); }
-    else if (item.registered) await openAddAgent(item.name);
-    else { await openAddAgent(); $("aPreset").value = item.name; selectAgentPreset(); }
+    else { libraryTab = "setup"; renderLibraryDetail(); }
   };
   actions.append(configure); root.append(actions);
 }

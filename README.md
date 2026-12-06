@@ -156,8 +156,11 @@ or reorder pages and actions. Preferences are saved in `~/.nexo/navigation.json`
 and loaded across restarts. Tasks remains visible, and the customization action
 always stays reachable. Restore defaults previews the original menu before saving.
 
-**Add agent** now starts with a CLI dropdown grouped by local detection. Presets
-fill command settings automatically; optional commands, model IDs and sign-in
+**Add agent** opens the Agents catalog directly: an icon list on the left and
+Account, Models, Health and Harness details on the right. Select an agent and
+choose **Add this agent** to configure it in that same right panel, with no CLI
+dropdown or selection modal. **Custom CLI** opens a blank configuration there.
+Presets fill command settings automatically; optional commands, model IDs and sign-in
 instructions are under **Advanced**. Missing CLIs show a copyable install command.
 Saving configuration does not install software. A checkbox controls the small live
 connection test after saving. Custom CLIs open their command settings directly;

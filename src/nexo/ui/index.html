@@ -57,7 +57,14 @@
   .nav-entry, #menuCurrent { display: inline-flex; align-items: center; gap: 8px; }
   .nav-icon { display: inline-flex; align-items: center; flex: none; width: 17px; height: 17px; color: var(--ink-2); vertical-align: middle; }
   .nav-icon svg { width: 100%; height: 100%; }
-  .agent-library { display: grid; grid-template-columns: 250px minmax(0, 1fr); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; min-height: 440px; }
+  .agent-library { display: grid; grid-template-columns: 250px minmax(0, 1fr); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; min-height: 560px; max-width: 1160px; margin: 0 auto; }
+  #agentsView > .ws-toolbar { max-width: 1160px; margin: 0 auto 14px; border: 0; padding: 0; }
+  #agentsView > .ws-toolbar h2 { font-size: 18px; }
+  #agentsView > .ws-toolbar input { max-width: 500px; }
+  .agents-open .agents { display: none; }
+  .library-tabs { border-bottom: 1px solid var(--line); padding-bottom: 10px; margin-bottom: 22px; }
+  #agentSetupPanel .setup-body { padding: 0; }
+  #agentSetupPanel .setup-footer { margin-top: 20px; border-radius: 8px; }
   .agent-library-list { border-right: 1px solid var(--line); background: var(--panel-2); max-height: 65vh; overflow: auto; }
   .agent-library-list button { width: 100%; display: flex; align-items: center; gap: 10px; padding: 12px; background: transparent; border: 0; border-bottom: 1px solid var(--line); text-align: left; cursor: pointer; }
   .agent-library-list button.on { background: var(--accent-bg); color: var(--accent); }
@@ -672,8 +679,9 @@
 
 <dialog id="addAgentDlg" aria-labelledby="aTitle">
   <div class="setup-header"><h3 id="aTitle">Add an agent</h3><p>Choose a CLI, give it a name, and connect it to Nexo.</p></div>
+  <div id="agentSetupPanel">
   <div class="setup-body">
-    <label for="aPreset">Coding CLI</label><select id="aPreset"><option value="">Choose an agent…</option></select>
+    <select id="aPreset" hidden aria-label="Selected agent"><option value="">Choose an agent…</option></select>
     <div class="agent-preview" id="aPreview" hidden></div>
     <div class="agent-setup-note" id="aSetupNote" hidden></div>
     <div class="formgrid" id="agentForm">
@@ -695,6 +703,7 @@
   <div class="setup-footer">
     <button type="button" class="btn" id="aCancel">Cancel</button>
     <button type="button" class="btn primary" id="aSave">Add & test</button>
+  </div>
   </div>
 </dialog>
 
@@ -2258,12 +2267,14 @@ function discoverCard(data) {
 
 /* ---------------- view switching ---------------- */
 function setView(v) {
+  if (v !== "agents") restoreAgentSetup();
   view = v;
   $("tasksView").hidden = v !== "tasks"; $("modelsView").hidden = v !== "models"; $("contextView").hidden = v !== "context";
   $("connView").hidden = v !== "connections";
   $("workspaceView").hidden = v !== "workspace";
   $("agentsView").hidden = v !== "agents";
   document.body.classList.toggle("workspace-open", v === "workspace");
+  document.body.classList.toggle("agents-open", v === "agents");
   renderNavigationTitle(v);
   $("appMenu").open = false;
   for (const [id, name] of [["navTasks", "tasks"], ["navAgents", "agents"], ["navWorkspace", "workspace"], ["navModels", "models"], ["navContext", "context"], ["navConn", "connections"]]) $(id).classList.toggle("on", v === name);

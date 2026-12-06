@@ -93,11 +93,20 @@ const $ = id => nodes[id] || (nodes[id] = element('div'));
 let view='workspace';
 const catalog = {}, agentInfo={}, NAMES={};
 const document = {createTextNode: text => ({textContent:text})};
+let visited = [];
+function setView(name) {visited.push(name);}
 '''
     assertions = r'''
 for (const [id, node] of Object.entries(NAV_IDS)) {
   navigationButtons[id]=$(node); $(node).textContent=NAV_LABELS[id];
 }
+openAddAgent();
+assert.equal(visited.at(-1),'agents');
+assert.equal(libraryTab,'account');
+openAddAgent('demo');
+assert.equal(visited.at(-1),'agents');
+assert.equal(librarySelected,'demo');
+assert.equal(libraryTab,'setup');
 navigationSettings.items.find(i=>i.id==='workspace').visible=false;
 filterNavigation('');
 assert.equal($('navWorkspace').hidden,true);
@@ -126,6 +135,11 @@ assert.equal($('aSave').textContent,'Add agent');
 assert.equal($('aSetupNote').hidden,false);
 $('aPreset').value=''; selectAgentPreset();
 assert.equal($('aSave').disabled,true);
+const setupHost=element('div');
+beginAgentSetup({name:'demo',registered:false,installed:true,logo:'/logos/demo.svg'},setupHost);
+assert.equal($('aLogo').value,'demo');
+assert.equal($('aWorker').value,'demo\n--run');
+assert.equal(setupHost.children[0],$('agentSetupPanel'));
 '''
     script = prelude + PAGE.with_name("interface.js").read_text(encoding="utf-8") + assertions
     proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8")
