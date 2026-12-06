@@ -38,7 +38,8 @@ let usageData = {agents: {
 const known = usageBars('codex');
 assert.equal(known.cls, 'usage reserve');
 assert.equal(known.children[1].children[0].style.width, '100%');
-assert.match(usageBars('kimi').children[0].text, /Usage unknown.*3 runs/);
+assert.equal(usageBars('kimi').children[0].children[0].text, 'Usage not reported');
+assert.equal(usageBars('kimi').children[0].children[1].text, '3 runs today');
 assert.match(usageBars('claude').children[0].text, /Limit reached/);
 assert.equal(usageBars('missing').textContent, 'Usage unavailable');
 '''

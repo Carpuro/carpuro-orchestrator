@@ -28,7 +28,7 @@
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; }
-  body { background: var(--bg); color: var(--ink); font: 14px/1.45 var(--sans); }
+  body { background: var(--bg); color: var(--ink); font: 14px/1.45 var(--sans); display: flex; flex-direction: column; }
   button, input, select, textarea { font: inherit; color: inherit; }
   .mono { font-family: var(--mono); }
   [hidden] { display: none !important; }
@@ -36,27 +36,52 @@
   /* ---------- header ---------- */
   header {
     display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
-    padding: 10px 20px; border-bottom: 1px solid var(--line); background: var(--panel);
+    padding: 16px 24px; border-bottom: 1px solid var(--line); background: var(--panel); flex: none;
   }
   .brand { font-family: var(--mono); font-weight: 600; letter-spacing: .02em; }
   .brand span { color: var(--ink-3); font-weight: 400; }
   nav { display: flex; gap: 2px; background: var(--panel-2); border-radius: 9px; padding: 3px; }
   nav button { border: 0; background: transparent; padding: 4px 12px; border-radius: 7px; cursor: pointer; color: var(--ink-2); }
   nav button.on { background: var(--panel); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
-  .agents { display: flex; gap: 8px; flex-wrap: wrap; }
+  .agents { display: flex; gap: 12px; flex-wrap: wrap; order: 4; flex-basis: 100%; padding-top: 2px; }
   .agent {
-    display: inline-flex; align-items: center; gap: 9px; padding: 5px 12px 5px 6px; border-radius: 10px;
-    border: 1px solid var(--line); background: var(--panel-2); cursor: pointer; text-align: left;
+    position: relative; isolation: isolate; overflow: hidden; display: flex; flex-direction: column;
+    width: 216px; min-height: 154px; gap: 14px; padding: 15px 16px; border-radius: 14px;
+    border: 1px solid var(--line); background: var(--panel); cursor: pointer; text-align: left;
+    transition: border-color .18s, box-shadow .18s, background .18s;
   }
-  .agent:hover { border-color: var(--ink-3); }
-  .agent.add { padding: 5px 12px; color: var(--ink-2); border-style: dashed; background: transparent; font-weight: 600; }
-  .agent.add:hover { color: var(--accent); border-color: var(--accent); }
-  .agent .nm { display: block; font-weight: 600; font-size: 13px; line-height: 1.1; }
-  .agent .st { display: block; font-size: 11px; color: var(--ink-3); line-height: 1.2; }
-  .usage { min-width: 110px; margin-top: 5px; font-size: 10px; color: var(--ink-3); }
-  .usage .progress { height: 4px; margin: 2px 0 4px; }
-  .usage.conserve .progress i { background: var(--warn); }
-  .usage.reserve .progress i, .usage.limited .progress i { background: var(--bad); }
+  .agent:hover { border-color: var(--ink-3); box-shadow: 0 4px 16px rgb(0 0 0 / .07); }
+  .agent:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .agent-watermark { position: absolute; z-index: -1; pointer-events: none; user-select: none;
+    width: 112px; height: 112px; object-fit: contain; right: -13px; bottom: -16px; opacity: .055; filter: grayscale(1); transform: rotate(-12deg); }
+  @media (prefers-color-scheme: dark) { .agent-watermark { opacity: .065; filter: brightness(0) invert(1); } }
+  .agent-top { display: flex; align-items: center; gap: 10px; width: 100%; }
+  .agent .nm { display: block; font-weight: 650; font-size: 14px; line-height: 1.3; }
+  .agent .st { display: flex; align-items: center; gap: 5px; margin-top: 3px; font-size: 11px; color: var(--ink-2); }
+  .agent .st .dot { width: 6px; height: 6px; }
+  .agent-chevron { margin-left: auto; font-size: 19px; color: var(--ink-3); }
+  .agent > .usage { width: 100%; margin: 0; flex: 1; }
+  .agent.add { width: 144px; align-items: center; justify-content: center; gap: 8px;
+    color: var(--ink-2); border-style: dashed; background: transparent; }
+  .agent.add:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-bg); }
+  .agent-add-icon { width: 30px; height: 30px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 9px; font-size: 22px; line-height: 1; }
+  .agent-add-label { font-size: 12px; font-weight: 600; }
+  .usage { min-width: 110px; margin-top: 8px; font-size: 11px; color: var(--ink-2); }
+  .usage-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+  .usage-value { font-size: 11px; font-weight: 650; font-variant-numeric: tabular-nums; color: var(--ink); }
+  .usage .progress { height: 5px; margin: 4px 0 9px; background: var(--line); }
+  .usage-note { margin-top: 6px; color: var(--ink-2); font-size: 11px; }
+  .usage-note.warning { color: var(--warn); }
+  .usage-note.danger { color: var(--bad); }
+  .usage-empty { display: flex; flex-direction: column; justify-content: center; min-height: 55px; gap: 5px; }
+  .usage-empty small { font-size: 11px; color: var(--ink-3); }
+  @media (max-width: 600px) {
+    header { padding: 12px 16px; gap: 10px; }
+    .brand span { display: none; }
+    .agents { gap: 8px; }
+    .agent { width: calc(50% - 4px); padding: 12px; }
+    .agent.add { width: calc(50% - 4px); }
+  }
   .spacer { flex: 1; }
 
   .logo {
@@ -93,7 +118,7 @@
   .btn:disabled { opacity: .5; cursor: not-allowed; }
 
   /* ---------- tasks view ---------- */
-  main { display: grid; grid-template-columns: minmax(280px, 380px) 1fr; height: calc(100% - 57px); }
+  main { display: grid; grid-template-columns: minmax(280px, 380px) 1fr; flex: 1; min-height: 0; }
   .list { border-right: 1px solid var(--line); overflow: auto; }
   .list-head {
     display: flex; justify-content: space-between; align-items: baseline;
@@ -251,7 +276,7 @@
   details.adv summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--ink-2); margin-top: 14px; }
 
   /* ---------- models view ---------- */
-  .models { padding: 20px 24px 60px; overflow: auto; height: calc(100% - 57px); }
+  .models { padding: 20px 24px 60px; overflow: auto; flex: 1; min-height: 0; }
   .models h2 { margin: 0 0 4px; font-size: 18px; }
   .models .intro { color: var(--ink-2); margin: 0 0 18px; max-width: 900px; }
   .roles { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; margin-bottom: 26px; }
@@ -280,7 +305,7 @@
   .progress i { display: block; height: 100%; background: var(--ok); transition: width .4s; }
 
   /* ---------- context view ---------- */
-  .ctx { height: calc(100% - 57px); display: flex; flex-direction: column; }
+  .ctx { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .howto { border-bottom: 1px solid var(--line); padding: 10px 20px; background: var(--panel); }
   .howto summary { cursor: pointer; font-size: 13px; }
   .flow { display: grid; grid-template-columns: repeat(6, minmax(150px, 1fr)); gap: 10px; margin: 12px 0 4px; overflow-x: auto; }
@@ -638,15 +663,22 @@ function renderAgents() {
   for (const name of AGENTS) {
     const a = agentInfo[name];
     const b = el("button", "agent");
-    const txt = el("span");
-    txt.append(el("span", "nm", NAMES[name]), el("span", "st", STATE_TEXT[agentState(a)]));
-    txt.append(usageBars(name));
-    b.append(logo(name, "", true), txt);
+    if (LOGOS[name]) {
+      const mark = el("img", "agent-watermark"); mark.src = name === "codex" ? "/logos/codex-watermark.svg" : LOGOS[name]; mark.alt = "";
+      mark.setAttribute("aria-hidden", "true"); b.append(mark);
+    }
+    const top = el("span", "agent-top"), txt = el("span");
+    const status = el("span", "st"); status.append(el("span", "dot a-" + agentState(a)), STATE_TEXT[agentState(a)]);
+    txt.append(el("span", "nm", NAMES[name]), status);
+    const arrow = el("span", "agent-chevron", "›"); arrow.setAttribute("aria-hidden", "true");
+    top.append(logo(name, "md"), txt, arrow);
+    b.append(top, usageBars(name));
     b.title = a && a.auth_detail ? a.auth_detail : "";
     b.onclick = () => { openAgent = name; renderAgentDialog(); $("agentDlg").showModal(); };
     box.append(b);
   }
-  const add = el("button", "agent add", "+ Add agent"); add.title = "Add another coding agent (Gemini, Copilot, Qwen, opencode…)";
+  const add = el("button", "agent add"); add.append(el("span", "agent-add-icon", "+"), el("span", "agent-add-label", "Add agent"));
+  add.title = "Add another coding agent (Gemini, Copilot, Qwen, opencode…)";
   add.onclick = openAddAgent; box.append(add);
   if (openAgent && $("agentDlg").open) renderAgentDialog();
   // Re-render composer cards only when an agent's state really changed, so an
@@ -663,15 +695,20 @@ function usageBars(name) {
   if (!st) { box.textContent = "Usage unavailable"; return box; }
   box.title = `${st.source || "No usage source"} · updated ${fmtTime(st.as_of)}`;
   if (st.level === "limited") box.append(el("div", null, `Limit reached · retry ${fmtTime(st.limited.until)}`));
-  if (!st.windows.length) box.append(el("div", null, `Usage unknown · ${st.runs_today} runs today`));
+  if (!st.windows.length) {
+    const empty = el("div", "usage-empty");
+    empty.append(el("span", null, "Usage not reported"), el("small", null, `${st.runs_today} runs today`)); box.append(empty);
+  }
   for (const w of st.windows) {
-    const line = el("div", null, `${w.name}: ${w.used}%`);
+    const line = el("div", "usage-row");
+    line.append(el("span", null, w.name === "weekly" ? "Weekly" : w.name === "5-hour" ? "5-hour window" : w.name), el("span", "usage-value", `${w.used}%`));
     line.title = w.expired ? "Cached window expired; awaiting fresh usage data" : `Resets ${fmtTime(w.resets_at)}`;
     const bar = el("div", "progress"), fill = el("i");
+    fill.style.background = w.used >= 100 ? "var(--bad)" : w.used >= (usageData.policy ? 100 - usageData.policy.reserve_percent : 80) ? "var(--warn)" : "var(--accent)";
     fill.style.width = `${Math.max(0, Math.min(100, w.used))}%`; bar.append(fill);
     box.append(line, bar);
   }
-  if (["reserve", "conserve"].includes(st.level)) box.append(el("div", null, st.level === "reserve" ? "Personal reserve" : "Conserving usage"));
+  if (["reserve", "conserve"].includes(st.level)) box.append(el("div", "usage-note " + (st.used >= 100 ? "danger" : "warning"), st.used >= 100 ? "Window fully used" : st.level === "reserve" ? "Personal reserve reached" : "Conserving usage"));
   return box;
 }
 
