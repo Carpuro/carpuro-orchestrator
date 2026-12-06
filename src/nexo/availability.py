@@ -6,7 +6,7 @@ Three levels, cheapest first:
 - verified: a tiny live prompt; the only real check for CLIs without a status
   command, and the only one that catches expired credentials
 
-Results are cached in ~/.orch/agents.json. Auth errors seen in task logs also
+Results are cached in ~/.nexo/agents.json. Auth errors seen in task logs also
 mark the agent as signed out.
 """
 
@@ -128,7 +128,7 @@ def verify(name: str) -> dict:
     with _lock:
         _verifying.add(name)
     try:
-        with tempfile.TemporaryDirectory(prefix="orch-ping-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="nexo-ping-") as tmp:
             argv, stdin = agent.reviewer(PING_PROMPT, Path(tmp))
             try:
                 code, out = _run(agents.resolve(argv), timeout=120, cwd=tmp, stdin=stdin)

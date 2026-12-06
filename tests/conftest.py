@@ -4,14 +4,14 @@ from pathlib import Path
 
 import pytest
 
-from orch import agents
+from nexo import agents
 
 FAKE = str(Path(__file__).with_name("fake_agent.py"))
 
 
 @pytest.fixture(autouse=True)
 def env(tmp_path, monkeypatch):
-    monkeypatch.setenv("ORCH_HOME", str(tmp_path / "orch-home"))
+    monkeypatch.setenv("NEXO_HOME", str(tmp_path / "nexo-home"))
     fake = agents.Agent(
         "fake",
         sys.executable,

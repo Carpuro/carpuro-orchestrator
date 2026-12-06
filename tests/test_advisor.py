@@ -3,7 +3,7 @@ import subprocess
 
 import pytest
 
-from orch import advisor, availability, repofacts
+from nexo import advisor, availability, repofacts
 
 
 @pytest.fixture(autouse=True)
@@ -116,7 +116,7 @@ def test_advise_endpoint_local(repo):
     import urllib.request
     from http.server import ThreadingHTTPServer
 
-    from orch import server
+    from nexo import server
 
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -124,7 +124,7 @@ def test_advise_endpoint_local(repo):
         req = urllib.request.Request(
             f"http://127.0.0.1:{httpd.server_address[1]}/api/advise", method="POST",
             data=json.dumps({"task": "Fix the crash on empty cart", "repo": str(repo)}).encode(),
-            headers={"X-Orch-Token": server.TOKEN, "Content-Type": "application/json"})
+            headers={"X-Nexo-Token": server.TOKEN, "Content-Type": "application/json"})
         with urllib.request.urlopen(req) as res:
             body = json.loads(res.read())
         assert body["source"] == "local" and body["task_type"] == "bug"

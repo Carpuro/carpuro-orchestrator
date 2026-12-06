@@ -7,7 +7,7 @@
 - Smoke-tested on Windows: Claude and Codex as worker and reviewer, two tasks in parallel
 
 ## v0.2 (done)
-- Web dashboard (`orch ui`): task list, live streaming logs, diff and review views,
+- Web dashboard (`nexo ui`): task list, live streaming logs, diff and review views,
   approve/revise/reject, new-task form; background and parallel execution
 - Local-only server with per-process token and Host check
 - Final diff archived after merge/reject
@@ -29,12 +29,17 @@
 - Repo facts (stack, test/lint/build commands, branch, dirty state) for grounded advice
 
 ## v0.6 (done)
-- Desktop app (`orch app`): native WebView2 window with its own icon and taskbar group,
+- Desktop app (`nexo app`): native WebView2 window with its own icon and taskbar group,
   reuses a running dashboard, confirms before closing with running tasks
 - Desktop shortcut script (`scripts/Install-Shortcut.ps1`) and generated app icon
 
+## v0.7 (done)
+- Renamed to **Nexo** (package `nexo`, command `nexo`; `orch` kept as an alias; state moves from ~/.orch to ~/.nexo)
+- Desktop app: every background process starts hidden (no terminal pop-ups); picks the next free port if the
+  usual one is held by something that is not a working Nexo
+
 ## Next
-1. **Recover orphaned tasks**: mark tasks left running by a stopped server; `orch run --detach` and batch files
+1. **Recover orphaned tasks**: mark tasks left running by a stopped server; `nexo run --detach` and batch files
 2. **Routing rules**: pick roles per task type automatically from the scoreboard
 3. **Per-worktree ports and env**: avoid dev-server and database collisions between tasks
 4. **Handoff notes**: worker writes a structured summary consumed by reviewer and next agent
@@ -49,4 +54,4 @@
 ## Known limitations
 - Kimi prompt mode has no sandbox or permission flags
 - Claude worker cannot run shell commands (tests) under `acceptEdits`
-- `orch run` blocks until the task reaches approval
+- `nexo run` blocks until the task reaches approval

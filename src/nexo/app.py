@@ -6,7 +6,7 @@
 - Falls back to Edge app mode, then the default browser, if no native window
   is available.
 - Launched with pythonw.exe from the Desktop shortcut, so output goes to
-  ~/.orch/app.log instead of a console.
+  ~/.nexo/app.log instead of a console.
 """
 
 from __future__ import annotations
@@ -23,8 +23,9 @@ from pathlib import Path
 
 from . import __version__, config
 
-APP_ID = "carpuro.orchestrator"
-TITLE = "Orchestrator"
+APP_ID = "carpuro.nexo"
+TITLE = "Nexo"
+PORT_TRIES = 15
 
 
 def _log() -> logging.Logger:
@@ -33,19 +34,19 @@ def _log() -> logging.Logger:
                         format="%(asctime)s %(levelname)s %(message)s")
     if sys.stdout is None or not sys.stdout.isatty():  # pythonw: no console
         sys.stdout = sys.stderr = open(log_path, "a", encoding="utf-8", buffering=1)
-    return logging.getLogger("orch.app")
+    return logging.getLogger("nexo.app")
 
 
 def _already_running(url: str) -> bool:
     try:
         with urllib.request.urlopen(url, timeout=2) as res:
-            return "orch · dashboard" in res.read(4000).decode("utf-8", "replace")
+            return "<title>Nexo</title>" in res.read(4000).decode("utf-8", "replace")
     except OSError:
         return False
 
 
 def _icon() -> str:
-    return str(resources.files("orch").joinpath("ui/orch.ico"))
+    return str(resources.files("nexo").joinpath("ui/nexo.ico"))
 
 
 def run(port: int = 8765) -> None:
@@ -61,14 +62,26 @@ def run(port: int = 8765) -> None:
     else:
         from . import server
 
-        try:
-            httpd = server.Server(("127.0.0.1", port), server.Handler)
-        except OSError as exc:
-            log.error("port %s busy and not an orch dashboard: %s", port, exc)
-            _message(f"Port {port} is used by another program.\nClose it or start with: orch app --port 8775")
+        # The usual port may be held by something that is not a working Nexo
+        # (another program, or an old window still open): use the next free one.
+        for candidate in range(port, port + PORT_TRIES):
+            url = f"http://127.0.0.1:{candidate}/"
+            if candidate != port and _already_running(url):
+                httpd = None
+                log.info("found a running dashboard on %s, attaching a window", url)
+                break
+            try:
+                httpd = server.Server(("127.0.0.1", candidate), server.Handler)
+                break
+            except OSError as exc:
+                log.warning("port %s busy and not a Nexo dashboard: %s", candidate, exc)
+        else:
+            _message(f"Ports {port}-{port + PORT_TRIES - 1} are all in use.\n"
+                     f"Close other Nexo windows, or start with: nexo app --port 9000")
             return
-        threading.Thread(target=httpd.serve_forever, name="orch-server", daemon=True).start()
-        log.info("orch %s dashboard serving on %s", __version__, url)
+        if httpd:
+            threading.Thread(target=httpd.serve_forever, name="nexo-server", daemon=True).start()
+            log.info("nexo %s dashboard serving on %s", __version__, url)
 
     try:
         _native_window(url, httpd, log)

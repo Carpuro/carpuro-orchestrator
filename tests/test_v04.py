@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from orch import agents, bench, gitops, graph, insights, roles, store
+from nexo import agents, bench, gitops, graph, insights, roles, store
 
 PY = f'"{sys.executable}"'
 CHECK_REVISED = PY + ' -c "import sys; sys.exit(0 if open(\'hello.txt\').read().strip() == \'revised\' else 1)"'

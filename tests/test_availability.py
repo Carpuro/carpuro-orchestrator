@@ -1,6 +1,6 @@
 import pytest
 
-from orch import availability
+from nexo import availability
 
 
 @pytest.mark.parametrize("text", [

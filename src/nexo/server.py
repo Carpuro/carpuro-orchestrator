@@ -80,7 +80,7 @@ def _in_background(task_id: str, fn, *args) -> None:
             with _active_lock:
                 _active.discard(task_id)
 
-    threading.Thread(target=target, name=f"orch-{task_id}", daemon=True).start()
+    threading.Thread(target=target, name=f"nexo-{task_id}", daemon=True).start()
 
 
 def _ensure_available(names) -> None:
@@ -143,7 +143,7 @@ def _detail(task_id: str) -> dict | None:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "orch"
+    server_version = "nexo"
 
     def log_message(self, fmt, *args):  # keep the console quiet
         pass
@@ -168,7 +168,7 @@ class Handler(BaseHTTPRequestHandler):
         return host in ("127.0.0.1", "localhost")
 
     def _authorized(self) -> bool:
-        return secrets.compare_digest(self.headers.get("X-Orch-Token", ""), TOKEN)
+        return secrets.compare_digest(self.headers.get("X-Nexo-Token", ""), TOKEN)
 
     def _body(self) -> dict:
         length = int(self.headers.get("Content-Length") or 0)
@@ -181,13 +181,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(HTTPStatus.FORBIDDEN, "Host not allowed")
         path = self.path.split("?", 1)[0]
         if path == "/":
-            html = resources.files("orch").joinpath("ui/index.html").read_text(encoding="utf-8")
-            return self._send(200, html.replace("__ORCH_TOKEN__", TOKEN).encode("utf-8"), "text/html; charset=utf-8")
+            html = resources.files("nexo").joinpath("ui/index.html").read_text(encoding="utf-8")
+            return self._send(200, html.replace("__NEXO_TOKEN__", TOKEN).encode("utf-8"), "text/html; charset=utf-8")
         if path in ("/favicon.png", "/favicon.ico"):
-            return self._send(200, resources.files("orch").joinpath("ui/orch.png").read_bytes(), "image/png")
+            return self._send(200, resources.files("nexo").joinpath("ui/nexo.png").read_bytes(), "image/png")
         logo = LOGO_PATH.match(path)
         if logo:
-            file = resources.files("orch").joinpath(f"ui/logos/{logo.group(1)}.svg")
+            file = resources.files("nexo").joinpath(f"ui/logos/{logo.group(1)}.svg")
             if file.is_file():
                 return self._send(200, file.read_bytes(), "image/svg+xml")
             return self._error(404, "Not found")
@@ -303,10 +303,10 @@ def serve(port: int = 8765, open_browser: bool = True) -> None:
     try:
         httpd = Server(("127.0.0.1", port), Handler)
     except OSError:
-        sys.exit(f"Port {port} is already in use: another `orch ui` is probably running. "
+        sys.exit(f"Port {port} is already in use: another `nexo ui` is probably running. "
                  f"Open http://127.0.0.1:{port}/ or use --port.")
     url = f"http://127.0.0.1:{port}/"
-    print(f"orch dashboard on {url}  (Ctrl+C to stop)")
+    print(f"nexo dashboard on {url}  (Ctrl+C to stop)")
     if open_browser:
         import webbrowser
 

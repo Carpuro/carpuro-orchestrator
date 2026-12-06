@@ -54,7 +54,7 @@ _lock = threading.Lock()
 
 
 def _suite_file(name: str) -> Path:
-    return Path(str(resources.files("orch").joinpath(f"bench_suite/{name}")))
+    return Path(str(resources.files("nexo").joinpath(f"bench_suite/{name}")))
 
 
 def _bench_repo() -> Path:
@@ -66,9 +66,9 @@ def _bench_repo() -> Path:
         shutil.rmtree(repo, ignore_errors=True)
     repo.mkdir(parents=True)
     gitops.git("init", "-q", "-b", "main", cwd=repo)
-    gitops.git("config", "user.email", "bench@orch.local", cwd=repo)
-    gitops.git("config", "user.name", "orch bench", cwd=repo)
-    (repo / "README.md").write_text("# orch benchmark sandbox\n", encoding="utf-8")
+    gitops.git("config", "user.email", "bench@nexo.local", cwd=repo)
+    gitops.git("config", "user.name", "nexo bench", cwd=repo)
+    (repo / "README.md").write_text("# nexo benchmark sandbox\n", encoding="utf-8")
     shutil.copy(_suite_file("starter_stats.py"), repo / "stats.py")
     gitops.git("add", "-A", cwd=repo)
     gitops.git("commit", "-q", "-m", "bench starter", cwd=repo)

@@ -260,7 +260,7 @@ def ai(task: str, repo: str, title: str = "", current: dict | None = None) -> di
         draft=json.dumps(draft_short), types="|".join(TYPES),
     )
     started = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="orch-advise-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="nexo-advise-") as tmp:
         log = Path(tmp) / "advise.log"
         result = agents.run(agents.get(role["agent"]), "reviewer", prompt, Path(tmp), log, timeout=120,
                             opts={"model": role["model"], "effort": role["effort"]})

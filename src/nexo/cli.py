@@ -1,4 +1,4 @@
-"""Command-line interface: orch run | ls | show | approve | reject | revise | agents."""
+"""Command-line interface: nexo run | ls | show | approve | reject | revise | agents."""
 
 from __future__ import annotations
 
@@ -33,8 +33,8 @@ def cmd_run(args) -> None:
     row = _require(task_id)
     _summary(row)
     if row["status"] == "awaiting_approval":
-        print(f"\nReview with:  orch show {task_id}")
-        print(f"Then:         orch approve {task_id} | orch reject {task_id} | orch revise {task_id} \"feedback\"")
+        print(f"\nReview with:  nexo show {task_id}")
+        print(f"Then:         nexo approve {task_id} | nexo reject {task_id} | nexo revise {task_id} \"feedback\"")
 
 
 def cmd_ls(args) -> None:
@@ -84,7 +84,7 @@ def cmd_agents(args) -> None:
     for name, a in snap.items():
         line = f"{name:<7} {a['state']:<11} {a.get('version') or '-'}"
         if a["state"] in ("signed_out", "unverified"):
-            line += f"   ({a['login_hint'] if a['state'] == 'signed_out' else 'run: orch agents --test ' + name})"
+            line += f"   ({a['login_hint'] if a['state'] == 'signed_out' else 'run: nexo agents --test ' + name})"
         print(line)
 
 
@@ -105,7 +105,7 @@ def main(argv: list[str] | None = None) -> None:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
-    p =argparse.ArgumentParser(prog="orch", description="Run coding agents in isolated worktrees.")
+    p =argparse.ArgumentParser(prog="nexo", description="Run coding agents in isolated worktrees.")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     run = sub.add_parser("run", help="start a task")

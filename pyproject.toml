@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "carpuro-orchestrator"
-version = "0.6.0"
-description = "Local orchestrator that runs Claude Code, Codex and Kimi in isolated git worktrees with review and human approval."
+name = "nexo"
+version = "0.7.0"
+description = "Nexo: a local orchestrator that runs Claude Code, Codex and Kimi in isolated git worktrees with review and human approval."
 requires-python = ">=3.11"
 dependencies = [
     "langgraph>=1.0",
@@ -17,13 +17,14 @@ dependencies = [
 dev = ["pytest>=8", "pillow>=10"]
 
 [project.scripts]
-orch = "orch.cli:main"
+nexo = "nexo.cli:main"
+orch = "nexo.cli:main"  # old name, kept as an alias
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-orch = ["ui/*.html", "ui/*.ico", "ui/*.png", "ui/logos/*.svg", "ui/logos/*.md"]
+nexo = ["ui/*.html", "ui/*.ico", "ui/*.png", "ui/logos/*.svg", "ui/logos/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

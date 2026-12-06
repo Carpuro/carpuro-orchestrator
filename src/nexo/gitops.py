@@ -67,7 +67,7 @@ def delete_branch(repo: Path, branch: str) -> None:
 def branches(repo: Path) -> dict:
     """Local branches, excluding orchestrator task branches, plus the current one."""
     names = git("for-each-ref", "--format=%(refname:short)", "refs/heads", cwd=repo).split()
-    return {"current": current_branch(repo), "branches": [b for b in names if not b.startswith("orch/")]}
+    return {"current": current_branch(repo), "branches": [b for b in names if not b.startswith(("nexo/", "orch/"))]}
 
 
 def discover_repos(root: Path, depth: int = 2) -> list[str]:

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>orch · dashboard</title>
+<title>Nexo</title>
 <link rel="icon" href="/favicon.png">
 <style>
   :root {
@@ -304,7 +304,7 @@
 </head>
 <body>
 <header>
-  <div class="brand">orch <span>/ carpuro-orchestrator</span></div>
+  <div class="brand">Nexo <span>/ agent orchestrator</span></div>
   <nav>
     <button id="navTasks" class="on">Tasks</button>
     <button id="navModels">Models</button>
@@ -431,7 +431,7 @@
 <div class="toast" id="toast"></div>
 
 <script>
-const TOKEN = "__ORCH_TOKEN__";
+const TOKEN = "__NEXO_TOKEN__";
 const AGENTS = ["claude", "codex", "kimi"];
 const LOGOS = { claude: "/logos/claude-color.svg", codex: "/logos/codex-color.svg", kimi: "/logos/kimi-color.svg" };
 const NAMES = { claude: "Claude Code", codex: "Codex", kimi: "Kimi" };
@@ -459,7 +459,7 @@ const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 
 async function api(path, opts = {}) {
-  const res = await fetch(path, { ...opts, headers: { "X-Orch-Token": TOKEN, "Content-Type": "application/json", ...(opts.headers || {}) } });
+  const res = await fetch(path, { ...opts, headers: { "X-Nexo-Token": TOKEN, "Content-Type": "application/json", ...(opts.headers || {}) } });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || res.statusText);
   return data;
@@ -1143,9 +1143,9 @@ $("advApplyAll").onclick = () => {
   for (const item of data.items) if (!itemMatches(item)) applyItem(item, { quiet: true });
   toast("Applied the advisor's settings (planner not run: use its button)");
 };
-try { $("advAi").checked = localStorage.getItem("orch.advisorAi") !== "off"; } catch (e) { $("advAi").checked = true; }
+try { $("advAi").checked = localStorage.getItem("nexo.advisorAi") !== "off"; } catch (e) { $("advAi").checked = true; }
 $("advAi").onchange = () => {
-  try { localStorage.setItem("orch.advisorAi", $("advAi").checked ? "on" : "off"); } catch (e) {}
+  try { localStorage.setItem("nexo.advisorAi", $("advAi").checked ? "on" : "off"); } catch (e) {}
   if ($("advAi").checked) scheduleAdvice({ ai: true }); else renderAdvice();
 };
 

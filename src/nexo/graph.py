@@ -159,7 +159,7 @@ def work(state: TaskState) -> TaskState:
 
 def commit(state: TaskState) -> TaskState:
     wt = Path(state["worktree"])
-    gitops.commit_all(wt, f"orch({state['task_id']}) round {state['round']}: {_title(state)}")
+    gitops.commit_all(wt, f"nexo({state['task_id']}) round {state['round']}: {_title(state)}")
     changed = gitops.has_commits_since(wt, state["base"])
     stat = gitops.diff_stat(wt, state["base"]) if changed else ""
     return {"changed": changed, "diff_stat": stat}
@@ -183,9 +183,9 @@ def checks(state: TaskState) -> TaskState:
             encoding="utf-8", errors="replace", timeout=_timeout(state), env=env, **HIDDEN,
         )
         ok, output = proc.returncode == 0, (proc.stdout or "") + (proc.stderr or "")
-        output += f"\n[orch] exit {proc.returncode}\n"
+        output += f"\n[nexo] exit {proc.returncode}\n"
     except subprocess.TimeoutExpired:
-        ok, output = False, f"[orch] check timed out after {_timeout(state)}s\n"
+        ok, output = False, f"[nexo] check timed out after {_timeout(state)}s\n"
     _log(state, f"check-{state['round']}.log").write_text(f"$ {cmd}\n\n{output}", encoding="utf-8")
     store.update(state["task_id"], check_status="passed" if ok else "failed")
     return {"check_ok": ok, "check_output": output[-MAX_CHECK_OUTPUT:]}
@@ -291,7 +291,7 @@ def merge(state: TaskState) -> TaskState:
     repo = Path(state["repo"])
     _archive_diff(state)
     try:
-        gitops.merge(repo, state["branch"], f"Merge orch task {state['task_id']}: {_title(state)}")
+        gitops.merge(repo, state["branch"], f"Merge nexo task {state['task_id']}: {_title(state)}")
     except gitops.GitError as exc:
         _finish(state, "merge_failed", note=str(exc))
         return {}
@@ -388,7 +388,7 @@ def create(
     gitops.git("rev-parse", "--verify", base, cwd=repo)  # fail early on a bad branch
     task_id = store.new_id()
     store.create(
-        id=task_id, task=task, repo=str(repo), base=base, branch=f"orch/{task_id}",
+        id=task_id, task=task, repo=str(repo), base=base, branch=f"nexo/{task_id}",
         worktree=str(config.worktrees_dir() / f"{repo.name}-{task_id}"),
         agent=agent, reviewer=reviewer, title=(title or "").strip() or None,
         model=model or None, reviewer_model=reviewer_model or None,

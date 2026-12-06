@@ -1,13 +1,13 @@
-# carpuro-orchestrator
+# Nexo
 
-A local orchestrator that runs coding agents (Claude Code, Codex, Kimi) on real
+Nexo is a local orchestrator that runs coding agents (Claude Code, Codex, Kimi) on real
 repos. Each task gets its own git worktree and branch, a second agent reviews the
 diff, and nothing is merged without human approval. The workflow is a LangGraph
 graph checkpointed to SQLite, so a task paused for approval survives restarts.
 
 ```mermaid
 flowchart LR
-    run[orch run] --> prepare[prepare worktree]
+    run[nexo run] --> prepare[prepare worktree]
     prepare --> work[worker agent]
     work --> commit[commit]
     commit -->|no changes| empty[finish empty]
@@ -28,14 +28,14 @@ python -m venv .venv
 ## Usage
 
 ```powershell
-orch agents                                   # which agent CLIs are available
-orch run "Add a /health endpoint" --repo C:\path\to\repo --agent claude --reviewer codex
-orch run --file task.md --agent kimi --no-review
-orch ls                                       # all tasks and their status
-orch show <id> --diff                         # diff, logs and latest review
-orch approve <id>                             # merge into the base branch
-orch revise <id> "Also add a test"            # run the worker again with feedback
-orch reject <id>                              # drop the branch and worktree
+nexo agents                                   # which agent CLIs are available
+nexo run "Add a /health endpoint" --repo C:\path\to\repo --agent claude --reviewer codex
+nexo run --file task.md --agent kimi --no-review
+nexo ls                                       # all tasks and their status
+nexo show <id> --diff                         # diff, logs and latest review
+nexo approve <id>                             # merge into the base branch
+nexo revise <id> "Also add a test"            # run the worker again with feedback
+nexo reject <id>                              # drop the branch and worktree
 ```
 
 ## New task options
@@ -68,7 +68,7 @@ auto-merge, planner and title, plus warnings and questions worth adding to the t
   value it returns is validated against real agents, models and efforts.
 
 
-Four roles, each with a default agent/model (`~/.orch/roles.json`, editable on the Models page):
+Four roles, each with a default agent/model (`~/.nexo/roles.json`, editable on the Models page):
 **advisor** (recommends settings while you type), **planner** (writes instructions), **worker** (writes code), **reviewer** (checks the diff).
 
 The Models page ranks candidates per role from real outcomes, with the formula shown:
@@ -85,19 +85,19 @@ throwaway repo). Pick candidates (agent × model) and tasks on the Models page; 
 ## Desktop app
 
 ```powershell
-orch app                                  # native window (WebView2), stops the server when closed
+nexo app                                  # native window (WebView2), stops the server when closed
 .\scripts\Install-Shortcut.ps1            # Desktop + Start menu shortcut (-NoStartMenu for Desktop only)
 ```
 
-Double-click **Orchestrator** on the Desktop. The app runs without a console window
-(logs in `~/.orch/app.log`), reuses a dashboard already running on the port, and asks
+Double-click **Nexo** on the Desktop. The app runs without a console window
+(logs in `~/.nexo/app.log`), reuses a dashboard already running on the port, and asks
 before closing if agent tasks are still running (closing stops them). Without WebView2
 it falls back to an Edge app window, then the default browser.
 
 ## Dashboard
 
 ```powershell
-orch ui            # opens http://127.0.0.1:8765/
+nexo ui            # opens http://127.0.0.1:8765/
 ```
 
 Start tasks, watch worker and reviewer logs stream live, read the colored diff
@@ -113,7 +113,7 @@ their current status.
 The base branch defaults to the repo's current branch. `approve` refuses to merge
 if the base repo is on another branch or has uncommitted tracked changes.
 
-State lives in `~/.orch` (override with `ORCH_HOME`): `orch.db` (task registry),
+State lives in `~/.nexo` (override with `NEXO_HOME`): `nexo.db` (task registry),
 `checkpoints.db` (LangGraph state), `worktrees/` and `logs/<task>/`.
 
 ## Agents
@@ -122,7 +122,7 @@ Availability has three levels, shown with each agent's logo in the dashboard:
 
 1. **Installed**: on PATH, with version
 2. **Signed in**: the CLI's own status command, no tokens (`claude auth status`, `codex login status`; Kimi has none)
-3. **Verified**: a tiny live prompt (`orch agents --test kimi`, or Test in the dashboard); the only check that catches an expired login
+3. **Verified**: a tiny live prompt (`nexo agents --test kimi`, or Test in the dashboard); the only check that catches an expired login
 
 A task log with a login error also marks that agent signed out, and the dashboard
 will not start a task on a signed-out agent.

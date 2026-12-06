@@ -7,7 +7,7 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
-from orch import server, store
+from nexo import server, store
 
 
 @pytest.fixture
@@ -23,7 +23,7 @@ def call(url, method="GET", body=None, token=server.TOKEN, host=None):
     req = urllib.request.Request(url, method=method, data=json.dumps(body).encode() if body is not None else None)
     req.add_header("Content-Type", "application/json")
     if token:
-        req.add_header("X-Orch-Token", token)
+        req.add_header("X-Nexo-Token", token)
     if host:
         req.add_header("Host", host)
     try:
@@ -94,7 +94,7 @@ def test_agents_endpoint_reports_states(base_url):
 
 
 def test_signed_out_agent_cannot_start_a_task(base_url, repo):
-    from orch import availability
+    from nexo import availability
 
     availability._update("kimi", installed=True, signed_in=False)
     status, res = call(base_url + "/api/tasks", "POST",

@@ -177,7 +177,7 @@ def run(
             proc.kill()
             proc.wait()
             timed_out, exit_code = True, -1
-            log.write(f"\n[orch] timed out after {timeout}s\n")
+            log.write(f"\n[nexo] timed out after {timeout}s\n")
     output = log_path.read_text(encoding="utf-8", errors="replace").split("\n\n", 1)[-1]
     return RunResult(exit_code, output, log_path, timed_out)
 

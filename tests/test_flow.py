@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from orch import gitops, graph, store
+from nexo import gitops, graph, store
 
 
 def test_approve_merges_into_base(repo):
@@ -14,7 +14,7 @@ def test_approve_merges_into_base(repo):
     assert store.get(task_id)["status"] == "merged"
     assert (repo / "hello.txt").read_text(encoding="utf-8") == "hello\n"
     assert not Path(row["worktree"]).exists()
-    assert "orch/" not in gitops.git("branch", cwd=repo)
+    assert "nexo/" not in gitops.git("branch", cwd=repo)
 
 
 def test_reject_discards_branch_and_worktree(repo):

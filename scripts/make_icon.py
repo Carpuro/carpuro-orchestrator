@@ -1,14 +1,14 @@
 """Draw the app icon: a central orchestrator node wired to three agent nodes.
 
-Writes src/orch/ui/orch.ico (multi-size, for the window and Desktop shortcut)
-and src/orch/ui/orch.png (favicon). Run: python scripts/make_icon.py
+Writes src/nexo/ui/nexo.ico (multi-size, for the window and Desktop shortcut)
+and src/nexo/ui/nexo.png (favicon). Run: python scripts/make_icon.py
 """
 
 from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-OUT = Path(__file__).resolve().parents[1] / "src" / "orch" / "ui"
+OUT = Path(__file__).resolve().parents[1] / "src" / "nexo" / "ui"
 S = 1024  # draw large, downsample for crisp small sizes
 
 BG = (24, 26, 38, 255)
@@ -36,9 +36,9 @@ def draw() -> Image.Image:
 
 def main() -> None:
     img = draw()
-    img.resize((256, 256), Image.LANCZOS).save(OUT / "orch.png")
-    img.save(OUT / "orch.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
-    print(f"wrote {OUT / 'orch.ico'} and {OUT / 'orch.png'}")
+    img.resize((256, 256), Image.LANCZOS).save(OUT / "nexo.png")
+    img.save(OUT / "nexo.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    print(f"wrote {OUT / 'nexo.ico'} and {OUT / 'nexo.png'}")
 
 
 if __name__ == "__main__":
