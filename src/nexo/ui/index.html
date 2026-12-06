@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Nexo</title>
 <link rel="icon" href="/favicon.png">
+<link rel="stylesheet" href="/vendor/xterm.css">
 <style>
   :root {
     --bg: #f6f5f1; --panel: #ffffff; --panel-2: #efede7; --line: #dedad0;
@@ -43,6 +44,45 @@
   nav { display: flex; gap: 2px; background: var(--panel-2); border-radius: 9px; padding: 3px; }
   nav button { border: 0; background: transparent; padding: 4px 12px; border-radius: 7px; cursor: pointer; color: var(--ink-2); }
   nav button.on { background: var(--panel); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
+  .app-menu { position: relative; }
+  .app-menu summary { cursor: pointer; list-style: none; min-width: 150px; padding: 5px 12px; border-radius: 7px; background: var(--panel); font-weight: 600; }
+  .app-menu summary::-webkit-details-marker { display: none; }
+  .app-menu summary:focus-visible { outline: 2px solid var(--accent); }
+  .menu-panel { position: absolute; top: calc(100% + 8px); left: 0; z-index: 30; width: 290px; padding: 8px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 40px rgb(0 0 0 / .2); }
+  .menu-panel input { width: 100%; margin-bottom: 8px; }
+  .menu-panel button { display: block; text-align: left; width: 100%; padding: 9px 10px; }
+  .menu-panel button:hover { background: var(--panel-2); }
+  .menu-panel button small { display: block; color: var(--ink-2); font-size: 11px; margin-top: 2px; font-weight: 400; }
+  .menu-group { padding: 8px 10px 3px; font-size: 10px; text-transform: uppercase; letter-spacing: .09em; color: var(--ink-3); }
+  body.workspace-open .agents { display: none; }
+  .workbench { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .ws-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+  .ws-toolbar select { max-width: 490px; min-width: 180px; }
+  .ws-location { font: 11px var(--mono); color: var(--ink-2); padding: 7px 16px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+  .ws-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 230px minmax(0, 1fr); }
+  .ws-explorer { border-right: 1px solid var(--line); overflow: auto; padding: 10px 8px; }
+  .ws-explorer button { display: block; width: 100%; text-align: left; background: transparent; color: var(--ink-2); border: 0; border-radius: 5px; padding: 5px 8px; font-size: 12px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ws-explorer button:hover, .ws-explorer button.on { background: var(--accent-bg); color: var(--accent); }
+  .ws-center { min-width: 0; min-height: 0; display: grid; grid-template-rows: minmax(100px, 1fr) 8px minmax(130px, var(--terminal-height, 260px)); }
+  .ws-editor { display: flex; flex-direction: column; min-height: 0; }
+  .ws-filebar { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 7px 12px; border-bottom: 1px solid var(--line); }
+  .ws-filename { font: 12px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ws-editbody { display: flex; flex: 1; min-height: 0; overflow: hidden; background: var(--panel); }
+  .ws-lines { width: 54px; flex: none; margin: 0; padding: 12px 10px; text-align: right; font: 13px/21px var(--mono); color: var(--ink-3); background: var(--panel-2); overflow: hidden; user-select: none; }
+  #wsCode { flex: 1; min-width: 0; resize: none; border: 0; border-radius: 0; margin: 0; padding: 12px; outline: none; font: 13px/21px var(--mono); background: transparent; color: var(--ink); tab-size: 4; white-space: pre; overflow: auto; }
+  .ws-split { cursor: row-resize; background: var(--panel-2); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); touch-action: none; }
+  .ws-split:hover { background: var(--accent); }
+  .ws-terminal { min-height: 0; display: flex; flex-direction: column; background: #141413; color: #ecebe6; }
+  .ws-termbar { display: flex; gap: 6px; align-items: center; padding: 5px 8px; border-bottom: 1px solid #34332d; }
+  #wsTermTabs { display: flex; gap: 4px; flex: 1; min-width: 0; overflow-x: auto; }
+  .ws-termtab { display: flex; align-items: center; gap: 6px; }
+  .ws-terminal button, .ws-terminal select { background: #24231f; color: #ecebe6; border: 1px solid #34332d; border-radius: 5px; padding: 4px 8px; font-size: 11px; cursor: pointer; }
+  .ws-terminal button.on { border-color: #7c9cff; }
+  #wsTermHost { flex: 1; min-height: 0; position: relative; padding: 8px 10px; }
+  .ws-term-pane { position: absolute; inset: 8px 10px; }
+  .ws-status { font-size: 11px; color: var(--ink-2); min-height: 28px; padding: 6px 16px; border-top: 1px solid var(--line); }
+  @media (max-width: 800px) { .ws-grid { grid-template-columns: 160px minmax(0, 1fr); } .ws-toolbar select { max-width: 280px; } }
   .agents { display: flex; gap: 12px; flex-wrap: wrap; order: 4; flex-basis: 100%; padding-top: 2px; }
   .agent {
     position: relative; isolation: isolate; overflow: hidden; display: flex; flex-direction: column;
@@ -403,16 +443,59 @@
 <body>
 <header>
   <div class="brand">Nexo <span>/ agent orchestrator</span></div>
-  <nav>
-    <button id="navTasks" class="on">Tasks</button>
-    <button id="navModels">Models</button>
-    <button id="navContext">Context</button>
-    <button id="navConn">Connections</button>
+  <nav aria-label="Main navigation">
+    <details class="app-menu" id="appMenu">
+      <summary><span id="menuCurrent">Tasks</span> <span aria-hidden="true">⌄</span></summary>
+      <div class="menu-panel">
+        <input id="menuSearch" type="search" placeholder="Find a page or action…" aria-label="Filter menu">
+        <div class="menu-group">Work</div>
+        <button id="navTasks" class="on">Tasks<small>Runs, reviews and approvals</small></button>
+        <button id="navWorkspace">Workspace<small>Files, editor and interactive terminals</small></button>
+        <button id="navContext">Context<small>Project memory and knowledge graph</small></button>
+        <div class="menu-group">Configure</div>
+        <button id="navModels">Models & usage<small>Roles, benchmarks and personal reserve</small></button>
+        <button id="navConn">Connections<small>MCP servers and API tokens</small></button>
+        <div class="menu-group">Actions</div>
+        <button id="menuNewTask">New task<small>Create an isolated agent run</small></button>
+        <button id="menuTerminal">New terminal<small>Open a shell in the workspace · Ctrl + `</small></button>
+        <button id="menuAddAgent">Add agent<small>Register another coding CLI</small></button>
+      </div>
+    </details>
+    <button id="workspaceShortcut" title="Open editor and terminals">&lt;/&gt; Workspace</button>
   </nav>
   <div class="agents" id="agents"></div>
   <div class="spacer"></div>
   <button class="btn primary" id="newBtn" title="New task (N)">+ New task</button>
 </header>
+
+<section id="workspaceView" class="workbench" hidden aria-label="Code workspace">
+  <div class="ws-toolbar">
+    <b>Workspace</b>
+    <select id="wsTarget" aria-label="Repository or task worktree"><option value="">Select a repository or task…</option></select>
+    <button class="btn sm" id="wsRefresh">Refresh files</button>
+    <span class="spacer"></span>
+    <button class="btn sm" id="wsVSCode">Open in VS Code ↗</button>
+  </div>
+  <div id="wsLocation" class="ws-location">Select a repository, or open a task's isolated worktree from its details.</div>
+  <div class="ws-grid">
+    <aside class="ws-explorer" id="wsExplorer" aria-label="File explorer"></aside>
+    <div class="ws-center" id="wsCenter">
+      <div class="ws-editor">
+        <div class="ws-filebar"><span class="ws-filename" id="wsFilename">No file open</span><span class="spacer"></span>
+          <button class="btn sm" id="wsReload">Reload</button><button class="btn primary sm" id="wsSave">Save <kbd>Ctrl S</kbd></button></div>
+        <div class="ws-editbody"><pre class="ws-lines" id="wsLines" aria-hidden="true">1</pre>
+          <textarea id="wsCode" spellcheck="false" aria-label="Source code editor" placeholder="Choose a file from the explorer" disabled wrap="off"></textarea></div>
+      </div>
+      <div class="ws-split" id="wsSplit" role="separator" aria-label="Resize terminal" aria-orientation="horizontal" tabindex="0"></div>
+      <div class="ws-terminal">
+        <div class="ws-termbar"><div id="wsTermTabs" role="group" aria-label="Terminal sessions"></div>
+          <select id="wsProfile" aria-label="Terminal profile"><option value="shell">PowerShell</option></select><button id="wsNewTerm">+ Terminal</button></div>
+        <div id="wsTermHost"><div id="wsTermEmpty" class="empty">Open PowerShell or an agent CLI in the selected workspace.</div></div>
+      </div>
+    </div>
+  </div>
+  <div class="ws-status" id="wsStatus" role="status">Ready</div>
+</section>
 
 <main id="tasksView">
   <section class="list">
@@ -577,6 +660,8 @@
 
 <div class="toast" id="toast"></div>
 
+<script src="/vendor/xterm.js"></script>
+<script src="/workspace.js"></script>
 <script>
 const TOKEN = "__NEXO_TOKEN__";
 const AGENTS = ["claude", "codex", "kimi"];  // replaced by /api/catalog at startup (custom agents included)
@@ -917,6 +1002,14 @@ function renderDetail() {
   if (o.auto_merge) chip("auto-merge on");
   if (o.planner) chip(`planned by ${o.planner}`);
   box.append(chips);
+  const workspaceActions = el("div", "actions");
+  const source = el("button", "btn sm", "Open repository in Workspace");
+  source.onclick = () => openWorkspaceTarget({ repo: d.repo }); workspaceActions.append(source);
+  if (!["merged", "rejected", "no_changes"].includes(d.status)) {
+    const worktree = el("button", "btn sm primary", "Open task worktree");
+    worktree.onclick = () => openWorkspaceTarget({ task_id: d.id }); workspaceActions.append(worktree);
+  }
+  box.append(workspaceActions);
 
   if (d.group_id) {
     const siblings = tasks.filter(t => t.group_id === d.group_id);
@@ -2132,7 +2225,12 @@ function setView(v) {
   view = v;
   $("tasksView").hidden = v !== "tasks"; $("modelsView").hidden = v !== "models"; $("contextView").hidden = v !== "context";
   $("connView").hidden = v !== "connections";
-  for (const [id, name] of [["navTasks", "tasks"], ["navModels", "models"], ["navContext", "context"], ["navConn", "connections"]]) $(id).classList.toggle("on", v === name);
+  $("workspaceView").hidden = v !== "workspace";
+  document.body.classList.toggle("workspace-open", v === "workspace");
+  $("menuCurrent").textContent = {tasks: "Tasks", workspace: "Workspace", models: "Models & usage", context: "Context", connections: "Connections"}[v];
+  $("appMenu").open = false;
+  for (const [id, name] of [["navTasks", "tasks"], ["navWorkspace", "workspace"], ["navModels", "models"], ["navContext", "context"], ["navConn", "connections"]]) $(id).classList.toggle("on", v === name);
+  if (v === "workspace") loadWorkspace().catch(e => toast(e.message));
   if (v === "connections") loadConnections();
   if (v === "models") loadBoard();
   if (v === "context") loadContext();
@@ -2141,6 +2239,22 @@ $("navTasks").onclick = () => setView("tasks");
 $("navModels").onclick = () => setView("models");
 $("navContext").onclick = () => setView("context");
 $("navConn").onclick = () => setView("connections");
+$("navWorkspace").onclick = $("workspaceShortcut").onclick = () => setView("workspace");
+$("menuNewTask").onclick = () => { $("appMenu").open = false; openComposer(); };
+$("menuAddAgent").onclick = () => { $("appMenu").open = false; openAddAgent(); };
+$("menuTerminal").onclick = () => { setView("workspace"); newWorkspaceTerminal().catch(e => toast(e.message)); };
+$("menuSearch").oninput = e => {
+  const query = e.target.value.toLowerCase();
+  for (const b of $("appMenu").querySelectorAll("button")) b.hidden = !b.textContent.toLowerCase().includes(query);
+};
+$("appMenu").addEventListener("toggle", () => {
+  if (!$("appMenu").open) return;
+  $("menuSearch").value = "";
+  for (const button of $("appMenu").querySelectorAll("button")) button.hidden = false;
+  $("menuSearch").focus();
+});
+document.addEventListener("click", e => { if (!$("appMenu").contains(e.target)) $("appMenu").open = false; });
+document.addEventListener("keydown", e => { if (e.key === "Escape") $("appMenu").open = false; });
 $("newBtn").onclick = openComposer;
 document.addEventListener("keydown", (e) => {
   if (e.key.toLowerCase() === "n" && !e.ctrlKey && !e.metaKey && !e.altKey && !document.querySelector("dialog[open]")
@@ -2148,6 +2262,7 @@ document.addEventListener("keydown", (e) => {
 });
 
 initComposer();
+initWorkspace();
 initContextCanvas();
 loadCatalog();
 api("/api/models").then(m => models = m).catch(() => {});

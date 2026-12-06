@@ -16,6 +16,9 @@ def test_page_script_parses():
     check = "const src = require('fs').readFileSync(0, 'utf8'); new Function(src);"
     proc = subprocess.run(["node", "-e", check], input=script, capture_output=True, text=True, encoding="utf-8")
     assert proc.returncode == 0, proc.stderr
+    for file in [PAGE.with_name("workspace.js"), PAGE.parent / "vendor" / "xterm.js"]:
+        proc = subprocess.run(["node", "-e", check], input=file.read_text(encoding="utf-8"), capture_output=True, text=True, encoding="utf-8")
+        assert proc.returncode == 0, proc.stderr
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")

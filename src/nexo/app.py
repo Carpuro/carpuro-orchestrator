@@ -113,11 +113,12 @@ def _native_window(url: str, httpd, log) -> None:
     def on_closing():
         from . import server
 
-        if httpd and server._active:
+        terminal_count = sum(t["alive"] for t in server.terminals.manager.list())
+        if httpd and (server._active or terminal_count):
             n = len(server._active)
             keep = not window.create_confirmation_dialog(
-                "Tasks are still running",
-                f"{n} agent task(s) are running. Closing the app stops them.\n\nClose anyway?")
+                "Work is still running",
+                f"{n} agent task(s) and {terminal_count} terminal(s) are running. Closing the app stops them.\n\nClose anyway?")
             if keep:
                 return False
         return True

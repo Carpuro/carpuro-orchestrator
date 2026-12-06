@@ -124,6 +124,40 @@ it falls back to an Edge app window, then the default browser.
 
 ## Dashboard
 
+### Workspace, editor and terminals (v0.9)
+
+Use the searchable navigation dropdown to reach Tasks, Workspace, Context,
+Models & usage and Connections, or to create a task, add an agent or open a terminal.
+The Workspace shortcut keeps code and terminals one click away.
+
+Select a repository in **Workspace**, or choose **Open task worktree** from a task's
+details to inspect its isolated branch. The explorer opens UTF-8 text files up to
+1 MB in an editor with line numbers, Tab indentation and Ctrl+S. Saves check the
+file's SHA-256 version and refuse to overwrite changes made by an agent or an
+external editor since the file was loaded. Existing CRLF line endings are preserved.
+Git metadata, dependency folders, binary files and paths outside the workspace are
+excluded. **Open in VS Code** opens the selected folder and file for full IDE
+features such as debugging, syntax intelligence and extensions (`code` on PATH).
+
+The resizable terminal pane hosts up to eight interactive sessions with PowerShell
+and the registered agent CLIs. Choose a profile and press **+ Terminal**, or use
+Ctrl+backtick. These are real Windows ConPTY sessions with keyboard input, ANSI
+rendering and resize support, backed by [pywinpty](https://github.com/andfoy/pywinpty)
+and [xterm.js](https://xtermjs.org/). Their current directory is the selected repo
+or task worktree; the tab title and status show which one. Switching workspace
+targets does not move an existing terminal to another directory.
+
+Interactive CLI sessions are separate from automated worker runs, which remain
+in the task logs and approval workflow. Opening a task worktree lets an interactive
+terminal inspect or modify that same worktree. Sessions remain attached when
+switching pages or reloading while the server is running. Closing a terminal stops
+its process tree; stopping Nexo closes its terminals. They do not survive server
+restarts. Output replay is capped at 1 MB per session and is kept in memory only.
+Every terminal and editor API uses Nexo's existing local Host and token checks.
+
+Install normal project dependencies for Windows terminal support (pywinpty is
+included). Browser terminal assets are bundled locally, with no CDN requirement.
+
 Select the repository explicitly when opening a new task. Nexo's source lives in
 `C:\Users\carlo\GitHub\carpuro-orchestrator`; `agent-orchestration` is the older AO
 trial and does not contain Nexo. A task title does not change its target repository.

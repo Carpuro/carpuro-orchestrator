@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nexo"
-version = "0.8.0"
+version = "0.9.0"
 description = "Nexo: a local orchestrator that runs Claude Code, Codex and Kimi in isolated git worktrees with review and human approval."
 requires-python = ">=3.11"
 dependencies = [
@@ -12,6 +12,7 @@ dependencies = [
     "langgraph-checkpoint-sqlite>=3.0",
     "pywebview>=5.0",
     "keyring>=25",
+    "pywinpty>=2.0.15; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
@@ -25,7 +26,7 @@ orch = "nexo.cli:main"  # old name, kept as an alias
 where = ["src"]
 
 [tool.setuptools.package-data]
-nexo = ["ui/*.html", "ui/*.ico", "ui/*.png", "ui/logos/*.svg", "ui/logos/*.md"]
+nexo = ["ui/*.html", "ui/*.ico", "ui/*.png", "ui/*.js", "ui/logos/*.svg", "ui/logos/*.md", "ui/vendor/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

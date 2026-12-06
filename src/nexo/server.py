@@ -21,7 +21,7 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import advisor, agents, availability, bench, config, connections, context, gitops, graph, insights, planner, roles, store, usage
+from . import advisor, agents, availability, bench, config, connections, context, gitops, graph, insights, planner, roles, store, terminals, usage, workspace
 
 TOKEN = secrets.token_urlsafe(24)
 MAX_LOG_CHARS = 40_000
@@ -32,6 +32,10 @@ DELETE_PATH = re.compile(r"^/api/(mcp|secrets)/([a-z0-9][a-z0-9_-]{0,40})/delete
 FACT_PATH = re.compile(r"^/api/context/facts/([0-9a-f]{8})$")
 AGENT_PATH = re.compile(r"^/api/agents/([a-z0-9-]{1,32})/verify$")
 LOGO_PATH = re.compile(r"^/logos/([a-z0-9-]{1,40})\.svg$")
+TERMINAL_PATH = re.compile(r"^/api/terminals/([0-9a-f]{12})(?:/(input|resize|close))?$")
+ASSETS = {"/workspace.js": ("ui/workspace.js", "text/javascript"),
+          "/vendor/xterm.js": ("ui/vendor/xterm.js", "text/javascript"),
+          "/vendor/xterm.css": ("ui/vendor/xterm.css", "text/css")}
 STALE_SECONDS = 600
 REPOS_ROOT = Path.home() / "GitHub"
 
@@ -192,6 +196,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, html.replace("__NEXO_TOKEN__", TOKEN).encode("utf-8"), "text/html; charset=utf-8")
         if path in ("/favicon.png", "/favicon.ico"):
             return self._send(200, resources.files("nexo").joinpath("ui/nexo.png").read_bytes(), "image/png")
+        if path in ASSETS:
+            file, mime = ASSETS[path]
+            return self._send(200, resources.files("nexo").joinpath(file).read_bytes(), mime)
         logo = LOGO_PATH.match(path)
         if logo:
             file = resources.files("nexo").joinpath(f"ui/logos/{logo.group(1)}.svg")
@@ -208,6 +215,22 @@ class Handler(BaseHTTPRequestHandler):
                 _refresh_in_background()
             return self._json(200, list(snap.values()))
         query = parse_qs(urlsplit(self.path).query)
+        if path in ("/api/workspace/tree", "/api/workspace/file"):
+            try:
+                root = workspace.target((query.get("repo") or [""])[0], (query.get("task_id") or [""])[0])
+                relative = (query.get("path") or [""])[0]
+                result = workspace.tree(root, relative) if path.endswith("/tree") else workspace.read(root, relative)
+                return self._json(200, result)
+            except (ValueError, OSError, gitops.GitError) as exc:
+                return self._error(400, str(exc))
+        if path == "/api/terminals":
+            return self._json(200, terminals.manager.list())
+        terminal = TERMINAL_PATH.match(path)
+        if terminal and not terminal.group(2):
+            try:
+                return self._json(200, terminals.manager.get(terminal.group(1)).poll(int((query.get("cursor") or ["0"])[0])))
+            except (ValueError, OSError) as exc:
+                return self._error(400, str(exc))
         if path == "/api/repos":
             recent = store.recent_repos()
             found = gitops.discover_repos(REPOS_ROOT)
@@ -275,6 +298,25 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, "Invalid JSON")
         path = self.path.split("?", 1)[0]
         try:
+            if path in ("/api/workspace/save", "/api/workspace/vscode", "/api/terminals"):
+                root = workspace.target(body.get("repo") or "", body.get("task_id") or "")
+                if path == "/api/terminals":
+                    return self._json(201, terminals.manager.create(root, body.get("profile") or "shell",
+                        body.get("task_id") or "", body.get("rows", 24), body.get("cols", 100)))
+                if path.endswith("/vscode"):
+                    return self._json(200, workspace.open_vscode(root, body.get("path") or ""))
+                return self._json(200, workspace.save(root, body.get("path") or "", body.get("content"), body.get("version") or ""))
+            terminal = TERMINAL_PATH.match(path)
+            if terminal and terminal.group(2):
+                session_id, action = terminal.groups()
+                session = terminals.manager.get(session_id)
+                if action == "close":
+                    terminals.manager.close(session_id)
+                elif action == "input":
+                    session.write(body.get("data", ""))
+                else:
+                    session.resize(body.get("rows", 24), body.get("cols", 100))
+                return self._json(200, {"id": session_id})
             if path == "/api/agents/refresh":
                 return self._json(200, list(availability.refresh().values()))
             agent = AGENT_PATH.match(path)
@@ -355,7 +397,7 @@ class Handler(BaseHTTPRequestHandler):
                 store.update(row["id"], status=f"{action}…")
                 _in_background(row["id"], graph.resume, row["id"], action, feedback)
                 return self._json(202, {"id": row["id"], "action": action})
-        except (ValueError, gitops.GitError, FileNotFoundError) as exc:
+        except (ValueError, gitops.GitError, OSError, EOFError) as exc:
             return self._error(400, str(exc))
         return self._error(404, "Not found")
 
@@ -365,6 +407,10 @@ class Server(ThreadingHTTPServer):
     # leaving an old process answering requests. Refuse instead.
     allow_reuse_address = sys.platform != "win32"
     daemon_threads = True
+
+    def server_close(self):
+        terminals.manager.close_all()
+        super().server_close()
 
 
 def serve(port: int = 8765, open_browser: bool = True) -> None:
