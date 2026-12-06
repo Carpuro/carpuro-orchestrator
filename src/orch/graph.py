@@ -27,6 +27,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
 from . import agents, availability, config, gitops, store
+from .proc import HIDDEN
 
 DEFAULT_MAX_ROUNDS = 3
 DEFAULT_TIMEOUT_MIN = 30
@@ -179,7 +180,7 @@ def checks(state: TaskState) -> TaskState:
         env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
         proc = subprocess.run(
             cmd, shell=True, cwd=state["worktree"], capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=_timeout(state), env=env,
+            encoding="utf-8", errors="replace", timeout=_timeout(state), env=env, **HIDDEN,
         )
         ok, output = proc.returncode == 0, (proc.stdout or "") + (proc.stderr or "")
         output += f"\n[orch] exit {proc.returncode}\n"

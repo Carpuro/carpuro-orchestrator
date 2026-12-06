@@ -6,6 +6,8 @@ import subprocess
 import threading
 from pathlib import Path
 
+from .proc import HIDDEN
+
 
 class GitError(RuntimeError):
     pass
@@ -15,6 +17,7 @@ def git(*args: str, cwd: Path) -> str:
     proc = subprocess.run(
         ["git", *args],
         cwd=cwd,
+        **HIDDEN,
         capture_output=True,
         text=True,
         encoding="utf-8",

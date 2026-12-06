@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import agents, config
+from .proc import HIDDEN
 
 PING_PROMPT = "Reply with exactly: OK"
 AUTH_ERROR = re.compile(
@@ -69,7 +70,7 @@ def _update(name: str, **fields) -> None:
 
 def _run(argv: list[str], timeout: int = 20, cwd: str | None = None, stdin: str | None = None):
     proc = subprocess.run(
-        argv, cwd=cwd, input=stdin, capture_output=True, text=True,
+        argv, cwd=cwd, input=stdin, **HIDDEN, capture_output=True, text=True,
         encoding="utf-8", errors="replace", timeout=timeout,
     )
     return proc.returncode, (proc.stdout or "") + (proc.stderr or "")

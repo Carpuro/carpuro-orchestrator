@@ -6,6 +6,8 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+
+from .proc import HIDDEN
 from typing import Callable
 
 # A builder returns (argv, stdin_text). Prompts go through stdin when the CLI
@@ -158,6 +160,7 @@ def run(
         proc = subprocess.Popen(
             argv,
             cwd=cwd,
+            **HIDDEN,
             stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
             stdout=log,
             stderr=subprocess.STDOUT,

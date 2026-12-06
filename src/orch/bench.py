@@ -17,6 +17,7 @@ from importlib import resources
 from pathlib import Path
 
 from . import config, gitops, graph, store
+from .proc import HIDDEN
 
 SUITE = [
     {
@@ -61,7 +62,7 @@ def _bench_repo() -> Path:
     repo = config.home() / "bench" / "repo"
     if repo.exists():
         for wt in (config.worktrees_dir()).glob("repo-*"):
-            subprocess.run(["git", "worktree", "remove", "--force", str(wt)], cwd=repo, capture_output=True)
+            subprocess.run(["git", "worktree", "remove", "--force", str(wt)], cwd=repo, capture_output=True, **HIDDEN)
         shutil.rmtree(repo, ignore_errors=True)
     repo.mkdir(parents=True)
     gitops.git("init", "-q", "-b", "main", cwd=repo)
