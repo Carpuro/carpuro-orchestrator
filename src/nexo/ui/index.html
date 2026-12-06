@@ -55,6 +55,26 @@
   .menu-panel button:hover { background: var(--panel-2); }
   .menu-panel button small { display: block; color: var(--ink-2); font-size: 11px; margin-top: 2px; font-weight: 400; }
   .menu-group { padding: 8px 10px 3px; font-size: 10px; text-transform: uppercase; letter-spacing: .09em; color: var(--ink-3); }
+  .menu-customize { margin-top: 8px; border-top: 1px solid var(--line) !important; border-radius: 0 !important; color: var(--accent); }
+  #navSettingsDlg { width: min(640px, calc(100vw - 32px)); }
+  .nav-setting { display: grid; grid-template-columns: 28px minmax(0, 1fr) 68px; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+  .nav-setting input[type=checkbox] { width: auto; margin: 0; }
+  .nav-setting input[type=text] { margin: 0; }
+  .nav-setting .moves { display: flex; gap: 4px; }
+  #addAgentDlg { width: min(720px, calc(100vw - 32px)); padding: 0; }
+  .setup-header { padding: 22px 24px 16px; border-bottom: 1px solid var(--line); }
+  .setup-header p { margin: 5px 0 0; color: var(--ink-2); font-size: 12px; }
+  .setup-body { padding: 20px 24px; }
+  .setup-footer { padding: 14px 24px; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; gap: 8px; background: var(--panel-2); }
+  .agent-preview { position: relative; isolation: isolate; overflow: hidden; display: flex; align-items: center; gap: 14px; padding: 18px; border: 1px solid var(--line); border-radius: 12px; margin: 8px 0 16px; background: var(--panel-2); }
+  .agent-preview .agent-watermark { width: 100px; height: 100px; }
+  .agent-preview p { color: var(--ink-2); font-size: 12px; margin: 4px 0 0; }
+  .agent-setup-note { padding: 12px 14px; border-radius: 9px; background: var(--accent-bg); color: var(--ink-2); margin: 12px 0; font-size: 12px; }
+  .agent-install { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+  .agent-install code { flex: 1; overflow-wrap: anywhere; font-size: 11px; }
+  .agent-advanced { border: 1px solid var(--line); border-radius: 9px; margin-top: 16px; }
+  .agent-advanced summary { padding: 12px 14px; cursor: pointer; color: var(--ink-2); font-size: 12px; font-weight: 600; }
+  .agent-advanced .formgrid { padding: 0 14px 12px; }
   body.workspace-open .agents { display: none; }
   .workbench { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .ws-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 16px; border-bottom: 1px solid var(--line); }
@@ -448,17 +468,18 @@
       <summary><span id="menuCurrent">Tasks</span> <span aria-hidden="true">⌄</span></summary>
       <div class="menu-panel">
         <input id="menuSearch" type="search" placeholder="Find a page or action…" aria-label="Filter menu">
-        <div class="menu-group">Work</div>
+        <div class="menu-group">Pages & actions</div>
+        <div id="menuLinks">
         <button id="navTasks" class="on">Tasks<small>Runs, reviews and approvals</small></button>
         <button id="navWorkspace">Workspace<small>Files, editor and interactive terminals</small></button>
         <button id="navContext">Context<small>Project memory and knowledge graph</small></button>
-        <div class="menu-group">Configure</div>
         <button id="navModels">Models & usage<small>Roles, benchmarks and personal reserve</small></button>
         <button id="navConn">Connections<small>MCP servers and API tokens</small></button>
-        <div class="menu-group">Actions</div>
         <button id="menuNewTask">New task<small>Create an isolated agent run</small></button>
         <button id="menuTerminal">New terminal<small>Open a shell in the workspace · Ctrl + `</small></button>
         <button id="menuAddAgent">Add agent<small>Register another coding CLI</small></button>
+        </div>
+        <button id="menuCustomize" class="menu-customize">Customize navigation…<small>Reorder, rename or hide menu items</small></button>
       </div>
     </details>
     <button id="workspaceShortcut" title="Open editor and terminals">&lt;/&gt; Workspace</button>
@@ -636,32 +657,47 @@
   </div>
 </dialog>
 
-<dialog id="addAgentDlg" style="width:min(860px, calc(100vw - 32px))">
-  <h3>Add an agent</h3>
-  <p class="small" style="margin-top:2px">Any headless coding CLI works. Pick a preset or describe the command; Nexo adds worktrees, review, checks, context and tokens around it. Flags change between CLI versions, so press <b>Test</b> after adding.</p>
-  <div class="cards" id="presetCards" style="margin:12px 0"></div>
-  <div class="formgrid" id="agentForm">
-    <div><label>Name (id)</label><input id="aName" placeholder="gemini"></div>
-    <div><label>Display name</label><input id="aDisplay" placeholder="Gemini CLI"></div>
+<dialog id="addAgentDlg" aria-labelledby="aTitle">
+  <div class="setup-header"><h3 id="aTitle">Add an agent</h3><p>Choose a CLI, give it a name, and connect it to Nexo.</p></div>
+  <div class="setup-body">
+    <label for="aPreset">Coding CLI</label><select id="aPreset"><option value="">Choose an agent…</option></select>
+    <div class="agent-preview" id="aPreview" hidden></div>
+    <div class="agent-setup-note" id="aSetupNote" hidden></div>
+    <div class="formgrid" id="agentForm">
+    <div><label for="aName">Agent ID</label><input id="aName" placeholder="e.g. gemini" maxlength="25"></div>
+    <div><label for="aDisplay">Display name</label><input id="aDisplay" placeholder="e.g. Gemini CLI" maxlength="40"></div>
+    </div>
+    <details class="agent-advanced" id="aAdvanced"><summary>Advanced · commands, models and sign-in</summary><div class="formgrid">
     <div class="full"><label>Worker command <small>(one argument per line; placeholders: {prompt}, {prompt_file}, {model})</small></label><textarea id="aWorker" class="mono" rows="3" placeholder="gemini&#10;--yolo"></textarea></div>
     <div class="full"><label>Reviewer command <small>(optional, read-only mode; defaults to the worker command)</small></label><textarea id="aReviewer" class="mono" rows="2" placeholder="gemini"></textarea></div>
     <div><label>Prompt goes through</label><select id="aVia"><option value="stdin">stdin (safest on Windows)</option><option value="arg">an argument ({prompt} / {prompt_file})</option></select></div>
     <div><label>Model flag <small>(optional, one per line)</small></label><textarea id="aModelArgs" class="mono" rows="2" placeholder="-m&#10;{model}"></textarea></div>
-    <div><label>Known models <small>(comma separated, optional)</small></label><input id="aModels" placeholder="gemini-2.5-pro, gemini-2.5-flash"></div>
+    <div><label>Known models <small>(comma separated, optional)</small></label><input id="aModels" placeholder="Model IDs supported by your CLI"></div>
     <div><label>How to sign in</label><input id="aHint" placeholder="Run `gemini` in a terminal and sign in"></div>
     <input type="hidden" id="aLogo">
+    </div></details>
+    <label class="cb" style="margin-top:16px"><input type="checkbox" id="aTest" checked> Test the connection after saving <small>(uses a small live prompt)</small></label>
+    <div class="err" id="aErr" role="status"></div>
   </div>
-  <div class="err" id="aErr"></div>
-  <div class="actions">
+  <div class="setup-footer">
     <button type="button" class="btn" id="aCancel">Cancel</button>
     <button type="button" class="btn primary" id="aSave">Add & test</button>
   </div>
+</dialog>
+
+<dialog id="navSettingsDlg" aria-labelledby="navSettingsTitle">
+  <h3 id="navSettingsTitle">Customize navigation</h3>
+  <p class="small">Rename items, change their order, or hide the ones you do not use. Tasks stays visible.</p>
+  <div id="navSettingRows"></div><div class="err" id="navSettingsError" role="status"></div>
+  <div class="actions"><button class="btn" id="navRestore">Restore defaults</button><span class="spacer"></span>
+    <button class="btn" id="navCancel">Cancel</button><button class="btn primary" id="navSave">Save navigation</button></div>
 </dialog>
 
 <div class="toast" id="toast"></div>
 
 <script src="/vendor/xterm.js"></script>
 <script src="/workspace.js"></script>
+<script src="/interface.js"></script>
 <script>
 const TOKEN = "__NEXO_TOKEN__";
 const AGENTS = ["claude", "codex", "kimi"];  // replaced by /api/catalog at startup (custom agents included)
@@ -838,6 +874,9 @@ function renderAgentDialog() {
     const spec = info.spec || {};
     row("Worker command", (spec.worker || []).join(" "));
     row("Prompt via", spec.prompt_via);
+    const edit = el("button", "btn sm", "Edit configuration");
+    edit.onclick = () => { $("agentDlg").close(); openAgent = null; openAddAgent(name); };
+    hint.append(edit);
     const rm = el("button", "btn sm bad", "Remove this agent");
     rm.onclick = async () => {
       if (!confirm(`Remove ${NAMES[name]} from Nexo? (The CLI itself is not uninstalled.)`)) return;
@@ -860,45 +899,7 @@ async function loadCatalog() {
   } catch (e) {}
 }
 
-async function openAddAgent() {
-  $("aErr").textContent = "";
-  const box = $("presetCards"); box.replaceChildren();
-  try {
-    for (const p of await api("/api/agent-presets")) {
-      const card = el("button", "acard" + (p.added ? " disabled" : "")); card.type = "button";
-      const txt = el("span");
-      txt.append(el("span", "nm", p.display), el("span", "st", p.added ? "already added" : p.installed ? "installed ✓" : "not installed"));
-      const tile = el("span", "logo md"); const img = el("img"); img.src = `/logos/${p.logo}.svg`; tile.append(img);
-      card.append(tile, txt);
-      card.title = p.installed ? p.executable : `Not found on PATH. Install: ${p.install}`;
-      card.onclick = () => { if (!p.added) fillAgentForm(p); };
-      box.append(card);
-    }
-  } catch (e) { $("aErr").textContent = e.message; }
-  $("addAgentDlg").showModal();
-}
-
-function fillAgentForm(p) {
-  $("aName").value = p.key; $("aDisplay").value = p.display; $("aWorker").value = p.worker.join("\n");
-  $("aReviewer").value = (p.reviewer || []).join("\n"); $("aVia").value = p.prompt_via;
-  $("aModelArgs").value = (p.model_args || []).join("\n"); $("aModels").value = ""; $("aLogo").value = p.logo;
-  $("aHint").value = `Run \`${p.executable}\` in a terminal and sign in`;
-  $("aErr").textContent = p.installed ? "" : `${p.display} is not on PATH yet. Install: ${p.install}`;
-}
-
-$("aCancel").onclick = () => $("addAgentDlg").close();
-$("aSave").onclick = async () => {
-  const lines = (id) => $(id).value.split("\n").map(x => x.trim()).filter(Boolean);
-  const spec = { display: $("aDisplay").value, worker: lines("aWorker"), reviewer: lines("aReviewer"), prompt_via: $("aVia").value,
-                 model_args: lines("aModelArgs"), models: $("aModels").value.split(",").map(x => x.trim()).filter(Boolean),
-                 login_hint: $("aHint").value, logo: $("aLogo").value };
-  try {
-    const res = await post("/api/custom-agents", { name: $("aName").value, spec });
-    $("addAgentDlg").close(); await loadCatalog();
-    if (agentInfo[res.name] && agentInfo[res.name].installed) { await post(`/api/agents/${res.name}/verify`); toast(`${NAMES[res.name]} added · testing…`); }
-    else toast(`${NAMES[res.name]} added (not installed yet: install it, then press Test)`);
-  } catch (e) { $("aErr").textContent = e.message; }
-};
+/* Agent setup is implemented in interface.js. */
 
 async function loadAgents() {
   await loadUsage().catch(() => {});
@@ -2227,7 +2228,7 @@ function setView(v) {
   $("connView").hidden = v !== "connections";
   $("workspaceView").hidden = v !== "workspace";
   document.body.classList.toggle("workspace-open", v === "workspace");
-  $("menuCurrent").textContent = {tasks: "Tasks", workspace: "Workspace", models: "Models & usage", context: "Context", connections: "Connections"}[v];
+  $("menuCurrent").textContent = navigationLabel(v);
   $("appMenu").open = false;
   for (const [id, name] of [["navTasks", "tasks"], ["navWorkspace", "workspace"], ["navModels", "models"], ["navContext", "context"], ["navConn", "connections"]]) $(id).classList.toggle("on", v === name);
   if (v === "workspace") loadWorkspace().catch(e => toast(e.message));
@@ -2245,12 +2246,12 @@ $("menuAddAgent").onclick = () => { $("appMenu").open = false; openAddAgent(); }
 $("menuTerminal").onclick = () => { setView("workspace"); newWorkspaceTerminal().catch(e => toast(e.message)); };
 $("menuSearch").oninput = e => {
   const query = e.target.value.toLowerCase();
-  for (const b of $("appMenu").querySelectorAll("button")) b.hidden = !b.textContent.toLowerCase().includes(query);
+  filterNavigation(query);
 };
 $("appMenu").addEventListener("toggle", () => {
   if (!$("appMenu").open) return;
   $("menuSearch").value = "";
-  for (const button of $("appMenu").querySelectorAll("button")) button.hidden = false;
+  filterNavigation("");
   $("menuSearch").focus();
 });
 document.addEventListener("click", e => { if (!$("appMenu").contains(e.target)) $("appMenu").open = false; });
@@ -2263,6 +2264,7 @@ document.addEventListener("keydown", (e) => {
 
 initComposer();
 initWorkspace();
+initInterface();
 initContextCanvas();
 loadCatalog();
 api("/api/models").then(m => models = m).catch(() => {});

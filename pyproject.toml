@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nexo"
-version = "0.9.0"
+version = "0.9.1"
 description = "Nexo: a local orchestrator that runs Claude Code, Codex and Kimi in isolated git worktrees with review and human approval."
 requires-python = ">=3.11"
 dependencies = [

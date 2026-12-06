@@ -21,7 +21,7 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import advisor, agents, availability, bench, config, connections, context, gitops, graph, insights, planner, roles, store, terminals, usage, workspace
+from . import advisor, agents, availability, bench, config, connections, context, gitops, graph, insights, navigation, planner, roles, store, terminals, usage, workspace
 
 TOKEN = secrets.token_urlsafe(24)
 MAX_LOG_CHARS = 40_000
@@ -34,6 +34,7 @@ AGENT_PATH = re.compile(r"^/api/agents/([a-z0-9-]{1,32})/verify$")
 LOGO_PATH = re.compile(r"^/logos/([a-z0-9-]{1,40})\.svg$")
 TERMINAL_PATH = re.compile(r"^/api/terminals/([0-9a-f]{12})(?:/(input|resize|close))?$")
 ASSETS = {"/workspace.js": ("ui/workspace.js", "text/javascript"),
+          "/interface.js": ("ui/interface.js", "text/javascript"),
           "/vendor/xterm.js": ("ui/vendor/xterm.js", "text/javascript"),
           "/vendor/xterm.css": ("ui/vendor/xterm.css", "text/css")}
 STALE_SECONDS = 600
@@ -249,6 +250,8 @@ class Handler(BaseHTTPRequestHandler):
             })
         if path == "/api/roles":
             return self._json(200, roles.load())
+        if path == "/api/navigation":
+            return self._json(200, {**navigation.load(), "defaults": navigation.defaults()["items"]})
         if path == "/api/usage":
             return self._json(200, {"agents": usage.all_status(agents.names()), "policy": usage.policy()})
         if path == "/api/catalog":
@@ -298,6 +301,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, "Invalid JSON")
         path = self.path.split("?", 1)[0]
         try:
+            if path == "/api/navigation":
+                return self._json(200, navigation.save(body))
             if path in ("/api/workspace/save", "/api/workspace/vscode", "/api/terminals"):
                 root = workspace.target(body.get("repo") or "", body.get("task_id") or "")
                 if path == "/api/terminals":

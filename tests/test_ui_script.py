@@ -16,7 +16,7 @@ def test_page_script_parses():
     check = "const src = require('fs').readFileSync(0, 'utf8'); new Function(src);"
     proc = subprocess.run(["node", "-e", check], input=script, capture_output=True, text=True, encoding="utf-8")
     assert proc.returncode == 0, proc.stderr
-    for file in [PAGE.with_name("workspace.js"), PAGE.parent / "vendor" / "xterm.js"]:
+    for file in [PAGE.with_name("workspace.js"), PAGE.with_name("interface.js"), PAGE.parent / "vendor" / "xterm.js"]:
         proc = subprocess.run(["node", "-e", check], input=file.read_text(encoding="utf-8"), capture_output=True, text=True, encoding="utf-8")
         assert proc.returncode == 0, proc.stderr
 
@@ -46,5 +46,60 @@ assert.equal(usageBars('kimi').children[0].children[1].text, '3 runs today');
 assert.match(usageBars('claude').children[0].text, /Limit reached/);
 assert.equal(usageBars('missing').textContent, 'Usage unavailable');
 '''
+    proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8")
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_interface_preserves_hidden_navigation_and_resets_agent_preset_fields():
+    prelude = r'''
+const assert = require('node:assert/strict');
+const nodes = {};
+function element(tag, cls, text) {
+  return {tag, cls, value:'', children:[], hidden:false, checked:false, disabled:false,
+    textContent:text || '', style:{}, append(...children){this.children.push(...children);},
+    replaceChildren(...children){this.children=children;}, focus(){}, setAttribute(){},
+    querySelector(){return null;}};
+}
+const el = element;
+const $ = id => nodes[id] || (nodes[id] = element('div'));
+let view='workspace';
+const catalog = {}, agentInfo={}, NAMES={};
+const document = {createTextNode: text => ({textContent:text})};
+'''
+    assertions = r'''
+for (const [id, node] of Object.entries(NAV_IDS)) {
+  navigationButtons[id]=$(node); $(node).textContent=NAV_LABELS[id];
+}
+navigationSettings.items.find(i=>i.id==='workspace').visible=false;
+filterNavigation('');
+assert.equal($('navWorkspace').hidden,true);
+filterNavigation('workspace');
+assert.equal($('navWorkspace').hidden,true);
+filterNavigation('');
+assert.equal($('navTasks').hidden,false);
+agentPresets=[{key:'demo',display:'Demo CLI',worker:['demo','--run'],reviewer:['demo'],
+  prompt_via:'stdin',model_args:['-m','{model}'],logo:'demo',installed:true}];
+$('aPreset').value='demo'; selectAgentPreset();
+assert.equal($('aWorker').value,'demo\n--run');
+assert.equal($('aDisplay').value,'Demo CLI');
+assert.equal($('aAdvanced').open,false);
+assert.equal($('aSetupNote').hidden,true);
+assert.equal($('aSave').disabled,false);
+$('aPreset').value='__custom'; selectAgentPreset();
+assert.equal($('aWorker').value,'');
+assert.equal($('aModelArgs').value,'');
+assert.equal($('aLogo').value,'');
+assert.equal($('aAdvanced').open,true);
+agentPresets.push({key:'missing',display:'Missing CLI',worker:['missing'],installed:false,install:'install missing'});
+$('aPreset').value='missing'; selectAgentPreset();
+assert.equal($('aTest').disabled,true);
+assert.equal($('aTest').checked,false);
+assert.equal($('aSave').textContent,'Add agent');
+assert.equal($('aSetupNote').hidden,false);
+$('aPreset').value=''; selectAgentPreset();
+assert.equal($('aSave').disabled,true);
+'''
+    script = prelude + PAGE.with_name("interface.js").read_text(encoding="utf-8") + assertions
     proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8")
     assert proc.returncode == 0, proc.stderr

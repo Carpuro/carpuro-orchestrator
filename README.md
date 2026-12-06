@@ -129,6 +129,17 @@ it falls back to an Edge app window, then the default browser.
 Use the searchable navigation dropdown to reach Tasks, Workspace, Context,
 Models & usage and Connections, or to create a task, add an agent or open a terminal.
 The Workspace shortcut keeps code and terminals one click away.
+Choose **Customize navigation…** at the bottom of the dropdown to rename, hide,
+or reorder pages and actions. Preferences are saved in `~/.nexo/navigation.json`
+and loaded across restarts. Tasks remains visible, and the customization action
+always stays reachable. Restore defaults previews the original menu before saving.
+
+**Add agent** now starts with a CLI dropdown grouped by local detection. Presets
+fill command settings automatically; optional commands, model IDs and sign-in
+instructions are under **Advanced**. Missing CLIs show a copyable install command.
+Saving configuration does not install software. A checkbox controls the small live
+connection test after saving. Custom CLIs open their command settings directly;
+existing custom agents offer **Edit configuration** from their agent details.
 
 Select a repository in **Workspace**, or choose **Open task worktree** from a task's
 details to inspect its isolated branch. The explorer opens UTF-8 text files up to
