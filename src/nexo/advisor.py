@@ -172,23 +172,28 @@ def local(task: str, repo: str, title: str = "", current: dict | None = None) ->
             why += f"; {complexity} complexity → effort {worker['effort'] or 'default'}"
         add("workers", workers, " + ".join(_label(w["agent"], w["model"], w["effort"]) for w in workers), why)
 
-    # Reviewer: prefer a different agent than the worker (cross-review)
+    # Reviewer: the owner's default reviewer role wins (it may deliberately be the
+    # same agent as the worker, e.g. to save another subscription's tokens). The
+    # scoreboard's best reviewer is used only when that role agent is unavailable.
     worker_agent = workers[0]["agent"] if worker else None
     best_rev = next((c for c in board["reviewer"] if c["recommended"] and _usable(snap, c["agent"])), None)
-    rev = best_rev and {"agent": best_rev["agent"], "model": best_rev["model"]}
-    if not rev and _usable(snap, role["reviewer"]["agent"]):
-        rev = {"agent": role["reviewer"]["agent"], "model": role["reviewer"]["model"]}
-    if rev and rev["agent"] == worker_agent:
-        other = next((a for a in usable if a != worker_agent), None)
-        if other:
-            rev = {"agent": other, "model": ""}
+    role_rev = role["reviewer"]
+    if _usable(snap, role_rev["agent"]):
+        rev = {"agent": role_rev["agent"], "model": role_rev["model"], "effort": role_rev.get("effort", "")}
+        reason = "your default reviewer"
+        if rev["agent"] == worker_agent:
+            reason += " (same agent as the worker; a different agent would catch different mistakes)"
+    elif best_rev:
+        rev = {"agent": best_rev["agent"], "model": best_rev["model"], "effort": ""}
+        reason = f"best reviewer on the scoreboard ({best_rev['score']}% agreement); your default reviewer is unavailable"
+    else:
+        other = next((a for a in usable if a != worker_agent), None) or worker_agent
+        rev = {"agent": other, "model": "", "effort": ""} if other else None
+        reason = "first available agent; your default reviewer is unavailable"
     if task_type == "investigate":
         add("reviewer", None, "No review", "an investigation writes notes, you read them yourself")
     elif rev:
-        rev["effort"] = ""
-        reason = (f"best reviewer on the scoreboard ({best_rev['score']}% agreement)" if best_rev and best_rev["agent"] == rev["agent"]
-                  else "a different agent than the worker catches different mistakes")
-        add("reviewer", rev, _label(rev["agent"], rev["model"]), reason)
+        add("reviewer", rev, _label(rev["agent"], rev["model"], rev["effort"]), reason)
 
     # Check command from the repo's real tooling
     checks = facts.get("checks", {})

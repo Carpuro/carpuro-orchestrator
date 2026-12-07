@@ -135,3 +135,14 @@ def test_advise_endpoint_local(repo):
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_owner_reviewer_role_is_kept_even_if_same_agent_as_worker(repo):
+    from nexo import roles
+
+    roles.save("worker", "codex", "", "medium")
+    roles.save("reviewer", "codex", "", "high")
+    got = items(advisor.local("Fix the crash on empty cart", str(repo)))
+    assert got["workers"]["value"][0]["agent"] == "codex"
+    assert got["reviewer"]["value"] == {"agent": "codex", "model": "", "effort": "high"}
+    assert "same agent as the worker" in got["reviewer"]["reason"]

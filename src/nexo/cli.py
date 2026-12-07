@@ -28,8 +28,12 @@ def cmd_run(args) -> None:
     task = Path(args.file).read_text(encoding="utf-8") if args.file else args.task
     if not task:
         sys.exit("Provide a task text or --file")
-    reviewer = None if args.no_review else args.reviewer
-    task_id = graph.start(task, Path(args.repo), args.agent, reviewer, args.base)
+    from . import roles
+
+    role = roles.load()
+    agent = args.agent or role["worker"]["agent"]
+    reviewer = None if args.no_review else (args.reviewer or role["reviewer"]["agent"])
+    task_id = graph.start(task, Path(args.repo), agent, reviewer, args.base)
     row = _require(task_id)
     _summary(row)
     if row["status"] == "awaiting_approval":
@@ -209,8 +213,8 @@ def main(argv: list[str] | None = None) -> None:
     run.add_argument("task", nargs="?", help="task text")
     run.add_argument("--file", help="read the task from a file")
     run.add_argument("--repo", default=".", help="target git repo (default: cwd)")
-    run.add_argument("--agent", default="claude", choices=list(agents.AGENTS))
-    run.add_argument("--reviewer", default="codex", choices=list(agents.AGENTS))
+    run.add_argument("--agent", default=None, help="worker agent (default: your worker role)")
+    run.add_argument("--reviewer", default=None, help="reviewer agent (default: your reviewer role)")
     run.add_argument("--no-review", action="store_true")
     run.add_argument("--base", help="base branch (default: repo's current branch)")
     run.set_defaults(func=cmd_run)
