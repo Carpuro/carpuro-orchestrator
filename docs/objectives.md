@@ -18,6 +18,51 @@ follow-ups that continue with context). Nexo combines both, with review and appr
 
 ---
 
+## Model: Project → Objective → Task → Workers
+
+| Level | Holds | Notes |
+|---|---|---|
+| **Project** | name, repos, context, **check command**, default roles, connections | e.g. Nexo, cobra-mx, carpuro.ai, Tesis. Settings set once and reused by every task (the `PYTHONPATH=src` check becomes a project setting). The Context tab's "projects" become this object. |
+| **Objective** | why, success criteria (met/not), target date, status, progress | belongs to one project |
+| **Task** | deliverable, acceptance criteria, depends_on, column, parent (follow-ups) | belongs to an objective (or to the project's "Unplanned" bucket); one result = one branch/PR |
+| **Worker** | one attempt on a task: agent, model, effort, worktree, rounds, checks, review, trail | a task has 1..n workers (retries, compare mode, interactive agent work); the owner merges the chosen one, the others are discarded |
+
+Today's Nexo task = a Task with one Worker; compare mode = a Task with several Workers;
+`nexo work` items (Codex/Claude in a terminal) = Workers attached to a Task (`task_id` column).
+
+## Layout: three panes on the Tasks page
+
+```
+┌ PROJECTS / OBJECTIVES ─┬ TASKS (board of the selection) ──────────────────┬ TASK DETAIL ────────────────────┐
+│ ▾ Nexo                 │ Backlog   Ready    In progress  In review  Done  │ Backlog board   ● In review      │
+│   ▸ Plan & track  3/6  │ ┌──────┐ ┌──────┐  ┌──────────┐ ┌────────┐       │ Acceptance: ✓ ✓ ○                │
+│   ▸ Polish app    1/4  │ │Follow│ │Objctv│  │Board     │ │Trail ✓ │       │ WORKERS (2)                      │
+│ ▸ cobra-mx             │ │ ups  │ │ ctx  │  │Codex ●   │ │Codex   │       │ ✓ Codex·med  rnd 2 review ✓ pick │
+│ ▸ carpuro.ai           │ └──────┘ └──────┘  └──────────┘ └────────┘       │ ✕ Claude·son checks failed       │
+│ + Project              │ + Task   ✨ Plan objective   What's next?        │ Trail · Files · Diff · Continue  │
+└────────────────────────┴──────────────────────────────────────────────────┴──────────────────────────────────┘
+```
+
+- Left: projects (collapsible) with their objectives and progress bars; "Unplanned" bucket per project.
+- Middle: board of the selected objective (or the whole project); cards show agent logos of
+  their workers, state, readiness, dependency lock.
+- Right: the selected task: acceptance criteria, its workers (state, checks, review, pick/merge),
+  then the existing worker panel tabs (trail, files/diffs, summary, merge readiness, continue/follow-up).
+- The current "Workers" board stays as a compact live strip ("what is running now") above the board.
+
+## Idle and stalled workers
+
+| After (no file change, commit or message) | State | Actions |
+|---|---|---|
+| 15 min | **idle** (grey) | **Nudge**: post "status? blocked?" to the agent's inbox |
+| 60 min | **stalled** (orange) | **Reassign** (handoff with context to another agent), **Pause** |
+| 24 h, or handed off and not picked up | **orphaned** (red) | **Archive** (keep branch, remove worktree), **Abandon** |
+
+Show the reason on the card (e.g. "handed off to Codex, not picked up"). A reassigned worker
+starts from the previous worker's branch and handoff; the old one is archived.
+
+---
+
 ## Rules for every task below
 
 - Follow `AGENTS.md`: your own worktree (`nexo work start --agent codex ...`), claim files, submit.
@@ -37,9 +82,11 @@ Already started on branch `nexo/claude/phase-3-review-trail-automatic-checks-an-
 **Done when:** every task shows a trail (advisor, planner, worker rounds, checks, reviewer,
 owner decisions), and submitting agent work runs checks + reviewer automatically.
 
-## Task 1: objectives (data + page)
+## Task 1: projects + objectives (data + left pane)
 
-- `src/nexo/objectives.py`, table `objectives`: id, title, why, criteria (JSON list of
+- `src/nexo/projects.py`, table `projects`: id, name, repos (JSON), check_cmd, roles override (JSON),
+  created_at. Seed one project per repo already used by tasks; New task uses the project's check command.
+- `src/nexo/objectives.py`, table `objectives` (with `project_id`): id, title, why, criteria (JSON list of
   `{text, met}`), repos (JSON), target_date, status (`active | done | dropped`), timestamps.
 - Link table or column: `tasks.objective_id` and `work.objective_id` (nullable; migrate like
   `store.EXTRA_COLUMNS`).
@@ -64,7 +111,7 @@ all linked items; tests for the store and the endpoints.
 **Acceptance:** with the fake agent as planner, a canned JSON reply becomes backlog items;
 malformed replies are rejected with a clear message.
 
-## Task 3: backlog board
+## Task 3: three-pane Tasks page (board + task detail with its workers)
 
 - Backlog items are tasks in status `backlog` (not executed). Columns: Backlog, Ready,
   In progress (working/checking/reviewing, agent work `active`), In review (awaiting_approval,
@@ -73,7 +120,10 @@ malformed replies are rejected with a clear message.
   repo (respecting dependencies), using the roles' defaults.
 - Board filter by objective and repo; cards show agent logo, state, readiness, objective.
 
-**Acceptance:** moving cards changes state; dependencies block starting; tests for queue order.
+- Right pane lists the task's workers (`work.task_id` / task rows); the owner picks one to merge.
+
+**Acceptance:** moving cards changes state; dependencies block starting; a task with two workers
+shows both and merging one discards the other; tests for queue order.
 
 ## Task 4: continue and follow-up
 
@@ -95,6 +145,14 @@ malformed replies are rejected with a clear message.
 **Acceptance:** a linked task's `context.md` contains the objective; unlinked tasks unchanged.
 
 ---
+
+## Task 6: idle, stalled and orphaned workers
+
+- Compute idle / stalled / orphaned from last activity (files, commits, messages, handoffs).
+- Actions: Nudge, Reassign (new worker for another agent from the same branch + handoff),
+  Pause, Archive (keep branch, remove worktree), Abandon; reason shown on the card.
+
+**Acceptance:** thresholds from a setting; reassign keeps the branch and posts the handoff; tests.
 
 ## How to run this through Nexo
 
