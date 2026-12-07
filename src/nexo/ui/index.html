@@ -94,7 +94,19 @@
   .work-row .pill { flex: none; }
   .work-summary { display: flex; gap: 5px; flex-wrap: wrap; padding: 0 16px 6px; }
   .work-numstat { display: flex; flex-direction: column; gap: 2px; margin-bottom: 6px; }
-  .ns-row { display: flex; align-items: center; gap: 10px; padding: 4px 8px; border-radius: 6px; }
+  .ns-row { display: flex; align-items: center; gap: 10px; padding: 5px 8px; border-radius: 6px; width: 100%; border: 0;
+    text-align: left; cursor: pointer; color: var(--ink); background: transparent; }
+  .ns-row:hover { outline: 1px solid var(--line); }
+  .ns-row.open { background: var(--accent-bg) !important; }
+  .ns-caret { color: var(--ink-3); width: 10px; font-size: 11px; }
+  .ns-detail { margin: 2px 0 10px 18px; }
+  .ns-detail pre.code { border-top: 1px solid var(--line); border-radius: 10px; max-height: 50vh; }
+  .ns-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 6px 0; }
+  .work-summary-box { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin: 4px 0 14px; background: var(--bg); }
+  .work-brief { margin: 0 0 10px; color: var(--ink-2); font-size: 13.5px; line-height: 1.5; }
+  .ai-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+  .ai-head .muted { font-size: 11px; flex: 1; }
+  .ai-text { white-space: pre-wrap; font-size: 13px; line-height: 1.55; }
   .ns-row:nth-child(odd) { background: var(--panel-2); }
   .ns-row code { flex: 1; font: 12px var(--mono); overflow-wrap: anywhere; }
   .ns-row.hot { background: var(--warn-bg); }
@@ -2431,10 +2443,14 @@ loadCatalog();
 // Direct links: #agents, #workspace … and #agents/<name> to open one agent.
 const LINKABLE_VIEWS = ["tasks", "workspace", "agents", "context", "models", "connections"];
 function openFromHash() {
-  const [v, item] = decodeURIComponent(location.hash.slice(1)).split("/");
-  if (v === "work" && item) {  // #work/<id> opens one worker's panel
+  const [v, item, ...rest] = decodeURIComponent(location.hash.slice(1)).split("/");
+  if (v === "work" && item) {  // #work/<id>[/<file>] opens one worker's panel, optionally with a file expanded
     setView("tasks");
-    loadWorkBoard().then(() => { const w = workItems.find(x => x.id.startsWith(item)); if (w) openWorkItem(w.id); }).catch(() => {});
+    loadWorkBoard().then(() => {
+      const w = workItems.find(x => x.id.startsWith(item)); if (!w) return;
+      if (rest.length) (workExpanded[w.id] || (workExpanded[w.id] = new Set())).add(rest.join("/"));
+      openWorkItem(w.id);
+    }).catch(() => {});
     return;
   }
   if (!LINKABLE_VIEWS.includes(v)) return;

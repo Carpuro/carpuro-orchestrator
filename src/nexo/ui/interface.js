@@ -494,6 +494,7 @@ function renderWorkPanel(item) {
   if (act.uncommitted) chip(`${act.uncommitted} uncommitted file${act.uncommitted === 1 ? "" : "s"}`);
   box.append(chips);
   box.append(el("div", "path", item.worktree));
+  box.append(summaryBox(item));
 
   if (item.note) { box.append(el("h5", "sec", "Handoff")); box.append(el("div", "tasktext", item.note)); }
   for (const c of item.conflicts) {
@@ -519,16 +520,22 @@ function renderWorkPanel(item) {
   box.append(acts);
 
   const hot = new Set(item.conflicts.flatMap(c => c.files));
-  box.append(el("h5", "sec", `Files changed (${act.numstat.length || item.files.length})`));
+  box.append(el("h5", "sec", `Files changed (${act.numstat.length || item.files.length}) · click a file for its diff`));
   const table = el("div", "work-numstat");
-  const rows = act.numstat.length ? act.numstat : item.files.map(f => ({ file: f, added: null, removed: null }));
-  for (const f of rows) {
-    const r = el("div", "ns-row" + (hot.has(f.file) ? " hot" : ""));
-    r.append(el("code", null, f.file));
-    if (f.added !== null) r.append(el("span", "ns-add", `+${f.added}`), el("span", "ns-del", `−${f.removed}`));
+  const stats = Object.fromEntries(act.numstat.map(f => [f.file, f]));
+  const files = item.files.length ? item.files : act.numstat.map(f => f.file);
+  const open = workExpanded[item.id] || (workExpanded[item.id] = new Set());
+  for (const file of files) {
+    const st = stats[file];
+    const r = el("button", "ns-row" + (hot.has(file) ? " hot" : "") + (open.has(file) ? " open" : ""));
+    r.append(el("span", "ns-caret", open.has(file) ? "▾" : "▸"), el("code", null, file));
+    if (st) r.append(el("span", "ns-add", `+${st.added}`), el("span", "ns-del", `−${st.removed}`));
+    else r.append(el("span", "muted", "new / uncommitted"));
+    r.onclick = () => { open.has(file) ? open.delete(file) : open.add(file); renderWorkPanel(item); };
     table.append(r);
+    if (open.has(file)) table.append(fileDetail(item, file, hot.has(file)));
   }
-  if (!rows.length) table.append(el("span", "muted", "No changes yet."));
+  if (!files.length) table.append(el("span", "muted", "No changes yet."));
   box.append(table);
 
   box.append(el("h5", "sec", `Commits (${act.commits.length})`));
@@ -553,4 +560,89 @@ function renderWorkPanel(item) {
                 el("span", "pill s-idle", m.kind), el("span", "muted", ago(m.created_at)), el("div", null, m.body));
     box.append(line);
   }
+}
+
+// ---------------------------------------------------------------- worker review: summary + per-file diffs
+const workExpanded = {};      // work id -> Set of expanded files (survives the 3 s refresh)
+const workDiffs = {};         // "id:file" -> diff payload
+const workSummaries = {};     // work id -> AI summary payload (or {loading})
+
+function briefSummary(item) {
+  const act = item.activity, name = NAMES[item.agent] || item.agent;
+  const added = act.numstat.reduce((n, f) => n + f.added, 0), removed = act.numstat.reduce((n, f) => n + f.removed, 0);
+  const folders = {};
+  for (const f of item.files) { const dir = f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : "(repo root)"; folders[dir] = (folders[dir] || 0) + 1; }
+  const top = Object.entries(folders).sort((a, b) => b[1] - a[1])[0];
+  const parts = [];
+  if (!item.files.length) parts.push(`${name} has started but has not changed any file yet.`);
+  else parts.push(`${name} has made ${act.commits.length} commit${act.commits.length === 1 ? "" : "s"} touching ${item.files.length} file${item.files.length === 1 ? "" : "s"} (+${added}/−${removed})` +
+                  (top ? `, mostly in ${top[0]}` : "") + ".");
+  if (act.commits[0]) parts.push(`Latest: “${act.commits[0].subject}” ${ago(act.commits[0].at)}.`);
+  if (act.uncommitted) parts.push(`${act.uncommitted} file${act.uncommitted === 1 ? " is" : "s are"} not committed yet.`);
+  for (const c of item.conflicts) parts.push(`Overlaps with ${NAMES[c.agent] || c.agent} on ${c.files.join(", ")}.`);
+  if (item.status === "submitted") parts.push("Submitted: ready for your review and merge.");
+  return parts.join(" ");
+}
+
+function summaryBox(item) {
+  const box = el("div", "work-summary-box");
+  box.append(el("p", "work-brief", briefSummary(item)));
+  const ai = workSummaries[item.id];
+  const row = el("div", "ai-summary");
+  if (ai && ai.loading) row.append(el("span", "muted pulse", "Writing a summary of the diff…"));
+  else if (ai && ai.summary) {
+    const head = el("div", "ai-head");
+    head.append(el("b", null, "✨ AI summary"), el("span", "muted", `${ai.model}${ai.cached ? " · cached" : ""}`));
+    const again = el("button", "btn sm ghost", "Refresh"); again.onclick = () => requestSummary(item, true); head.append(again);
+    row.append(head, el("div", "ai-text", ai.summary));
+  } else {
+    if (ai && ai.error) row.append(el("div", "err", ai.error));
+    const b = el("button", "btn sm", "✨ AI summary of the diff");
+    b.title = "A fast model (the advisor role) reads the diff and writes a few bullets. Cached until the work changes.";
+    b.onclick = () => requestSummary(item, false); row.append(b);
+  }
+  box.append(row);
+  if (!ai) api(`/api/work/${item.id}/summary`).then(s => { if (s && s.summary) { workSummaries[item.id] = s; if (selectedWork === item.id) renderWorkPanel(item); } }).catch(() => {});
+  return box;
+}
+
+async function requestSummary(item, force) {
+  if (force) delete workSummaries[item.id];
+  workSummaries[item.id] = { loading: true }; renderWorkPanel(item);
+  try { workSummaries[item.id] = await post(`/api/work/${item.id}/summary`, {}); }
+  catch (e) { workSummaries[item.id] = { error: e.message }; }
+  if (selectedWork === item.id) renderWorkPanel(workItems.find(w => w.id === item.id) || item);
+}
+
+function fileDetail(item, file, isHot) {
+  const key = `${item.id}:${file}`, wrap = el("div", "ns-detail");
+  const acts = el("div", "ns-actions");
+  const btn = (text, fn) => { const b = el("button", "btn sm", text); b.onclick = (e) => { e.stopPropagation(); fn(); }; acts.append(b); };
+  btn("Open in Workspace", async () => {
+    setView("workspace");
+    try { await openWorkspaceTarget({ repo: item.worktree }); await wsOpenFile(file); } catch (e) { toast(e.message); }
+  });
+  btn("Open in VS Code", async () => {
+    try { await post("/api/workspace/vscode", { repo: item.worktree, path: file }); toast("Opened in VS Code"); } catch (e) { toast(e.message); }
+  });
+  btn("Copy path", async () => {
+    const full = item.worktree + "\\" + file.replace(/\//g, "\\");
+    try { await navigator.clipboard.writeText(full); toast("Path copied"); } catch (e) { toast(full); }
+  });
+  btn("Reload diff", () => { delete workDiffs[key]; renderWorkPanel(item); });
+  if (isHot) acts.append(el("span", "work-warn", "⚠ another worker is changing this file too"));
+  wrap.append(acts);
+  const d = workDiffs[key];
+  if (!d) {
+    wrap.append(el("div", "muted", "Loading diff…"));
+    api(`/api/work/${item.id}/diff?file=${encodeURIComponent(file)}`)
+      .then(r => { workDiffs[key] = r; if (selectedWork === item.id) renderWorkPanel(item); })
+      .catch(e => { workDiffs[key] = { error: e.message }; if (selectedWork === item.id) renderWorkPanel(item); });
+  } else if (d.error) wrap.append(el("div", "err", d.error));
+  else if (d.binary) wrap.append(el("div", "muted", "Binary file: open it in VS Code."));
+  else {
+    wrap.append(diffView(d.diff));
+    if (d.truncated) wrap.append(el("div", "muted", "Diff truncated: open the file to see all of it."));
+  }
+  return wrap;
 }
