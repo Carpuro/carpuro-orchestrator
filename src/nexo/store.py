@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS tasks (
 
 # Columns added after v0.3; existing databases are migrated on connect.
 EXTRA_COLUMNS = {
+    "objective_id": "TEXT",
     "title": "TEXT",
     "model": "TEXT",            # worker model ('' = agent default)
     "reviewer_model": "TEXT",
@@ -57,7 +58,7 @@ EXTRA_COLUMNS = {
     "superseded_work": "TEXT",
 }
 
-FIELDS = ("status", "verdict", "note", "rounds", "check_status", "worker_seconds", "finished_at", "agent", "model", "options", "merge_conflicts", "auto_resolve_attempts", "superseded_work")
+FIELDS = ("status", "verdict", "note", "rounds", "check_status", "worker_seconds", "finished_at", "agent", "model", "options", "merge_conflicts", "auto_resolve_attempts", "superseded_work", "objective_id")
 
 
 def _now() -> str:
@@ -68,7 +69,12 @@ def _migrate(conn: sqlite3.Connection) -> None:
     existing = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
     for name, kind in EXTRA_COLUMNS.items():
         if name not in existing:
-            conn.execute(f"ALTER TABLE tasks ADD COLUMN {name} {kind}")
+            try:
+                conn.execute(f"ALTER TABLE tasks ADD COLUMN {name} {kind}")
+            except sqlite3.OperationalError as exc:
+                # Another request may have migrated the same database meanwhile.
+                if "duplicate column name" not in str(exc):
+                    raise
 
 
 @contextmanager

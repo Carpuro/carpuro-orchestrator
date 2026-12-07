@@ -25,6 +25,7 @@ from . import advisor, agents, availability, bench, config, connections, context
 from . import coord, mergeflow, review
 from . import __version__
 from . import runtime, settings
+from . import projects, objectives
 
 TOKEN = secrets.token_urlsafe(24)
 MAX_LOG_CHARS = 40_000
@@ -123,6 +124,9 @@ def _create_tasks(body: dict) -> list[str]:
     _ensure_available([w.get("agent") for w in workers] + [reviewer])
     group_id = "cmp-" + store.new_id() if len(workers) > 1 else None
     base_options = dict(body.get("options") or {})
+    project = projects.for_repo(body["repo"])
+    if project and "check_cmd" not in base_options:
+        base_options["check_cmd"] = project["check_cmd"]
     ids = []
     for w in workers:
         options = {**base_options, "effort": w.get("effort") or base_options.get("effort")}
@@ -132,6 +136,7 @@ def _create_tasks(body: dict) -> list[str]:
             body.get("task", ""), Path(body.get("repo") or "."), w.get("agent") or roles.load()["worker"]["agent"], reviewer,
             body.get("base") or None, title=body.get("title"), model=w.get("model"),
             reviewer_model=body.get("reviewer_model"), options=options, group_id=group_id, advice=body.get("advice"), plan=body.get("plan"),
+            objective_id=body.get("objective_id") or None,
         ))
     return ids
 
@@ -142,6 +147,7 @@ def _detail(task_id: str) -> dict | None:
         return None
     data = _row(row)
     data["options"] = store.options(row)
+    data["objective"] = objectives.get(row["objective_id"]) if row["objective_id"] else None
     data["merge_conflicts"] = json.loads(row["merge_conflicts"] or "[]")
     if row["status"] in ("awaiting_approval", "merge_failed"):
         try:
@@ -238,6 +244,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(HTTPStatus.UNAUTHORIZED, "Missing or invalid token")
         if path == "/api/tasks":
             return self._json(200, [_row(r) for r in store.all_tasks(200)])
+        if path == "/api/projects":
+            return self._json(200, projects.all_projects())
+        if path == "/api/objectives":
+            return self._json(200, objectives.all_objectives())
+        objective = re.fullmatch(r"/api/objectives/([0-9a-f]{8})", path)
+        if objective:
+            result = objectives.get(objective.group(1))
+            return self._json(200, result) if result else self._error(404, "Objective not found")
         if path == "/api/agents":
             snap = availability.snapshot()
             if any(_stale(e) for e in snap.values()):
@@ -376,6 +390,16 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if _restart_pending:
                 raise ValueError("Nexo is restarting")
+            if path == "/api/projects":
+                return self._json(201, projects.create(body.get("name", ""), body.get("repos"),
+                                                     body.get("check_cmd", ""), body.get("roles")))
+            if path == "/api/objectives":
+                return self._json(201, objectives.save(body))
+            objective = re.fullmatch(r"/api/objectives/([0-9a-f]{8})", path)
+            if objective:
+                if not objectives.get(objective.group(1)):
+                    return self._error(404, "Objective not found")
+                return self._json(200, objectives.save(body, objective.group(1)))
             if path == "/api/settings":
                 return self._json(200, settings.save(body))
             if path == "/api/restart":

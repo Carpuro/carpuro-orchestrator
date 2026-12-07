@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -35,6 +36,7 @@ CREATE TABLE IF NOT EXISTS work (
 );
 """
 OPEN = ("active", "submitted", "paused")
+EXTRA_COLUMNS = {"objective_id": "TEXT"}
 AGENT_RE = re.compile(r"^[a-z][a-z0-9-]{1,24}$")
 
 
@@ -50,13 +52,27 @@ def _slug(text: str) -> str:
 def _rows(sql: str, args=()) -> list[dict]:
     with store.connect() as conn:
         conn.executescript(SCHEMA)
+        _migrate(conn)
         return [dict(r) for r in conn.execute(sql, args).fetchall()]
 
 
 def _exec(sql: str, args=()) -> None:
     with store.connect() as conn:
         conn.executescript(SCHEMA)
+        _migrate(conn)
         conn.execute(sql, args)
+
+
+def _migrate(conn) -> None:
+    existing = {r[1] for r in conn.execute("PRAGMA table_info(work)")}
+    for name, kind in EXTRA_COLUMNS.items():
+        if name not in existing:
+            try:
+                conn.execute(f"ALTER TABLE work ADD COLUMN {name} {kind}")
+            except sqlite3.OperationalError as exc:
+                # Concurrent dashboard requests can both observe the old schema.
+                if "duplicate column name" not in str(exc):
+                    raise
 
 
 def get(work_id: str) -> dict | None:

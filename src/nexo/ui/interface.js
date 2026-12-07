@@ -450,6 +450,91 @@ const prefSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* p
 let listMode = prefGet("nexo.listMode", "current");
 let collapsedProjects = new Set(JSON.parse(prefGet("nexo.collapsedProjects", "[]")));
 let historyWork = [];
+let projectData = [], objectiveData = [];
+const sameRepo = (a, b) => String(a).replaceAll("\\", "/").replace(/\/$/, "").toLowerCase() === String(b).replaceAll("\\", "/").replace(/\/$/, "").toLowerCase();
+
+async function loadObjectiveData() {
+  [projectData, objectiveData] = await Promise.all([api("/api/projects"), api("/api/objectives")]);
+}
+
+let projectCheckPrefill = null;
+function prefillProject() {
+  const project = projectData.find(p => p.repos.some(r => sameRepo(r, repoValue())));
+  const check = $("cCheck");
+  if (!check.value || check.value === projectCheckPrefill) check.value = project ? project.check_cmd : "";
+  projectCheckPrefill = project ? project.check_cmd : "";
+  const select = $("cObjective"), previous = select.value;
+  select.replaceChildren(new Option("Unplanned", ""));
+  for (const o of objectiveData.filter(o => project && o.project_id === project.id && o.status === "active"))
+    select.append(new Option(o.title, o.id));
+  if ([...select.options].some(o => o.value === previous)) select.value = previous;
+}
+
+async function editObjective(project, objective = null) {
+  selected = null; selectedWork = null; detail = null;
+  const box = $("detail"); box.replaceChildren();
+  const form = el("form", "card");
+  form.append(el("h2", null, objective ? "Edit objective" : "Create objective"), el("p", "muted", project.name));
+  const field = (label, tag, value, type = "text") => {
+    const wrapper = el("label", null, label), input = el(tag); input.value = value || "";
+    if (tag === "input") input.type = type;
+    wrapper.append(input); form.append(wrapper); return input;
+  };
+  const title = field("Title", "input", objective?.title); title.required = true;
+  const why = field("Why", "textarea", objective?.why);
+  const target = field("Target date", "input", objective?.target_date, "date");
+  const status = field("Status", "select", "");
+  for (const s of ["active", "done", "dropped"]) status.append(new Option(s, s));
+  status.value = objective?.status || "active";
+  const criteria = (objective?.criteria || []).map(c => ({...c}));
+  const criterionBox = el("div"); form.append(el("h5", "sec", "Success criteria"), criterionBox);
+  const renderCriteria = () => {
+    criterionBox.replaceChildren();
+    criteria.forEach((c, i) => {
+      const row = el("div", "checks"), met = el("input"), text = el("input"), remove = el("button", "btn sm", "Remove");
+      met.type = "checkbox"; met.checked = c.met; met.setAttribute("aria-label", `Criterion ${i + 1} met`);
+      met.onchange = () => c.met = met.checked;
+      text.value = c.text; text.required = true; text.setAttribute("aria-label", `Criterion ${i + 1}`); text.oninput = () => c.text = text.value;
+      remove.type = "button"; remove.onclick = () => { criteria.splice(i, 1); renderCriteria(); };
+      row.append(met, text, remove); criterionBox.append(row);
+    });
+  };
+  renderCriteria();
+  const add = el("button", "btn sm", "+ Criterion"); add.type = "button";
+  add.onclick = () => { criteria.push({text:"", met:false}); renderCriteria(); }; form.append(add);
+  const links = [];
+  const linked = (kind, item) => (objective?.[kind] || []).some(r => r.id === item.id);
+  const error = el("p", "err");
+  const save = el("button", "btn primary", "Save objective"); save.type = "submit"; save.disabled = true;
+  form.append(el("h5", "sec", "Linked tasks and work"));
+  box.append(form);
+  try {
+    const [allTasks, allWork] = await Promise.all([api("/api/tasks"), api("/api/work?all=1")]);
+    for (const [kind, items] of [["tasks", allTasks], ["work", allWork]]) {
+      for (const item of items.filter(i => project.repos.some(r => sameRepo(r, i.repo)))) {
+        const label = el("label", "toggle"), input = el("input"); input.type = "checkbox"; input.checked = linked(kind, item);
+        label.append(input, document.createTextNode(`${item.title || item.intent || firstLine(item.task)} · ${item.status}`));
+        form.append(label); links.push({kind, item, input});
+      }
+    }
+    save.disabled = false;
+  } catch (e) { error.textContent = e.message; }
+  const cancel = el("button", "btn", "Cancel"); cancel.type = "button";
+  cancel.onclick = () => { box.replaceChildren(el("div", "empty", "Select a task, or start a new one.")); };
+  form.append(error, save, cancel);
+  form.onsubmit = async e => {
+    e.preventDefault(); save.disabled = true;
+    const body = {project_id:project.id, title:title.value, why:why.value, target_date:target.value || null, status:status.value, criteria};
+    for (const kind of ["tasks", "work"]) {
+      body[`link_${kind}`] = links.filter(l => l.kind === kind && l.input.checked).map(l => l.item.id);
+      body[`unlink_${kind}`] = links.filter(l => l.kind === kind && !l.input.checked && linked(kind, l.item)).map(l => l.item.id);
+    }
+    try {
+      const result = await post(objective ? `/api/objectives/${objective.id}` : "/api/objectives", body);
+      await loadObjectiveData(); renderLevels(); toast("Objective saved"); editObjective(project, result);
+    } catch (e) { error.textContent = e.message; save.disabled = false; }
+  };
+}
 const repoName = (r) => String(r || "").split(/[\\/]/).filter(Boolean).pop() || "No repository";
 const taskClosed = (t) => CLOSED_TASK.has(t.status) && !t.running;
 
@@ -563,7 +648,8 @@ function renderLevels() {
 
   const groups = new Map();
   const add = (repo, kind, obj) => {
-    const k = repoName(repo);
+    const project = projectData.find(p => p.repos.some(r => sameRepo(r, repo)));
+    const k = project ? project.id : repo;
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push({ kind, obj, when: obj.updated_at || obj.created_at || "" });
   };
@@ -572,17 +658,19 @@ function renderLevels() {
   } else {
     currentWork.forEach(w => add(w.repo, "work", w)); currentTasks.forEach(t => add(t.repo, "task", t));
   }
+  projectData.forEach(p => { if (!groups.has(p.id)) groups.set(p.id, []); });
   if (!groups.size) {
     box.append(el("div", "empty", listMode === "history" ? "Nothing closed yet." : "Nothing in progress. Start a new task, or look in History."));
     return;
   }
   const latest = (rows) => rows.reduce((m, r) => (r.when > m ? r.when : m), "");
   for (const [name, rows] of [...groups].sort((a, b) => latest(b[1]).localeCompare(latest(a[1])))) {
+    const project = projectData.find(p => p.id === name);
     rows.sort((a, b) => b.when.localeCompare(a.when));
     const open = !collapsedProjects.has(name);
     const sec = el("div", "level-project");
     const head = el("button", "level-head");
-    head.append(el("span", "level-caret", open ? "▾" : "▸"), el("span", "level-name", name),
+    head.append(el("span", "level-caret", open ? "▾" : "▸"), el("span", "level-name", project ? project.name : repoName(name)),
                 el("span", "level-kind", "project"), el("span", "level-n", String(rows.length)));
     head.onclick = () => {
       open ? collapsedProjects.add(name) : collapsedProjects.delete(name);
@@ -591,8 +679,21 @@ function renderLevels() {
     sec.append(head);
     if (open) {
       const items = el("div", "level-items");
-      items.append(el("div", "level-sub", "Objective · none yet"));
-      for (const r of rows) items.append(r.kind === "work" ? workRow(r.obj) : r.kind === "history" ? historyRow(r.obj) : taskRow(r.obj));
+      const appendRow = r => items.append(r.kind === "work" ? workRow(r.obj) : r.kind === "history" ? historyRow(r.obj) : taskRow(r.obj));
+      for (const objective of objectiveData.filter(o => project && o.project_id === project.id)) {
+        const p = objective.progress;
+        const button = el("button", "btn sm", `${objective.title} · ${p.done}/${p.total} · criteria ${p.criteria_met}/${p.criteria_total} · ${objective.status}`);
+        button.onclick = () => editObjective(project, objective); items.append(button);
+        const progress = el("progress"); progress.max = 1; progress.value = p.ratio;
+        progress.setAttribute("aria-label", `${objective.title} progress`); items.append(progress);
+        rows.filter(r => r.obj.objective_id === objective.id).forEach(appendRow);
+      }
+      if (project) {
+        const addObjective = el("button", "btn sm", "+ Objective");
+        addObjective.onclick = () => editObjective(project); items.append(addObjective);
+      }
+      items.append(el("div", "level-sub", "Unplanned"));
+      rows.filter(r => !r.obj.objective_id).forEach(appendRow);
       sec.append(items);
     }
     box.append(sec);
@@ -619,6 +720,8 @@ function renderWorkPanel(item) {
   box.append(meta);
   const chips = el("div", "chips");
   const chip = (t) => chips.append(el("span", "chip", t));
+  const objective = objectiveData.find(o => o.id === item.objective_id);
+  if (objective) chip(`objective: ${objective.title}`);
   chip(`started ${ago(item.created_at)}`);
   chip(act.last_change ? `last change ${ago(act.last_change)}` : "no changes yet");
   chip(`${act.commits.length} commit${act.commits.length === 1 ? "" : "s"}`);

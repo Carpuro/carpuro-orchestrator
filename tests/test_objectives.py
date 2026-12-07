@@ -1,0 +1,147 @@
+import json
+import sqlite3
+import shutil
+import subprocess
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+from nexo import config, objectives, projects, store, work
+from test_server import base_url, call
+
+
+def task(repo, task_id="abc12345", status="queued"):
+    store.create(id=task_id, task="Deliver feature", repo=str(repo), base="main", branch="feature",
+                 worktree=str(repo / "wt"), agent="fake", status=status,
+                 options=json.dumps({"check_cmd": "pytest -q"}))
+    return task_id
+
+
+def work_item(repo, item_id="def12345"):
+    work._exec("INSERT INTO work (id, agent, repo, base, branch, worktree, intent, status, created_at, updated_at) "
+               "VALUES (?, 'codex', ?, 'main', 'feature', ?, 'Feature work', 'active', ?, ?)",
+               (item_id, str(repo), str(repo / "wt"), store._now(), store._now()))
+    return item_id
+
+
+def test_seed_from_tasks_and_work_is_idempotent(tmp_path):
+    task(tmp_path / "one")
+    work_item(tmp_path / "two")
+    first = projects.all_projects()
+    assert len(first) == 2
+    assert projects.all_projects() == first
+    assert projects.for_repo(str(tmp_path / "one"))["check_cmd"] == "pytest -q"
+    assert projects.for_repo(str(tmp_path / "two"))["roles"] == {}
+
+
+def test_progress_edit_unlink_and_atomic_validation(tmp_path):
+    tid = task(tmp_path)
+    wid = work_item(tmp_path)
+    project = projects.all_projects()[0]
+    objective = objectives.save({"project_id": project["id"], "title": "Ship feature",
+                                 "criteria": [{"text": "Owner accepts", "met": False}],
+                                 "link_tasks": [tid], "link_work": [wid]})
+    oid = objective["id"]
+    assert objective["progress"] == {"done": 0, "total": 2, "ratio": 0, "criteria_met": 0, "criteria_total": 1}
+    store.update(tid, status="merged")
+    assert objectives.get(oid)["progress"]["ratio"] == 0.5
+    store.update(tid, status="rejected")
+    assert objectives.get(oid)["progress"]["done"] == 0
+    store.update(tid, status="merged")
+    work._exec("UPDATE work SET status='merged' WHERE id=?", (wid,))
+    result = objectives.save({"criteria": [{"text": "Owner accepts", "met": True}], "status": "done"}, oid)
+    assert result["progress"]["done"] == 2 and result["progress"]["criteria_met"] == 1
+    assert objectives.save({"unlink_tasks": [tid], "unlink_work": [wid]}, oid)["progress"]["total"] == 0
+    assert store.get(tid)["objective_id"] is None
+    with pytest.raises(ValueError, match="Unknown tasks"):
+        objectives.save({"title": "Must roll back", "link_tasks": [tid, "missing"]}, oid)
+    assert objectives.get(oid)["title"] == "Ship feature"
+    assert store.get(tid)["objective_id"] is None
+    task(tmp_path / "foreign", "abcd6789")
+    with pytest.raises(ValueError, match="repository"):
+        objectives.save({"link_tasks": ["abcd6789"]}, oid)
+
+
+def test_legacy_migration_retains_rows(tmp_path):
+    # Emulate databases from before objective_id existed in either registry.
+    with sqlite3.connect(config.db_path()) as conn:
+        conn.executescript(store.SCHEMA + work.SCHEMA)
+    task(tmp_path)
+    work_item(tmp_path)
+    assert store.get("abc12345")["objective_id"] is None
+    assert work.get("def12345")["objective_id"] is None
+    projects.all_projects()
+    assert store.get("abc12345")["task"] == "Deliver feature"
+
+
+def test_concurrent_dashboard_requests_upgrade_legacy_work(tmp_path, monkeypatch):
+    for i in range(10):
+        monkeypatch.setenv("NEXO_HOME", str(tmp_path / f"state-{i}"))
+        with store.connect() as conn:
+            conn.executescript(work.SCHEMA)
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            futures = [pool.submit(fn) for fn in (projects.all_projects, objectives.all_objectives,
+                                                   lambda: work._rows("SELECT * FROM work"))]
+            assert [f.result() for f in futures] == [[], [], []]
+
+
+def test_project_objective_endpoints_and_task_prefill(base_url, repo, monkeypatch):
+    from nexo import server
+    monkeypatch.setattr(server, "_in_background", lambda *args: None)
+    status, project = call(base_url + "/api/projects", "POST", {"name": "Demo", "repos": [str(repo)], "check_cmd": "pytest -q"})
+    assert status == 201
+    url = base_url + "/api/objectives"
+    assert call(url, token=None)[0] == 401
+    status, obj = call(url, "POST", {"project_id": project["id"], "title": "Ship", "target_date": "2027-01-01"})
+    assert status == 201
+    status, created = call(base_url + "/api/tasks", "POST", {"repo": str(repo), "task": "Feature", "agent": "fake", "objective_id": obj["id"]})
+    assert status == 201
+    tid = created["id"]
+    assert store.options(store.get(tid))["check_cmd"] == "pytest -q"
+    assert store.get(tid)["objective_id"] == obj["id"]
+    store.update(tid, status="merged")
+    detail_url = url + "/" + obj["id"]
+    assert call(detail_url)[1]["progress"]["ratio"] == 1
+    assert call(base_url + "/api/tasks/" + tid)[1]["objective"]["title"] == "Ship"
+    assert call(detail_url, "POST", {"unlink_tasks": [tid], "status": "dropped"})[1]["progress"]["total"] == 0
+    assert call(url + "/deadbeef")[0] == 404
+    assert call(detail_url, "POST", {"status": "invalid"})[0] == 400
+    assert call(url, "POST", {"project_id": project["id"], "title": "Bad", "criteria": ["invalid"]})[0] == 400
+    assert len(call(base_url + "/api/projects")[1]) == 1
+    assert len(call(url)[1]) == 1
+
+
+def test_link_existing_task_via_api(base_url, tmp_path):
+    tid = task(tmp_path)
+    project = call(base_url + "/api/projects")[1][0]
+    obj = call(base_url + "/api/objectives", "POST", {"project_id": project["id"], "title": "Existing work"})[1]
+    url = base_url + "/api/objectives/" + obj["id"]
+    assert call(url, "POST", {"link_tasks": [tid]})[1]["progress"]["total"] == 1
+    store.update(tid, status="merged")
+    assert call(url)[1]["progress"]["done"] == 1
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_composer_project_defaults_and_objective_filter():
+    from nexo.proc import HIDDEN
+    interface = (Path(__file__).resolve().parents[1] / "src/nexo/ui/interface.js").read_text(encoding="utf-8")
+    functions = "let projectData" + interface.split("let projectData", 1)[1].split("async function editObjective", 1)[0]
+    script = r'''
+const assert = require('node:assert/strict');
+function Option(text, value) {this.text=text;this.value=value;}
+const check={value:''}, select={value:'', options:[],replaceChildren(...x){this.options=x;this.value=x[0].value;},append(x){this.options.push(x);}};
+function $(id){return id==='cCheck'?check:select;}
+let repo='C:/code/demo'; function repoValue(){return repo;}
+''' + functions + r'''
+projectData=[{id:'p',repos:['C:\\code\\demo'],check_cmd:'pytest -q'},{id:'q',repos:['C:/code/other'],check_cmd:'npm test'}];
+objectiveData=[{id:'a',project_id:'p',title:'Active',status:'active'},
+ {id:'b',project_id:'q',title:'Other',status:'active'},{id:'c',project_id:'p',title:'Done',status:'done'}];
+prefillProject(); assert.equal(check.value,'pytest -q'); assert.deepEqual(select.options.map(o=>o.value),['','a']);
+select.value='a'; prefillProject(); assert.equal(select.value,'a');
+repo='C:/code/other'; prefillProject(); assert.equal(check.value,'npm test'); assert.equal(select.value,'');
+check.value='custom check'; repo='C:/code/demo'; prefillProject(); assert.equal(check.value,'custom check');
+check.value=''; prefillProject(); assert.equal(check.value,'pytest -q');
+'''
+    result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
+    assert result.returncode == 0, result.stderr
