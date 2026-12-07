@@ -80,6 +80,8 @@ def test_create_review_and_approve_through_api(base_url, repo):
 @pytest.mark.parametrize("action", ["rebase", "resolve"])
 def test_task_merge_readiness_and_recovery_api(base_url, repo, action):
     from nexo import gitops, graph
+    from nexo import settings
+    settings.save({"auto_resolve_conflicts": False})  # exercise the owner's manual recovery route
 
     task_id = graph.start("Create hello.txt", repo, "fake", "fake")
     url = f"{base_url}/api/tasks/{task_id}"

@@ -11,11 +11,13 @@ main checkout. The registry is the shared board of who is working on what.
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import config, gitops, store
+from . import runtime, settings
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS work (
@@ -32,7 +34,7 @@ CREATE TABLE IF NOT EXISTS work (
     updated_at  TEXT NOT NULL
 );
 """
-OPEN = ("active", "submitted")
+OPEN = ("active", "submitted", "paused")
 AGENT_RE = re.compile(r"^[a-z][a-z0-9-]{1,24}$")
 
 
@@ -65,7 +67,7 @@ def get(work_id: str) -> dict | None:
 def for_path(path: str | Path) -> dict | None:
     """The open work item whose worktree contains `path` (lets agents omit the id)."""
     target = str(Path(path).resolve()).lower()
-    for item in _rows("SELECT * FROM work WHERE status IN ('active', 'submitted')"):
+    for item in _rows("SELECT * FROM work WHERE status IN ('active', 'submitted', 'paused')"):
         root = str(Path(item["worktree"]).resolve()).lower()
         if target == root or target.startswith(root + "\\") or target.startswith(root + "/"):
             return item
@@ -106,26 +108,37 @@ def touched(item: dict) -> list[str]:
                 path = path.split(" -> ", 1)[1]
             if path:
                 files.add(path.strip('"'))
-    except gitops.GitError:
+    except (gitops.GitError, OSError):
         pass
     return sorted(f for f in files if "__pycache__" not in f and not f.endswith(".pyc"))
 
 
-IDLE_AFTER_SECONDS = 300
+def classify(last: datetime, now: datetime, *, handoff_pending: bool = False, missing: bool = False) -> dict:
+    """Pure classification with an explicit clock for predictable owner settings."""
+    minutes = max(0, int((now - last).total_seconds() // 60))
+    limits = settings.load()
+    if missing or handoff_pending or minutes >= limits["orphaned_minutes"]:
+        state = "orphaned"
+        reason = ("Worktree is missing" if missing else "Handoff has not been picked up" if handoff_pending
+                  else f"No activity for {minutes} min")
+    elif minutes >= limits["stalled_minutes"]:
+        state, reason = "stalled", f"No activity for {minutes} min"
+    elif minutes >= limits["idle_minutes"]:
+        state, reason = "idle", f"No activity for {minutes} min"
+    else:
+        state, reason = "editing", f"Activity {minutes} min ago"
+    return {"classification": state, "reason": reason, "idle_minutes": minutes}
 
 
-def activity(item: dict) -> dict:
+def activity(item: dict, now: datetime | None = None) -> dict:
     """What a worker is doing right now, read from its worktree.
 
     Commits on its branch, per-file +/- lines (committed and uncommitted), the
     number of uncommitted files, and when it last changed something, which gives
-    a live state: editing (changed in the last 5 min), idle N min, or ready.
+    a live state and reason using the owner's idle/stalled/orphaned thresholds.
     """
     wt = Path(item["worktree"])
     out = {"commits": [], "numstat": [], "uncommitted": 0, "last_change": None, "state": item["status"]}
-    if not wt.exists():
-        out["state"] = "missing"
-        return out
     try:
         log = gitops.git("log", f"{item['base']}..HEAD", "--format=%h%x09%cI%x09%s", "-n", "15", cwd=wt)
         out["commits"] = [dict(zip(("hash", "at", "subject"), line.split("\t", 2))) for line in log.splitlines() if line]
@@ -143,10 +156,11 @@ def activity(item: dict) -> dict:
         out["numstat"] = [{"file": f, "added": a, "removed": r} for f, (a, r) in sorted(stats.items())]
         status = gitops.git("status", "--porcelain", "--untracked-files=all", cwd=wt).splitlines()
         out["uncommitted"] = len([l for l in status if "__pycache__" not in l])
-    except gitops.GitError:
+    except (gitops.GitError, OSError):
         pass
     # Last change: newest of the last commit and any modified file in the worktree.
-    stamps = []
+    stamps = [datetime.fromisoformat(item[k]).astimezone(timezone.utc)
+              for k in ("created_at", "updated_at") if item.get(k)]
     if out["commits"]:
         stamps.append(datetime.fromisoformat(out["commits"][0]["at"]).astimezone(timezone.utc))
     for f in item.get("files") or []:
@@ -154,16 +168,28 @@ def activity(item: dict) -> dict:
             stamps.append(datetime.fromtimestamp((wt / f).stat().st_mtime, timezone.utc))
         except OSError:
             pass
+    from . import coord
+    messages = coord._rows("SELECT * FROM messages WHERE work_id = ? ORDER BY created_at DESC, rowid DESC", (item["id"],))
+    for message in messages:
+        stamps.append(datetime.fromisoformat(message["created_at"]).astimezone(timezone.utc))
+    handoff = next((m for m in messages if m["kind"] == "handoff"), None)
+    pending = bool(handoff and not any(a != handoff["sender"] for a in json.loads(handoff["read_by"]))
+                   and not any(m["sender"] != handoff["sender"] and m["created_at"] >= handoff["created_at"] for m in messages)
+                   and item.get("updated_at", "") <= handoff["created_at"])
     if stamps:
         last = max(stamps)
+        if handoff and (last - datetime.fromisoformat(handoff["created_at"]).astimezone(timezone.utc)).total_seconds() >= 1:
+            pending = False
         out["last_change"] = last.isoformat(timespec="seconds")
+        out.update(classify(last, now or datetime.now(timezone.utc), handoff_pending=pending, missing=not (wt / ".git").exists()))
         if item["status"] == "active":
-            idle = (datetime.now(timezone.utc) - last).total_seconds()
-            out["state"] = "editing" if idle < IDLE_AFTER_SECONDS else f"idle {int(idle // 60)} min"
+            out["state"] = out["classification"]
     elif item["status"] == "active":
         out["state"] = "starting"
     if item["status"] == "submitted":
         out["state"] = "ready to merge"
+    if item["status"] == "paused":
+        out["state"] = "paused"
     return out
 
 
@@ -183,7 +209,7 @@ def _task_items(repo: str | None) -> list[dict]:
 
 
 def items(repo: str | None = None, include_closed: bool = False) -> list[dict]:
-    sql = "SELECT * FROM work" + ("" if include_closed else " WHERE status IN ('active', 'submitted')")
+    sql = "SELECT * FROM work" + ("" if include_closed else " WHERE status IN ('active', 'submitted', 'paused')")
     rows = _rows(sql + " ORDER BY updated_at DESC")
     if repo:
         rows = [r for r in rows if str(Path(r["repo"])).lower() == str(Path(repo)).lower()]
@@ -193,6 +219,7 @@ def items(repo: str | None = None, include_closed: bool = False) -> list[dict]:
         entry = {**r, "files": files, "exists": (Path(r["worktree"]) / ".git").exists(), "kind": "work"}
         if r["status"] in OPEN:
             entry["activity"] = activity(entry)
+            entry["superseded_by"] = superseded_candidates(r)
         result.append(entry)
     _attach_conflicts(result, repo)
     return result
@@ -213,6 +240,8 @@ def workers(repo: str | None = None) -> dict:
         "total": len(rows),
         "working": sum(1 for s in states if s in ("editing", "starting") or s.startswith("working") or s in ("reviewing", "checking", "queued")),
         "idle": sum(1 for s in states if s.startswith("idle")),
+        "stalled": sum(1 for s in states if s == "stalled"),
+        "orphaned": sum(1 for s in states if s == "orphaned"),
         "ready": sum(1 for s in states if s in ("ready to merge", "awaiting approval")),
         "overlaps": sum(1 for r in rows if r["conflicts"]),
     }
@@ -261,6 +290,7 @@ def submit(work_id: str, note: str = "") -> dict:
 
 def merge(work_id: str) -> dict:
     """Merge submitted work into its base branch (owner action from the dashboard/CLI)."""
+    runtime.require_current()
     item = _require(work_id, ("submitted",))
     repo = Path(item["repo"])
     if not _already_merged(repo, item["branch"], item["base"]):
@@ -315,7 +345,7 @@ def _restack(finished: dict) -> None:
     Without this, stacked work keeps pointing at a branch that was just deleted:
     its diffs come out empty and its merge fails.
     """
-    for other in _rows("SELECT * FROM work WHERE status IN ('active', 'submitted') AND base = ? AND repo = ?",
+    for other in _rows("SELECT * FROM work WHERE status IN ('active', 'submitted', 'paused') AND base = ? AND repo = ?",
                        (finished["branch"], finished["repo"])):
         _exec("UPDATE work SET base = ?, note = COALESCE(note, '') || ?, updated_at = ? WHERE id = ?",
               (finished["base"], f" [base moved to {finished['base']} after {finished['id']} landed]", _now(), other["id"]))
@@ -331,7 +361,7 @@ def base_missing(item: dict) -> bool:
 
 def reopen(work_id: str) -> dict:
     """Send submitted work back to active (the agent keeps working)."""
-    item = _require(work_id, ("submitted",))
+    item = _require(work_id, ("submitted", "paused"))
     _set(item["id"], "active")
     return get(item["id"])
 
@@ -343,3 +373,82 @@ def _require(work_id: str, statuses: tuple) -> dict:
     if item["status"] not in statuses:
         raise ValueError(f"Work {item['id']} is '{item['status']}'")
     return item
+
+
+def nudge(work_id: str, note: str = "") -> dict:
+    from . import coord
+    item = _require(work_id, OPEN)
+    coord.post(item["repo"], "owner", note or "Please report progress, blockers and next steps for this work.",
+               item["agent"], work_id=item["id"])
+    return get(item["id"])
+
+
+def pause(work_id: str) -> dict:
+    from . import coord
+    item = _require(work_id, OPEN)
+    coord.post(item["repo"], "owner", "Pause this work and leave a handoff before continuing.", item["agent"], work_id=item["id"])
+    _set(item["id"], "paused")
+    _release_claims(item)
+    return get(item["id"])
+
+
+def reassign(work_id: str, agent: str, note: str = "") -> dict:
+    from . import agents, coord
+    item = _require(work_id, OPEN)
+    agents.get(agent)
+    if agent == item["agent"]:
+        raise ValueError("Choose another agent")
+    new_id, now = store.new_id(), _now()
+    handoff = (f"Reassigned from {item['agent']} ({item['id']}). Continue on {item['branch']} "
+               f"in {item['worktree']}.\n{item['intent']}\n{item.get('note') or ''}\n{note}")
+    with store.connect() as conn:
+        conn.executescript(SCHEMA)
+        conn.execute("UPDATE work SET status = 'reassigned', updated_at = ? WHERE id = ?", (now, item["id"]))
+        conn.execute("INSERT INTO work (id, agent, repo, base, branch, worktree, intent, status, note, created_at, updated_at) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)",
+                     (new_id, agent, item["repo"], item["base"], item["branch"], item["worktree"], item["intent"], handoff, now, now))
+    _release_claims(item)
+    coord.post(item["repo"], "owner", handoff, agent, "handoff", new_id)
+    return get(new_id)
+
+
+def archive(work_id: str, *, superseded_by: str | None = None) -> dict:
+    item = _require(work_id, OPEN)
+    wt, repo = Path(item["worktree"]), Path(item["repo"])
+    if (wt / ".git").exists():
+        gitops.commit_all(wt, f"Archive work {item['id']}: preserve pending changes")
+        gitops.remove_worktree(repo, wt)
+    _set(item["id"], "superseded" if superseded_by else "archived",
+         f"Superseded by {superseded_by}" if superseded_by else "Archived; branch kept")
+    _release_claims(item)
+    return get(item["id"])
+
+
+def superseded_candidates(item: dict) -> list[dict]:
+    """Offer closure only for a task that explicitly references or includes this work."""
+    candidates = []
+    repo = Path(item["repo"])
+    containing = set()
+    try:
+        # Query ancestry once per card, rather than spawning git for every task.
+        ahead = gitops.git("rev-list", f"{item['base']}..{item['branch']}", cwd=repo).strip()
+        if ahead:
+            containing = set(gitops.git("branch", "--contains", item["branch"],
+                                       "--format=%(refname:short)", cwd=repo).splitlines())
+    except (gitops.GitError, OSError):
+        pass
+    for row in store.all_tasks(200):
+        if row["repo"] != item["repo"] or row["status"] in ("rejected", "no_changes", "failed", "error"):
+            continue
+        explicit = item["branch"] in row["task"] or bool(re.search(rf"\b{re.escape(item['id'])}\b", row["task"]))
+        included = row["branch"] in containing or item["id"] in json.loads(row["superseded_work"] or "[]")
+        if explicit or included:
+            candidates.append({"id": row["id"], "title": row["title"] or row["task"].splitlines()[0], "status": row["status"]})
+    return candidates
+
+
+def close_superseded(work_id: str, task_id: str) -> dict:
+    item = _require(work_id, OPEN)
+    if not any(t["id"] == task_id for t in superseded_candidates(item)):
+        raise ValueError("Task does not supersede this work item")
+    return archive(work_id, superseded_by=task_id)

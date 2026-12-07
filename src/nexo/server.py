@@ -24,14 +24,15 @@ from urllib.parse import parse_qs, urlsplit
 from . import advisor, agents, availability, bench, config, connections, context, gitops, graph, insights, navigation, planner, roles, store, terminals, usage, work, workspace
 from . import coord, mergeflow, review
 from . import __version__
+from . import runtime, settings
 
 TOKEN = secrets.token_urlsafe(24)
 MAX_LOG_CHARS = 40_000
 MAX_DIFF_CHARS = 200_000
-TASK_PATH = re.compile(r"^/api/tasks/([0-9a-f]{4,32})(?:/(approve|reject|revise|rebase|resolve))?$")
+TASK_PATH = re.compile(r"^/api/tasks/([0-9a-f]{4,32})(?:/(approve|reject|revise|rebase|resolve|retry|discard))?$")
 WORK_REVIEW = re.compile(r"^/api/work/([0-9a-f]{8})/(diff|summary)$")
 WORK_FLOW = re.compile(r"^/api/work/([0-9a-f]{8})/(readiness|rebase|ask|retarget)$")
-WORK_PATH = re.compile(r"^/api/work/([0-9a-f]{8})/(merge|abandon|reopen)$")
+WORK_PATH = re.compile(r"^/api/work/([0-9a-f]{8})/(merge|abandon|reopen|nudge|reassign|pause|archive|supersede)$")
 CUSTOM_DELETE = re.compile(r"^/api/custom-agents/([a-z][a-z0-9-]{1,24})/delete$")
 DELETE_PATH = re.compile(r"^/api/(mcp|secrets)/([a-z0-9][a-z0-9_-]{0,40})/delete$")
 FACT_PATH = re.compile(r"^/api/context/facts/([0-9a-f]{8})$")
@@ -73,6 +74,7 @@ def _refresh_in_background() -> None:
 # Task ids with a worker/merge thread running in this process.
 _active: set[str] = set()
 _active_lock = threading.Lock()
+_restart_pending = False
 
 
 def _row(row) -> dict:
@@ -83,9 +85,13 @@ def _row(row) -> dict:
 
 
 def _in_background(task_id: str, fn, *args) -> None:
+    with _active_lock:
+        if _restart_pending:
+            raise ValueError("Nexo is restarting")
+        if task_id in _active:
+            raise ValueError("Task is already running")
+        _active.add(task_id)
     def target():
-        with _active_lock:
-            _active.add(task_id)
         try:
             fn(*args)
         except Exception:
@@ -211,7 +217,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(HTTPStatus.FORBIDDEN, "Host not allowed")
         path = self.path.split("?", 1)[0]
         if path == "/api/health":
-            return self._json(200, {"app": "nexo", "version": __version__, "installed": _installed_version()})
+            return self._json(200, {"app": "nexo", "version": __version__, "installed": _installed_version(),
+                                    **runtime.health(), "restart_available": bool(getattr(self.server, "restart_callback", None))})
         if path == "/":
             html = self._asset("ui/index.html").decode("utf-8")
             return self._send(200, html.replace("__NEXO_TOKEN__", TOKEN).encode("utf-8"), "text/html; charset=utf-8")
@@ -273,6 +280,8 @@ class Handler(BaseHTTPRequestHandler):
             })
         if path == "/api/roles":
             return self._json(200, roles.load())
+        if path == "/api/settings":
+            return self._json(200, settings.load())
         if path == "/api/navigation":
             return self._json(200, {**navigation.load(), "defaults": navigation.defaults()["items"]})
         work_review = WORK_REVIEW.match(path)
@@ -350,6 +359,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._error(404, "Not found")
 
     def do_POST(self):
+        global _restart_pending
         if not self._local_host():
             return self._error(HTTPStatus.FORBIDDEN, "Host not allowed")
         if not self._authorized():
@@ -360,6 +370,23 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, "Invalid JSON")
         path = self.path.split("?", 1)[0]
         try:
+            if _restart_pending:
+                raise ValueError("Nexo is restarting")
+            if path == "/api/settings":
+                return self._json(200, settings.save(body))
+            if path == "/api/restart":
+                if any(t["alive"] for t in terminals.manager.list()):
+                    raise ValueError("Close running terminals before restarting Nexo")
+                with _active_lock:
+                    if _active:
+                        raise ValueError("Wait for running tasks to finish before restarting Nexo")
+                    callback = getattr(self.server, "restart_callback", None)
+                    if not callback:
+                        raise ValueError("Restart is unavailable for this embedded server; reopen Nexo")
+                    _restart_pending = True
+                self._json(202, {"restarting": True})
+                threading.Thread(target=callback, name="nexo-restart", daemon=True).start()
+                return
             if path == "/api/navigation":
                 return self._json(200, navigation.save(body))
             if path in ("/api/workspace/save", "/api/workspace/vscode", "/api/terminals"):
@@ -410,7 +437,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, mergeflow.ask_agent(flow.group(1), body.get("problem", ""), body.get("detail", "")))
             work_action = WORK_PATH.match(path)
             if work_action:
-                fn = {"merge": work.merge, "abandon": work.abandon, "reopen": work.reopen}[work_action.group(2)]
+                action, work_id = work_action.group(2), work_action.group(1)
+                if action == "nudge":
+                    return self._json(200, work.nudge(work_id, body.get("note", "")))
+                if action == "reassign":
+                    return self._json(200, work.reassign(work_id, body.get("agent", ""), body.get("note", "")))
+                if action == "supersede":
+                    return self._json(200, work.close_superseded(work_id, body.get("task_id", "")))
+                fn = {"merge": work.merge, "abandon": work.abandon, "reopen": work.reopen,
+                      "pause": work.pause, "archive": work.archive}[action]
                 return self._json(200, fn(work_action.group(1)))
             if path == "/api/custom-agents":
                 result = agents.save_custom(body.get("name", ""), body.get("spec") or {})
@@ -468,8 +503,21 @@ class Handler(BaseHTTPRequestHandler):
             match = TASK_PATH.match(path)
             if match and match.group(2):
                 action = match.group(2)
+                if match.group(1) in _active:
+                    raise ValueError("Task is already running")
                 row = graph.check_decision(match.group(1), action)
                 feedback = (body.get("feedback") or "").strip()
+                if action == "discard":
+                    graph.discard_failed(row["id"])
+                    return self._json(200, {"id": row["id"], "action": action})
+                if action == "retry":
+                    agent = body.get("agent") or row["agent"]
+                    agents.get(agent)
+                    _ensure_available([agent])
+                    if row["status"] == "no_changes" and not feedback:
+                        raise ValueError("Retry with instructions requires instructions")
+                    _in_background(row["id"], graph.retry, row["id"], feedback, agent, body.get("model"))
+                    return self._json(202, {"id": row["id"], "action": action})
                 if action == "revise" and not feedback:
                     raise ValueError("Revise needs feedback for the worker")
                 store.update(row["id"], status=f"{action}…")
@@ -516,6 +564,10 @@ def serve(port: int = 8765, open_browser: bool = True) -> None:
         sys.exit(f"Port {port} is already in use: another `nexo ui` is probably running. "
                  f"Open http://127.0.0.1:{port}/ or use --port.")
     url = f"http://127.0.0.1:{port}/"
+    def restart():
+        httpd.restart_requested = True
+        httpd.shutdown()
+    httpd.restart_callback = restart
     print(f"nexo dashboard on {url}  (Ctrl+C to stop)")
     if open_browser:
         import webbrowser
@@ -527,3 +579,6 @@ def serve(port: int = 8765, open_browser: bool = True) -> None:
         pass
     finally:
         httpd.server_close()
+        if getattr(httpd, "restart_requested", False):
+            from .app import launch
+            launch("ui", port)
