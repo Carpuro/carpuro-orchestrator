@@ -1072,7 +1072,7 @@ function renderAgentDialog() {
     hint.append(edit);
     const rm = el("button", "btn sm bad", "Remove this agent");
     rm.onclick = async () => {
-      if (!confirm(`Remove ${NAMES[name]} from Nexo? (The CLI itself is not uninstalled.)`)) return;
+      if (!await askDecision(`Remove ${NAMES[name]} from Nexo? (The CLI itself is not uninstalled.)`)) return;
       try { await post(`/api/custom-agents/${name}/delete`); $("agentDlg").close(); openAgent = null; await loadCatalog(); toast("Agent removed"); }
       catch (e) { toast(e.message); }
     };
@@ -1232,6 +1232,7 @@ function renderDetail() {
       conflicts.append(list); box.append(conflicts);
     }
   }
+  if (["failed", "error", "no_changes"].includes(d.status) && !d.running) box.append(taskRecoveryBox(d));
   if (d.status === "merge_failed" && !d.running) box.append(mergeRecoveryBox(d));
   if (d.status === "awaiting_approval" && !d.running) box.append(decisionBox(d));
 
@@ -1280,6 +1281,50 @@ function mergeRecoveryBox(d) {
     wrap.append(button);
   }
   wrap.append(note); return wrap;
+}
+
+function taskRecoveryBox(d) {
+  const wrap = el("div", "decide"), row = el("div", "row"), note = el("div", "muted");
+  const instructions = el("textarea"); instructions.placeholder = "Instructions for the next attempt";
+  instructions.value = drafts[d.id] || ""; instructions.oninput = () => { drafts[d.id] = instructions.value; };
+  const run = async (action, extra = {}) => {
+    try { await post(`/api/tasks/${d.id}/${action}`, {feedback: instructions.value, ...extra}); await refresh(); }
+    catch (e) { note.textContent = e.message; }
+  };
+  const retry = el("button", "btn", d.status === "no_changes" ? "Retry with instructions" : "Retry");
+  retry.onclick = () => run("retry"); row.append(retry);
+  const other = el("button", "btn", "Retry with another agent/model");
+  other.onclick = async () => {
+    other.disabled = true;
+    try {
+      const roles = await api("/api/roles"), models = await api("/api/models");
+      const presets = el("select"), agent = el("select"), model = el("select");
+      for (const [role, spec] of Object.entries(roles)) { const o = el("option", null, `${role}: ${spec.agent} / ${spec.model || "default"}`); o.value = role; presets.append(o); }
+      for (const name of Object.keys(models)) { const o = el("option", null, NAMES[name] || name); o.value = name; agent.append(o); }
+      const fillModels = () => {
+        model.replaceChildren(); const def = el("option", null, "Agent default"); def.value = ""; model.append(def);
+        for (const m of models[agent.value]?.models || []) { const name = typeof m === "string" ? m : m.id || m.name; const o = el("option", null, name); o.value = name; model.append(o); }
+      };
+      presets.onchange = () => {
+        const spec = roles[presets.value]; agent.value = spec.agent; fillModels();
+        if (spec.model && !Array.from(model.options).some(o => o.value === spec.model)) {
+          const option = el("option", null, spec.model); option.value = spec.model; model.append(option);
+        }
+        model.value = spec.model || "";
+      };
+      agent.onchange = fillModels; presets.value = "worker"; presets.onchange();
+      const start = el("button", "btn primary", "Start retry"); start.onclick = () => run("retry", {agent: agent.value, model: model.value});
+      wrap.append(presets, agent, model, start);
+    } catch (e) { note.textContent = e.message; other.disabled = false; }
+  };
+  row.append(other);
+  const discard = el("button", "btn bad", "Discard");
+  discard.onclick = () => {
+    discard.disabled = true;
+    const remove = el("button", "btn bad", "Delete worktree and branch"); remove.onclick = () => run("discard");
+    wrap.append(el("span", "muted", "The task stays in History."), remove);
+  };
+  row.append(discard); wrap.append(instructions, row, note); return wrap;
 }
 
 function decisionBox(d) {
@@ -1342,6 +1387,21 @@ async function pollBoard() {
 }
 
 /* ---------------- composer ---------------- */
+function askDecision(message, textInput = false) {
+  return new Promise(resolve => {
+    const dialog = el("dialog"), box = el("div", "decide");
+    box.append(el("p", null, message));
+    const input = textInput ? el("input") : null; if (input) box.append(input);
+    const cancel = el("button", "btn", "Cancel"), accept = el("button", "btn primary", "Continue");
+    let result = null;
+    accept.onclick = () => { result = input ? input.value : true; dialog.close(); };
+    cancel.onclick = () => dialog.close();
+    dialog.onclose = () => { dialog.remove(); resolve(result); };
+    box.append(cancel, accept); dialog.append(box); document.body.append(dialog); dialog.showModal();
+    if (input) input.focus();
+  });
+}
+
 function modelSelect(agent, value, onchange) {
   const sel = el("select");
   sel.append(new Option("Default (agent's own)", ""));
@@ -1349,9 +1409,9 @@ function modelSelect(agent, value, onchange) {
   if (value && ![...sel.options].some(o => o.value === value)) sel.append(new Option(value, value));
   sel.append(new Option("Custom…", "__custom"));
   sel.value = value || "";
-  sel.onchange = () => {
+  sel.onchange = async () => {
     if (sel.value === "__custom") {
-      const v = prompt(`Model name for ${NAMES[agent]}`, "");
+      const v = await askDecision(`Model name for ${NAMES[agent]}`, true);
       if (v) { sel.insertBefore(new Option(v, v), sel.lastChild); sel.value = v; } else sel.value = value || "";
     }
     onchange(sel.value);
@@ -1528,8 +1588,8 @@ function initComposer() {
   const box = $("cTemplates");
   for (const [name, text] of TEMPLATES) {
     const b = el("button", "tpl", name); b.type = "button";
-    b.onclick = () => {
-      if ($("cTask").value.trim() && !confirm("Replace the current text with this template?")) return;
+    b.onclick = async () => {
+      if ($("cTask").value.trim() && !await askDecision("Replace the current text with this template?")) return;
       $("cTask").value = text; $("cTask").focus(); scheduleAdvice();
     };
     box.append(b);
@@ -1919,7 +1979,7 @@ function benchBox() {
     const candidates = [...$("benchCands").querySelectorAll("input:checked")].map(c => ({ agent: c.dataset.agent, model: c.dataset.model }));
     const tasksSel = [...$("benchTasks").querySelectorAll("input:checked")].map(c => c.value);
     if (!candidates.length || !tasksSel.length) { toast("Pick at least one candidate and one task"); return; }
-    if (!confirm(`Run ${candidates.length * tasksSel.length} agent runs? This spends tokens and takes a few minutes.`)) return;
+    if (!await askDecision(`Run ${candidates.length * tasksSel.length} agent runs? This spends tokens and takes a few minutes.`)) return;
     run.disabled = true;
     try { const r = await post("/api/bench", { candidates, tasks: tasksSel }); toast(`Benchmark ${r.run_id} started`); }
     catch (e) { toast(e.message); run.disabled = false; }
@@ -2316,7 +2376,7 @@ function mcpCard(data) {
     const acts = el("span", "acts");
     const edit = el("button", "btn sm ghost", "Edit"); edit.onclick = () => fillMcpForm(name, s);
     const del = el("button", "btn sm bad", "Delete");
-    del.onclick = async () => { if (!confirm(`Delete MCP server '${name}'?`)) return; await post(`/api/mcp/${name}/delete`); toast("Deleted"); loadConnections(); };
+    del.onclick = async () => { if (!await askDecision(`Delete MCP server '${name}'?`)) return; await post(`/api/mcp/${name}/delete`); toast("Deleted"); loadConnections(); };
     acts.append(edit, del); top.append(acts); it.append(top);
     it.append(el("div", "sub", s.type === "http" ? s.url + (s.bearer_secret ? `  · bearer: ${s.bearer_secret}` : "") :
       [s.command, ...(s.args || [])].join(" ") + (Object.keys(s.env || {}).length ? `  · env: ${Object.entries(s.env).map(([k, v]) => `${k}=${v}`).join(" ")}` : "")));
@@ -2396,7 +2456,7 @@ function tokenCard(data) {
     const acts = el("span", "acts");
     const edit = el("button", "btn sm ghost", "Edit / replace"); edit.onclick = () => fillTokenForm(name, t);
     const del = el("button", "btn sm bad", "Delete");
-    del.onclick = async () => { if (!confirm(`Delete token '${name}' from Credential Manager? Servers that reference it will stop working.`)) return;
+    del.onclick = async () => { if (!await askDecision(`Delete token '${name}' from Credential Manager? Servers that reference it will stop working.`)) return;
       await post(`/api/secrets/${name}/delete`); toast("Deleted"); loadConnections(); };
     acts.append(edit, del); top.append(acts); it.append(top);
     it.append(el("div", "muted", `${t.description || ""}${t.description ? " · " : ""}updated ${ago(t.updated)}`));

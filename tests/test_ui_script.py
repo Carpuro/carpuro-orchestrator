@@ -10,6 +10,58 @@ PAGE = Path(__file__).resolve().parents[1] / "src" / "nexo" / "ui" / "index.html
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_update_banner_retry_discard_and_worker_actions():
+    import re
+    from nexo.proc import HIDDEN
+    html = PAGE.read_text(encoding="utf-8")
+    interface = PAGE.with_name("interface.js").read_text(encoding="utf-8")
+    assert not re.search(r"\b(?:alert|confirm|prompt)\(", html + interface)
+    banner = "async function checkForUpdate()" + interface.split("async function checkForUpdate()", 1)[1].split("// Only in a real page:", 1)[0]
+    recovery = "function taskRecoveryBox(d)" + html.split("function taskRecoveryBox(d)", 1)[1].split("function decisionBox(d)", 1)[0]
+    workers = "function workerControls(item)" + interface.split("function workerControls(item)", 1)[1]
+    script = r'''
+const assert = require('node:assert/strict');
+function el(tag, cls, text) {
+  return {tag,textContent:text || '',children:[],value:'',append(...x){this.children.push(...x);},
+    replaceChildren(...x){this.children=x;},remove(){document.body.children=document.body.children.filter(n=>n!==this);}};
+}
+const document={body:{children:[],insertBefore(n){this.children.unshift(n);}},
+  getElementById(id){return this.body.children.find(n=>n.id===id);}};
+const posts=[],drafts={},NAMES={}; let selectedWork=null;
+let health={stale:true,version:'0.12.0',installed:'0.12.0'};
+async function api(){return health;}
+async function post(url,body){posts.push({url,body});}
+async function refresh(){} async function loadWorkBoard(){} function renderDetail(){} function toast(){}
+''' + banner + recovery + workers + r'''
+(async()=>{
+  await checkForUpdate();
+  const bar=document.getElementById('updateBanner');
+  assert.match(bar.children[0].textContent,/code changed/);
+  assert.equal(bar.children[1].textContent,'Restart Nexo');
+  await bar.children[1].onclick(); assert.equal(posts.at(-1).url,'/api/restart');
+  health.stale=false; await checkForUpdate(); assert.equal(document.body.children.length,0);
+  const failed=taskRecoveryBox({id:'deadbeef',status:'failed'});
+  const row=failed.children[1]; assert.equal(row.children[0].textContent,'Retry');
+  assert.equal(row.children[1].textContent,'Retry with another agent/model');
+  failed.children[0].value='Try again'; await row.children[0].onclick();
+  assert.deepEqual(posts.at(-1),{url:'/api/tasks/deadbeef/retry',body:{feedback:'Try again'}});
+  row.children[2].onclick(); await failed.children.at(-1).onclick();
+  assert.equal(posts.at(-1).url,'/api/tasks/deadbeef/discard');
+  assert.equal(taskRecoveryBox({id:'cafe',status:'no_changes'}).children[1].children[0].textContent,'Retry with instructions');
+  const controls=workerControls({id:'cafebabe',kind:'work',status:'active'});
+  for(const title of ['Nudge','Reassign','Pause','Archive','Abandon'])
+    assert.ok(controls.children.some(c=>c.textContent===title));
+  await controls.children.find(c=>c.textContent==='Nudge').onclick();
+  assert.equal(posts.at(-1).url,'/api/work/cafebabe/nudge');
+  await controls.children.find(c=>c.textContent==='Archive').onclick();
+  assert.equal(posts.at(-1).url,'/api/work/cafebabe/archive');
+})().catch(e=>{console.error(e);process.exitCode=1;});
+'''
+    proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_task_readiness_and_recovery_controls():
     from nexo.proc import HIDDEN
 

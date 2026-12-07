@@ -22,7 +22,8 @@ import urllib.request
 from importlib import resources
 from pathlib import Path
 
-from . import __version__, config
+from . import __version__, config, runtime
+from .proc import HIDDEN
 
 APP_ID = "carpuro.nexo"
 TITLE = "Nexo"
@@ -42,7 +43,8 @@ def _already_running(url: str) -> bool:
     try:
         with urllib.request.urlopen(url.rstrip("/") + "/api/health", timeout=2) as res:
             health = json.loads(res.read(4096))
-            return health.get("app") == "nexo" and health.get("version") == __version__
+            return (health.get("app") == "nexo" and health.get("version") == __version__
+                    and health.get("running_code") == runtime.RUNNING and not health.get("stale"))
     except (OSError, ValueError, AttributeError):
         return False
 
@@ -95,6 +97,20 @@ def run(port: int = 8765) -> None:
             httpd.shutdown()
             httpd.server_close()
             log.info("dashboard stopped")
+            if getattr(httpd, "restart_requested", False):
+                launch("app", httpd.server_address[1])
+
+
+def launch(mode: str, port: int) -> None:
+    """Use the same module entry point as the desktop shortcut, without a console."""
+    executable = Path(sys.executable)
+    windowless = executable.with_name("pythonw.exe")
+    if sys.platform == "win32" and windowless.exists():
+        executable = windowless
+    subprocess.Popen(
+        [str(executable), "-m", "nexo.cli", mode, "--port", str(port)],
+        cwd=Path(__file__).resolve().parents[2], **HIDDEN,
+    )
 
 
 def _native_window(url: str, httpd, log) -> None:
@@ -102,6 +118,11 @@ def _native_window(url: str, httpd, log) -> None:
 
     window = webview.create_window(TITLE, url, width=1440, height=920, min_size=(960, 640),
                                    background_color="#141413", text_select=True)
+    if httpd:
+        def restart():
+            httpd.restart_requested = True
+            window.destroy()
+        httpd.restart_callback = restart
 
     def on_shown():
         try:  # WinForms window: set the title-bar/taskbar icon
@@ -137,7 +158,12 @@ def _fallback_window(url: str, httpd, log) -> None:
                      Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe")) if p.exists()), None)
     if edge:
         profile = config.home() / "edge-app"
-        proc = subprocess.Popen([str(edge), f"--app={url}", f"--user-data-dir={profile}", "--window-size=1440,920"])
+        proc = subprocess.Popen([str(edge), f"--app={url}", f"--user-data-dir={profile}", "--window-size=1440,920"], **HIDDEN)
+        if httpd:
+            def restart():
+                httpd.restart_requested = True
+                proc.terminate()
+            httpd.restart_callback = restart
         log.info("opened Edge app window (pid %s)", proc.pid)
         if httpd:
             proc.wait()  # own profile -> own process tree; returns when the window closes

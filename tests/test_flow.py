@@ -45,7 +45,7 @@ def test_no_changes_finishes_without_approval(repo):
     row = store.get(task_id)
     assert row["status"] == "no_changes"
     assert "worker done" in row["note"]
-    assert not Path(row["worktree"]).exists()
+    assert Path(row["worktree"]).exists()  # retained for Retry with instructions / Discard
 
 
 def test_merge_blocked_when_base_dirty(repo):
@@ -55,6 +55,8 @@ def test_merge_blocked_when_base_dirty(repo):
 
 
 def conflicting_task(repo):
+    from nexo import settings
+    settings.save({"auto_resolve_conflicts": False})  # these tests exercise owner recovery
     task_id = graph.start("Create hello.txt", repo, "fake", "fake")
     (repo / "hello.txt").write_text("owner version\n", encoding="utf-8")
     gitops.commit_all(repo, "Owner adds hello")

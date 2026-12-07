@@ -28,6 +28,7 @@ from langgraph.types import Command, interrupt
 
 from . import agents, availability, config, connections, context, gitops, store, usage
 from .proc import HIDDEN
+from . import runtime, settings
 
 DEFAULT_MAX_ROUNDS = 3
 DEFAULT_TIMEOUT_MIN = 30
@@ -91,6 +92,8 @@ class TaskState(TypedDict, total=False):
     review: str
     verdict: str | None
     decision: dict
+    auto_resolving: bool
+    auto_resolve_attempts: int
 
 
 def _title(state: TaskState) -> str:
@@ -149,7 +152,9 @@ def work(state: TaskState) -> TaskState:
         prompt += f"- The orchestrator will verify your change with: {_opt(state, 'check_cmd')}\n"
     if state.get("feedback"):
         prompt += f"\nFeedback on your previous attempt (address it):\n{state['feedback']}\n"
-    store.update(state["task_id"], status=f"working (round {round_})", rounds=round_)
+    status = (f"auto-resolving conflicts (round {state['auto_resolve_attempts']})"
+              if state.get("auto_resolving") else f"working (round {round_})")
+    store.update(state["task_id"], status=status, rounds=round_)
     started = time.monotonic()
     result = agents.run(
         agents.get(state["agent"]),
@@ -215,7 +220,8 @@ def checks(state: TaskState) -> TaskState:
     cmd = _opt(state, "check_cmd")
     if not cmd:
         return {"check_ok": None, "check_output": ""}
-    store.update(state["task_id"], status="checking")
+    store.update(state["task_id"], status=(f"auto-resolving conflicts (round {state['auto_resolve_attempts']})"
+                 if state.get("auto_resolving") else "checking"))
     try:
         # No bytecode: a __pycache__ left by the check would look like a stray change.
         env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
@@ -248,7 +254,8 @@ def review(state: TaskState) -> TaskState:
     reviewer = state.get("reviewer")
     if not reviewer:
         return {"review": "", "verdict": None}
-    store.update(state["task_id"], status="reviewing")
+    store.update(state["task_id"], status=(f"auto-resolving conflicts (round {state['auto_resolve_attempts']})"
+                 if state.get("auto_resolving") else "reviewing"))
     diff = gitops.diff(Path(state["worktree"]), state["base"])
     if len(diff) > MAX_DIFF_CHARS:
         diff = diff[:MAX_DIFF_CHARS] + "\n... [diff truncated]"
@@ -277,6 +284,20 @@ def review(state: TaskState) -> TaskState:
 def gate(state: TaskState) -> TaskState:
     """Decide auto-merge before pausing. Kept separate from `approval` so a
     resumed approval never re-evaluates (and overrides) the owner's decision."""
+    if state.get("worker_exit", 0) != 0:
+        _finish(state, "failed", note=state.get("worker_summary") or "Worker failed")
+        return {"decision": {"stop_conflicts": True}}
+    if state.get("auto_resolving"):
+        from .mergeflow import predict_conflicts
+        files = predict_conflicts(Path(state["repo"]), state["base"], state["branch"])
+        if files:
+            if state.get("auto_resolve_attempts", 0) < 2:
+                return {"decision": {"retry_conflicts": True}}
+            _finish(state, "merge_failed", note="Automatic conflict resolution stopped after 2 attempts.",
+                    merge_conflicts=json.dumps(files))
+            return {"decision": {"stop_conflicts": True}, "auto_resolving": False}
+        store.update(state["task_id"], merge_conflicts="[]", note=None)
+        return {"decision": {}, "auto_resolving": False}
     if not _opt(state, "auto_merge", False):
         return {"decision": {}}
     reviewed_ok = state.get("verdict") == "APPROVE" or (
@@ -290,7 +311,11 @@ def gate(state: TaskState) -> TaskState:
     return {"decision": {}}
 
 
-def after_gate(state: TaskState) -> Literal["merge", "approval"]:
+def after_gate(state: TaskState) -> Literal["merge", "approval", "auto_conflict", "__end__"]:
+    if state["decision"].get("retry_conflicts"):
+        return "auto_conflict"
+    if state["decision"].get("stop_conflicts"):
+        return END
     return "merge" if state["decision"].get("auto") else "approval"
 
 
@@ -330,18 +355,31 @@ def _archive_diff(state: TaskState) -> None:
 
 def merge(state: TaskState) -> TaskState:
     repo = Path(state["repo"])
+    from . import work as registry
+    superseded = []
+    for item in registry._rows("SELECT * FROM work WHERE status IN ('active', 'submitted', 'paused') AND repo = ?", (str(repo),)):
+        try:
+            if (gitops.git("rev-list", f"{state['base']}..{item['branch']}", cwd=repo).strip()
+                    and registry._already_merged(repo, item["branch"], state["branch"])):
+                superseded.append(item["id"])
+        except gitops.GitError:
+            pass
     _archive_diff(state)
     try:
         gitops.merge(repo, state["branch"], f"Merge nexo task {state['task_id']}: {_title(state)}", base=state["base"])
     except gitops.GitError as exc:
         files = getattr(exc, "conflicts", [])
+        if files and settings.load()["auto_resolve_conflicts"] and state.get("auto_resolve_attempts", 0) < 2:
+            store.update(state["task_id"], merge_conflicts=json.dumps(files), finished_at=None,
+                         note="Resolving merge conflicts automatically")
+            return {"decision": {"retry_conflicts": True}}
         _finish(state, "merge_failed", note=("Resolve merge conflicts before retrying." if files else str(exc)),
                 merge_conflicts=json.dumps(files))
-        return {}
+        return {"decision": {}}
     gitops.cleanup_worktree(repo, Path(state["worktree"]), state["branch"])
     auto = state.get("decision", {}).get("auto")
     _finish(state, "merged", note="auto-merged (review approved, checks passed)" if auto else None,
-            merge_conflicts="[]")
+            merge_conflicts="[]", superseded_work=json.dumps(superseded))
     return {}
 
 
@@ -354,8 +392,6 @@ def discard(state: TaskState) -> TaskState:
 
 
 def finish_empty(state: TaskState) -> TaskState:
-    repo = Path(state["repo"])
-    gitops.cleanup_worktree(repo, Path(state["worktree"]), state["branch"])
     status = "no_changes" if state.get("worker_exit", 0) == 0 else "failed"
     note = f"worker exit {state.get('worker_exit')}"
     if state.get("login_error"):
@@ -366,6 +402,30 @@ def finish_empty(state: TaskState) -> TaskState:
     return {}
 
 
+def conflict_feedback(state: TaskState) -> str:
+    row = store.get(state["task_id"])
+    files = json.loads(row["merge_conflicts"] or "[]")
+    return (f"Rebase this task branch onto {state['base']} in this same worktree and resolve the conflicts.\n"
+            "Conflicting files:\n" + "\n".join(f"- {name}" for name in files) +
+            "\nYou may run git rebase, git add and git rebase --continue (including its commits) "
+            "for this recovery, overriding the general no-commit rule. Preserve both changes. "
+            "Complete or abort any rebase before returning. Run checks and return for owner approval.")
+
+
+def auto_conflict(state: TaskState) -> TaskState:
+    attempt = state.get("auto_resolve_attempts", 0) + 1
+    opts = {**state.get("opts", {}), "auto_merge": False, "auto_fix": False,
+            "max_rounds": max(_max_rounds(state), state.get("round", 0) + 2)}
+    store.update(state["task_id"], auto_resolve_attempts=attempt, finished_at=None,
+                 status=f"auto-resolving conflicts (round {attempt})", options=json.dumps(opts))
+    return {"feedback": conflict_feedback(state), "auto_resolving": True,
+            "auto_resolve_attempts": attempt, "opts": opts, "decision": {}}
+
+
+def after_merge(state: TaskState) -> Literal["auto_conflict", "__end__"]:
+    return "auto_conflict" if state.get("decision", {}).get("retry_conflicts") else END
+
+
 def build(checkpointer):
     g = StateGraph(TaskState)
     for name, fn in [
@@ -373,6 +433,7 @@ def build(checkpointer):
         ("check_feedback", check_feedback), ("review", review), ("gate", gate),
         ("approval", approval), ("set_feedback", set_feedback), ("merge", merge),
         ("discard", discard), ("finish_empty", finish_empty),
+        ("auto_conflict", auto_conflict),
     ]:
         g.add_node(name, fn)
 
@@ -386,7 +447,8 @@ def build(checkpointer):
     g.add_conditional_edges("gate", after_gate)
     g.add_conditional_edges("approval", after_approval)
     g.add_edge("set_feedback", "work")
-    g.add_edge("merge", END)
+    g.add_conditional_edges("merge", after_merge)
+    g.add_edge("auto_conflict", "work")
     g.add_edge("discard", END)
     g.add_edge("finish_empty", END)
     return g.compile(checkpointer=checkpointer)
@@ -469,11 +531,15 @@ def execute(task_id: str) -> None:
 
 def check_decision(task_id: str, action: str) -> sqlite3.Row:
     """Validate that a task can take this decision now. Raises ValueError if not."""
-    if action not in ("approve", "reject", "revise", "rebase", "resolve"):
+    if action not in ("approve", "reject", "revise", "rebase", "resolve", "retry", "discard"):
         raise ValueError(f"Unknown action '{action}'")
     row = store.get(task_id)
     if row is None:
         raise ValueError(f"No task matching '{task_id}'")
+    if action in ("retry", "discard"):
+        if row["status"] not in ("failed", "error", "no_changes"):
+            raise ValueError("Retry/discard requires a failed, error or no_changes task")
+        return row
     if action in ("rebase", "resolve"):
         if row["status"] != "merge_failed":
             raise ValueError("Recovery requires a merge_failed task")
@@ -481,10 +547,64 @@ def check_decision(task_id: str, action: str) -> sqlite3.Row:
     if row["status"] != "awaiting_approval":
         raise ValueError(f"Task {row['id']} is '{row['status']}', not awaiting approval")
     if action == "approve":
+        runtime.require_current()
         blocker = gitops.merge_blockers(Path(row["repo"]), row["base"])
         if blocker:
             raise ValueError(f"Cannot merge yet: {blocker}")
     return row
+
+
+def retry(task_id: str, feedback: str = "", agent: str | None = None, model: str | None = None) -> None:
+    """Continue the saved branch and checkpoint, including pre-checkpoint failures."""
+    row = store.get(task_id)
+    if not row or row["status"] not in ("failed", "error", "no_changes", "retrying"):
+        raise ValueError("Task is not available for retry")
+    agent = agent or row["agent"]
+    agents.get(agent)
+    if row["status"] == "no_changes" and not feedback.strip():
+        raise ValueError("Retry with instructions requires instructions")
+    logs = sorted(config.logs_dir(task_id).glob("*.log"), key=lambda p: p.stat().st_mtime)
+    tail = "\n".join(p.read_text(encoding="utf-8", errors="replace")[-2000:] for p in logs[-3:])
+    feedback = f"Previous error/outcome: {row['note'] or row['status']}\nLog tail:\n{tail}\nOwner instructions:\n{feedback}"
+    wt, repo = Path(row["worktree"]), Path(row["repo"])
+    if not (wt / ".git").exists():
+        try:
+            gitops.git("rev-parse", "--verify", row["branch"], cwd=repo)
+        except gitops.GitError:
+            gitops.create_worktree(repo, wt, row["branch"], row["base"])
+        else:
+            gitops.git("worktree", "add", str(wt), row["branch"], cwd=repo)
+    saver = _saver()
+    try:
+        workflow = build(saver)
+        state = dict(workflow.get_state(_thread(task_id)).values)
+        state.update({k: row[k] for k in ("task", "title", "repo", "base", "branch", "worktree", "reviewer", "reviewer_model")})
+        opts = {**store.options(row), "auto_merge": False}
+        if agent != row["agent"] and opts.get("effort") not in agents.get(agent).efforts:
+            opts.pop("effort", None)
+        state["round"] = max(state.get("round", 0), row["rounds"] or 0)
+        opts["max_rounds"] = max(int(opts.get("max_rounds", DEFAULT_MAX_ROUNDS)), state.get("round", 0) + 1)
+        selected_model = model if model is not None else (row["model"] if agent == row["agent"] else None)
+        state.update(task_id=task_id, agent=agent, model=selected_model, opts=opts,
+                     feedback=feedback, decision={}, auto_resolving=False, worker_exit=0)
+        store.update(task_id, status="retrying", agent=agent, model=selected_model, options=json.dumps(opts),
+                     finished_at=None, note=None, verdict=None, check_status=None)
+        workflow.update_state(_thread(task_id), state, as_node="set_feedback")
+        workflow.invoke(None, _thread(task_id))
+    except Exception as exc:
+        store.update(task_id, status="error", note=str(exc), finished_at=_now())
+        raise
+    finally:
+        saver.conn.close()
+
+
+def discard_failed(task_id: str) -> None:
+    row = check_decision(task_id, "discard")
+    wt = Path(row["worktree"])
+    if (wt / ".git").exists():
+        _archive_diff({**dict(row), "task_id": task_id})
+    left = gitops.cleanup_worktree(Path(row["repo"]), wt, row["branch"])
+    store.update(task_id, status="rejected", note=left or "Discarded by owner", finished_at=_now())
 
 
 def recover(task_id: str, action: str) -> None:

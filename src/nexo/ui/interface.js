@@ -427,7 +427,7 @@ function renderLibraryDetail() {
 // there are and the live state of each; clicking one opens its full panel.
 let workItems = [], workSummary = null, workCoord = { claims: [], messages: [] }, selectedWork = null;
 const WORK_STATE_CLASS = (s) => s === "editing" || s === "starting" || /^working|reviewing|checking|queued/.test(s) ? "s-run pulse"
-  : s === "ready to merge" || s === "awaiting approval" ? "s-ok" : s === "in review" ? "s-wait" : /^idle/.test(s) ? "s-idle" : s === "missing" ? "s-bad" : "s-idle";
+  : s === "ready to merge" || s === "awaiting approval" ? "s-ok" : s === "in review" ? "s-wait" : /^idle/.test(s) ? "s-idle" : ["missing", "stalled", "orphaned"].includes(s) ? "s-bad" : "s-idle";
 
 async function loadWorkBoard() {
   const [data, coordData] = await Promise.all([api("/api/workers"), api("/api/coord").catch(() => workCoord)]);
@@ -454,7 +454,7 @@ const repoName = (r) => String(r || "").split(/[\\/]/).filter(Boolean).pop() || 
 const taskClosed = (t) => CLOSED_TASK.has(t.status) && !t.running;
 
 async function loadHistory() {
-  try { historyWork = (await api("/api/work?all=1")).filter(w => w.status !== "active" && w.status !== "submitted"); }
+  try { historyWork = (await api("/api/work?all=1")).filter(w => w.status !== "active" && w.status !== "submitted" && w.status !== "paused"); }
   catch (e) { historyWork = []; }
 }
 
@@ -471,6 +471,7 @@ function workRow(item) {
   if (act.last_change) bits.push(ago(act.last_change));
   meta.append(bits.join(" · "));
   if (item.conflicts.length) meta.append(" ", el("span", "work-warn", "⚠ overlap"));
+  if (act.reason) text.append(el("span", "work-meta", act.reason));
   text.append(meta);
   row.append(logo(item.agent, "sm"), text, el("span", "pill " + WORK_STATE_CLASS(st), st));
   if (item.readiness) {
@@ -480,7 +481,8 @@ function workRow(item) {
   }
   row.title = `${NAMES[item.agent] || item.agent} · ${item.branch}`;
   row.onclick = () => openWorkItem(item.id);
-  return row;
+  const card = el("div"); card.append(row, workerControls(item));
+  return card;
 }
 
 function taskRow(t) {
@@ -546,6 +548,8 @@ function renderLevels() {
     };
     bar.append(b);
   };
+  const preferences = el("button", "btn sm", "Recovery & idle settings");
+  preferences.onclick = openRecoverySettings; bar.append(preferences);
   tab("current", "Current", currentWork.length + currentTasks.length);
   tab("history", "History", listMode === "history" ? historyWork.length + closedTasks.length : null);
   box.append(bar);
@@ -553,7 +557,7 @@ function renderLevels() {
   if (listMode === "current" && workSummary && workSummary.total) {
     const sm = workSummary, chips = el("div", "work-summary");
     const chip = (n, text, cls) => { if (n) chips.append(el("span", "pill " + cls, `${n} ${text}`)); };
-    chip(sm.working, "working", "s-run"); chip(sm.idle, "idle", "s-idle"); chip(sm.review, "in review", "s-wait"); chip(sm.ready, "ready", "s-ok"); chip(sm.overlaps, "⚠ overlap", "s-bad");
+    chip(sm.working, "working", "s-run"); chip(sm.idle, "idle", "s-idle"); chip(sm.stalled, "stalled", "s-bad"); chip(sm.orphaned, "orphaned", "s-bad"); chip(sm.review, "in review", "s-wait"); chip(sm.ready, "ready", "s-ok"); chip(sm.overlaps, "⚠ overlap", "s-bad");
     if (chips.children.length) box.append(chips);
   }
 
@@ -622,6 +626,8 @@ function renderWorkPanel(item) {
   chip(`+${added} −${removed} lines`);
   if (act.uncommitted) chip(`${act.uncommitted} uncommitted file${act.uncommitted === 1 ? "" : "s"}`);
   box.append(chips);
+  if (act.reason) box.append(el("p", "muted", act.reason));
+  box.append(workerControls(item));
   box.append(el("div", "path", item.worktree));
   box.append(summaryBox(item));
 
@@ -636,7 +642,11 @@ function renderWorkPanel(item) {
   const button = (text, cls, fn, disabled) => { const b = el("button", "btn " + cls, text); b.onclick = fn; b.disabled = !!disabled; acts.append(b); return b; };
   const result = el("div", "merge-result");
   const run = async (action, confirmText) => {
-    if (confirmText && !confirm(confirmText)) return;
+    if (confirmText) {
+      result.replaceChildren(el("p", null, confirmText));
+      const proceed = el("button", "btn bad", "Delete worktree and branch");
+      proceed.onclick = () => run(action); result.append(proceed); return;
+    }
     result.className = "merge-result busy"; result.textContent = { merge: "Merging…", reopen: "Sending back…", abandon: "Removing…" }[action] || "Working…";
     try {
       await post(`/api/work/${item.id}/${action}`); toast(`${action} done`);
@@ -664,7 +674,6 @@ function renderWorkPanel(item) {
     button("Open in Workspace", "", async () => { try { await openWorkspaceTarget(workspaceWorkTarget(item)); } catch (e) { toast(e.message); } });
   }
   if (item.status === "submitted") button("Send back", "", () => run("reopen"));
-  button("Abandon", "bad", () => run("abandon", `Abandon this work? The worktree and branch ${item.branch} are deleted and its changes are lost.`));
   box.append(acts, result);
 
   const hot = new Set(item.conflicts.flatMap(c => c.files));
@@ -880,16 +889,101 @@ async function checkForUpdate() {
   try {
     const h = await api("/api/health");
     let bar = document.getElementById("updateBanner");
-    if (h.installed && h.installed !== h.version) {
+    if (h.stale || (h.installed && h.installed !== h.version)) {
       if (!bar) {
         bar = el("div", "update-banner"); bar.id = "updateBanner";
         document.body.insertBefore(bar, document.body.firstChild);
       }
-      bar.textContent = `Nexo was updated to ${h.installed} (this window runs ${h.version}). Close and reopen Nexo to load the new version.`;
+      bar.replaceChildren(el("span", null, "Nexo's code changed since this window started: restart to load it"));
+      const restart = el("button", "btn", "Restart Nexo");
+      restart.onclick = async () => {
+        restart.disabled = true;
+        try { await post("/api/restart", {}); restart.textContent = "Restarting Nexo?"; }
+        catch (e) { toast(e.message); restart.disabled = false; }
+      };
+      bar.append(restart);
     } else if (bar) bar.remove();
   } catch (e) { /* server restarting */ }
 }
 // Only in a real page: tests load this file in Node, where a timer would keep the process alive.
 if (typeof window !== "undefined" && typeof document !== "undefined" && document.body) {
   setTimeout(() => { checkForUpdate(); setInterval(checkForUpdate, 30000); }, 4000);
+}
+
+
+async function openRecoverySettings() {
+  try {
+    const settings = await api("/api/settings");
+    const dlg = el("dialog"), form = el("div", "decide");
+    form.append(el("h2", null, "Recovery & idle settings"));
+    const auto = el("input"); auto.type = "checkbox"; auto.checked = settings.auto_resolve_conflicts;
+    const label = el("label"); label.append(auto, " Resolve merge conflicts automatically (max 2 attempts)"); form.append(label);
+    const inputs = {};
+    for (const [key, title] of [["idle_minutes", "Idle after (minutes)"], ["stalled_minutes", "Stalled after (minutes)"], ["orphaned_minutes", "Orphaned after (minutes)"]]) {
+      const input = el("input"); input.type = "number"; input.min = "1"; input.value = settings[key];
+      const label = el("label", null, title); label.append(input); form.append(label); inputs[key] = input;
+    }
+    const error = el("div", "err"), save = el("button", "btn primary", "Save"), close = el("button", "btn", "Close");
+    close.onclick = () => dlg.close();
+    save.onclick = async () => {
+      try {
+        const values = {auto_resolve_conflicts: auto.checked};
+        for (const [key, input] of Object.entries(inputs)) values[key] = Number(input.value);
+        await post("/api/settings", values); dlg.close(); await loadWorkBoard();
+      } catch (e) { error.textContent = e.message; }
+    };
+    form.append(error, save, close); dlg.append(form); document.body.append(dlg);
+    dlg.onclose = () => dlg.remove(); dlg.showModal();
+  } catch (e) { toast(e.message); }
+}
+
+function workerControls(item) {
+  const wrap = el("div", "library-actions");
+  if (item.kind === "task" || !["active", "submitted", "paused"].includes(item.status)) return wrap;
+  const note = el("div", "muted");
+  const run = async (action, body = {}) => {
+    try { await post(`/api/work/${item.id}/${action}`, body); selectedWork = null; await loadWorkBoard(); renderDetail(); }
+    catch (e) { note.textContent = e.message; }
+  };
+  for (const [action, title] of [["nudge", "Nudge"], ["pause", "Pause"], ["archive", "Archive"]]) {
+    const button = el("button", "btn sm", title); button.onclick = () => run(action); wrap.append(button);
+  }
+  const reassign = el("button", "btn sm", "Reassign");
+  reassign.onclick = async () => {
+    reassign.disabled = true;
+    try {
+      const roles = await api("/api/roles"), catalog = await api("/api/catalog");
+      const agent = el("select"), handoff = el("textarea"); handoff.placeholder = "Handoff instructions";
+      const names = [...new Set([...Object.values(roles).map(r => r.agent), ...catalog.map(a => a.name)])].filter(a => a !== item.agent);
+      for (const name of names) { const option = el("option", null, NAMES[name] || name); option.value = name; agent.append(option); }
+      const dialog = el("dialog"), form = el("div", "decide"), error = el("div", "err");
+      const transfer = el("button", "btn sm", "Send handoff"), cancel = el("button", "btn sm", "Cancel");
+      transfer.onclick = async () => {
+        transfer.disabled = true;
+        try {
+          await post(`/api/work/${item.id}/reassign`, {agent: agent.value, note: handoff.value});
+          dialog.close(); selectedWork = null; await loadWorkBoard(); renderDetail();
+        } catch (e) { error.textContent = e.message; transfer.disabled = false; }
+      };
+      cancel.onclick = () => dialog.close();
+      form.append(el("h2", null, "Reassign worker"), agent, handoff, error, transfer, cancel);
+      dialog.append(form); document.body.append(dialog);
+      dialog.onclose = () => { dialog.remove(); reassign.disabled = false; }; dialog.showModal();
+    } catch (e) { note.textContent = e.message; reassign.disabled = false; }
+  };
+  wrap.append(reassign);
+  if (item.status === "paused") { const resume = el("button", "btn sm", "Resume"); resume.onclick = () => run("reopen"); wrap.append(resume); }
+  const abandon = el("button", "btn sm bad", "Abandon");
+  abandon.onclick = () => {
+    abandon.disabled = true;
+    const remove = el("button", "btn sm bad", "Delete worktree and branch"); remove.onclick = () => run("abandon");
+    wrap.append(el("span", "muted", "This deletes the changes permanently."), remove);
+  };
+  wrap.append(abandon);
+  for (const task of item.superseded_by || []) {
+    const close = el("button", "btn sm", `Superseded by ${task.id}: close work`);
+    close.title = task.title;
+    close.onclick = () => run("supersede", {task_id: task.id}); wrap.append(close);
+  }
+  wrap.append(note); return wrap;
 }

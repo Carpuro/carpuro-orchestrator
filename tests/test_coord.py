@@ -73,14 +73,14 @@ def test_worktree_path_resolves_to_main_repo(repo):
 
 def test_activity_states_and_workers_summary(repo):
     item = work.start(repo, "claude", "Live state")
-    assert work.items(str(repo))[0]["activity"]["state"] == "starting"
+    assert work.items(str(repo))[0]["activity"]["state"] == "editing"
     _commit(Path(item["worktree"]), "live.py")
     (Path(item["worktree"]) / "live.py").write_text("x\ny\n", encoding="utf-8")
     act = work.items(str(repo))[0]["activity"]
     assert act["state"] == "editing" and act["commits"][0]["subject"] == "add live.py"
     assert act["numstat"] == [{"file": "live.py", "added": 2, "removed": 0}] and act["uncommitted"] == 1
     data = work.workers(str(repo))
-    assert data["summary"] == {"total": 1, "working": 1, "idle": 0, "ready": 0, "overlaps": 0}
+    assert data["summary"] == {"total": 1, "working": 1, "idle": 0, "stalled": 0, "orphaned": 0, "ready": 0, "overlaps": 0}
 
 
 def _call(server, name, args=None):
