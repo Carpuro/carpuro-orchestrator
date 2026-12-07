@@ -92,21 +92,62 @@
   .nav-entry, #menuCurrent { display: inline-flex; align-items: center; gap: 8px; }
   .nav-icon { display: inline-flex; align-items: center; flex: none; width: 17px; height: 17px; color: var(--ink-2); vertical-align: middle; }
   .nav-icon svg { width: 100%; height: 100%; }
-  .agent-library { display: grid; grid-template-columns: 250px minmax(0, 1fr); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; min-height: 560px; max-width: 1160px; margin: 0 auto; }
-  #agentsView > .ws-toolbar { max-width: 1160px; margin: 0 auto 14px; border: 0; padding: 0; }
-  #agentsView > .ws-toolbar h2 { font-size: 18px; }
-  #agentsView > .ws-toolbar input { max-width: 500px; }
+  /* ---------- Agents page ---------- */
+  * { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+  ::-webkit-scrollbar { width: 9px; height: 9px; }
+  ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 9px; border: 2px solid transparent; background-clip: padding-box; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  #agentsView { display: flex; flex-direction: column; padding: 18px 24px 20px; }
+  .library-head { display: flex; align-items: center; gap: 14px; width: 100%; max-width: 1240px; margin: 0 auto 12px; }
+  .library-head h2 { margin: 0; font-size: 18px; white-space: nowrap; }
+  .library-head h2 .muted { font-weight: 400; margin-left: 4px; }
+  .library-head input { max-width: 380px; }
+  .agent-library { flex: 1; min-height: 0; width: 100%; max-width: 1240px; margin: 0 auto; display: grid;
+    grid-template-columns: 300px minmax(0, 1fr); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+  .agent-library-list { border-right: 1px solid var(--line); background: var(--panel-2); overflow: auto; padding: 6px 0 10px; }
+  .library-group { padding: 14px 16px 6px; font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); }
+  .library-row { width: 100%; display: flex; align-items: center; gap: 10px; padding: 8px 14px; background: transparent; border: 0;
+    border-left: 3px solid transparent; text-align: left; cursor: pointer; color: var(--ink); }
+  .library-row:hover { background: var(--panel); }
+  .library-row.on { background: var(--accent-bg); border-left-color: var(--accent); }
+  .library-row .logo { width: 28px; height: 28px; border-radius: 8px; }
+  .library-row .logo img { width: 18px; height: 18px; }
+  .library-name { flex: 1; min-width: 0; font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .library-row .pill { font-size: 10.5px; flex: none; }
+  .library-row .pct { font-size: 11px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  .library-row .pct.conserve { color: var(--warn); }
+  .library-row .pct.reserve, .library-row .pct.limited { color: var(--bad); font-weight: 600; }
+  .library-row.custom { margin-top: 10px; border-top: 1px dashed var(--line); padding-top: 12px; color: var(--accent); }
+  .library-row.custom .logo { background: transparent; border: 1px dashed var(--accent); }
+  .monogram { font: 700 13px var(--sans); color: #1d1c1a; }
+  .library-row.custom .monogram { color: var(--accent); }
+  .agent-library-detail { padding: 26px 30px 30px; background: var(--panel); min-width: 0; overflow: auto; }
+  .agent-library-detail pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--panel-2); padding: 12px 14px; border-radius: 8px; font: 12px/1.6 var(--mono); }
+  .agent-library-detail h4 { margin: 18px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--ink-3); }
+  .library-hero { display: flex; gap: 18px; align-items: center; margin-bottom: 18px; }
+  .library-hero .logo.lg { width: 64px; height: 64px; border-radius: 16px; }
+  .library-hero .logo.lg img { width: 40px; height: 40px; }
+  .library-hero .logo.lg .monogram { font-size: 26px; }
+  .library-hero-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .library-hero-title h3 { margin: 0; font-size: 22px; }
+  .library-about { margin: 5px 0 0; color: var(--ink-2); font-size: 13.5px; max-width: 640px; }
+  .library-hero-text .small { margin: 6px 0 0; }
+  .library-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 18px; }
+  .install-card { border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px 4px; background: var(--bg); margin-bottom: 20px; max-width: 760px; }
+  .install-title { font-weight: 700; font-size: 13px; }
+  .install-card .small { margin: 4px 0 10px; }
+  .install-line { display: flex; align-items: center; gap: 10px; background: var(--panel-2); border-radius: 8px; padding: 9px 10px 9px 14px; margin-bottom: 14px; }
+  .install-line code { flex: 1; font: 12.5px var(--mono); overflow-wrap: anywhere; }
+  .library-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: 6px 0 16px; }
+  .library-tabs button { border: 0; border-bottom: 2px solid transparent; background: transparent; padding: 8px 12px; cursor: pointer;
+    color: var(--ink-2); font-size: 13px; margin-bottom: -1px; }
+  .library-tabs button:hover { color: var(--ink); }
+  .library-tabs button.on { color: var(--ink); font-weight: 600; border-bottom-color: var(--accent); }
+  @media (max-width: 760px) { .agent-library { grid-template-columns: 1fr; grid-template-rows: 40vh auto; }
+    .agent-library-list { border-right: 0; border-bottom: 1px solid var(--line); } .agent-library-detail { padding: 16px; } }
   .agents-open .agents { display: none; }
-  .library-tabs { border-bottom: 1px solid var(--line); padding-bottom: 10px; margin-bottom: 22px; }
   #agentSetupPanel .setup-body { padding: 0; }
   #agentSetupPanel .setup-footer { margin-top: 20px; border-radius: 8px; }
-  .agent-library-list { border-right: 1px solid var(--line); background: var(--panel-2); max-height: 65vh; overflow: auto; }
-  .agent-library-list button { width: 100%; display: flex; align-items: center; gap: 10px; padding: 12px; background: transparent; border: 0; border-bottom: 1px solid var(--line); text-align: left; cursor: pointer; }
-  .agent-library-list button.on { background: var(--accent-bg); color: var(--accent); }
-  .agent-library-detail { padding: 24px; background: var(--panel); min-width: 0; }
-  .agent-library-detail pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--panel-2); padding: 14px; border-radius: 8px; font: 12px/1.6 var(--mono); }
-  .agent-library-detail .meta { margin: 18px 0; }
-  @media (max-width: 700px) { .agent-library { grid-template-columns: 165px minmax(0, 1fr); } .agent-library-detail { padding: 14px; } }
   .menu-group { padding: 8px 10px 3px; font-size: 10px; text-transform: uppercase; letter-spacing: .09em; color: var(--ink-3); }
   .menu-customize { margin-top: 8px; border-top: 1px solid var(--line) !important; border-radius: 0 !important; color: var(--accent); }
   #navSettingsDlg { width: min(640px, calc(100vw - 32px)); }
@@ -2319,6 +2360,7 @@ function setView(v) {
   renderNavigationTitle(v);
   $("appMenu").open = false;
   for (const [id, name] of [["navTasks", "tasks"], ["navAgents", "agents"], ["navWorkspace", "workspace"], ["navModels", "models"], ["navContext", "context"], ["navConn", "connections"]]) $(id).classList.toggle("on", v === name);
+  if (["tasks", "workspace", "agents", "context", "models", "connections"].includes(v) && location.hash.slice(1).split("/")[0] !== v) history.replaceState(null, "", "#" + v);
   if (v === "agents") loadAgentLibrary().catch(e => toast(e.message));
   if (v === "workspace") loadWorkspace().catch(e => toast(e.message));
   if (v === "connections") loadConnections();
@@ -2357,6 +2399,16 @@ initWorkspace();
 initInterface();
 initContextCanvas();
 loadCatalog();
+// Direct links: #agents, #workspace … and #agents/<name> to open one agent.
+const LINKABLE_VIEWS = ["tasks", "workspace", "agents", "context", "models", "connections"];
+function openFromHash() {
+  const [v, item] = decodeURIComponent(location.hash.slice(1)).split("/");
+  if (!LINKABLE_VIEWS.includes(v)) return;
+  if (v === "agents" && item) { librarySelected = item; libraryTab = "account"; }
+  if (v !== view || item) setView(v);
+}
+openFromHash();
+window.addEventListener("hashchange", openFromHash);
 api("/api/models").then(m => models = m).catch(() => {});
 api("/api/scoreboard").then(b => board = b).catch(() => {});
 refresh();

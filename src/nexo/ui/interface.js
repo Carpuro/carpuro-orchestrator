@@ -209,6 +209,36 @@ function initInterface() {
 }
 
 let libraryItems = [], librarySelected = null, libraryTab = "account", libraryHarnesses = {}, libraryModels = {};
+
+// Who makes each CLI and what it is for (shown in the detail header).
+const AGENT_ABOUT = {
+  claude: ["Anthropic", "Agentic coding in the terminal; uses your Claude plan."],
+  codex: ["OpenAI", "Coding agent with sandboxed execution; uses your ChatGPT plan."],
+  kimi: ["Moonshot AI", "Kimi Code CLI with long-context models."],
+  aider: ["Open source", "Git-aware pair programming; bring your own API keys."],
+  continue: ["Continue", "Open-source CLI agent; models through your own keys."],
+  auggie: ["Augment Code", "Agent CLI built on Augment's codebase context engine."],
+  cline: ["Open source", "Autonomous coding agent, now as a CLI."],
+  gemini: ["Google", "Gemini CLI; works with a Google account or an API key."],
+  copilot: ["GitHub", "Copilot in the terminal; uses your Copilot subscription."],
+  qwen: ["Alibaba · Qwen", "Qwen Code CLI, tuned for Qwen coder models."],
+  opencode: ["Open source", "Terminal agent that works with many model providers."],
+  cursor: ["Cursor", "Cursor's agent from the command line; uses your Cursor plan."],
+  goose: ["Block · open source", "Extensible agent with MCP-based tools."],
+  amp: ["Sourcegraph", "Amp agentic coding from the terminal."],
+};
+const LIBRARY_GROUPS = [["mine", "Your agents"], ["installed", "Installed on this PC"], ["missing", "Not installed"]];
+
+function libraryGroup(item) { return item.registered ? "mine" : item.installed ? "installed" : "missing"; }
+
+function libraryStatus(item) {
+  if (item.custom) return { text: "Template", cls: "s-idle" };
+  if (!item.registered) return item.installed ? { text: "Installed", cls: "s-ok" } : { text: "Not installed", cls: "s-idle" };
+  const state = agentState(item.health);
+  const cls = { ready: "s-ok", signed_in: "s-ok", unverified: "s-wait", signed_out: "s-bad", missing: "s-idle", verifying: "s-run" }[state] || "s-idle";
+  return { text: STATE_TEXT[state] || "Not checked", cls };
+}
+
 async function loadAgentLibrary() {
   restoreAgentSetup();
   const root = $("agentsView"); root.replaceChildren(el("div", "empty", "Loading agents…"));
@@ -223,11 +253,11 @@ async function loadAgentLibrary() {
     agentPresets = presets;
     if (!libraryItems.some(a => a.name === librarySelected)) librarySelected = libraryItems.find(a => !a.registered)?.name || libraryItems[0]?.name;
     root.replaceChildren();
-    const head = el("div", "ws-toolbar"); head.append(el("h2", null, `Agents · ${libraryItems.length - 1}`));
+    const head = el("div", "library-head");
+    const title = el("h2"); title.append("Agents ", el("span", "muted", String(libraryItems.length - 1)));
     const search = el("input"); search.type = "search"; search.placeholder = "Search agents…"; search.setAttribute("aria-label", "Search agents");
     search.oninput = () => renderLibraryList(search.value);
-    const add = el("button", "btn", "Custom CLI"); add.onclick = () => { librarySelected = "__custom"; libraryTab = "setup"; renderLibraryList(search.value); renderLibraryDetail(); };
-    head.append(search, el("span", "spacer"), add); root.append(head);
+    head.append(title, search); root.append(head);
     const layout = el("div", "agent-library"), list = el("div", "agent-library-list"), detail = el("div", "agent-library-detail");
     list.id = "libraryList"; detail.id = "libraryDetail"; layout.append(list, detail); root.append(layout);
     renderLibraryList(""); renderLibraryDetail();
@@ -236,65 +266,157 @@ async function loadAgentLibrary() {
     root.replaceChildren(el("div", "err", e.message), retry);
   }
 }
-function libraryLogo(item) {
-  const tile = el("span", "logo");
+function libraryLogo(item, size = "") {
+  const tile = el("span", "logo" + (size ? " " + size : ""));
   if (item.logo) { const image = el("img"); image.src = item.logo; image.alt = ""; tile.append(image); }
+  else tile.append(el("span", "monogram", item.custom ? "+" : (item.display || "?").slice(0, 1)));
   return tile;
 }
 function renderLibraryList(query) {
   const list = $("libraryList"); list.replaceChildren();
-  for (const item of libraryItems.filter(a => a.display.toLowerCase().includes(query.toLowerCase()))) {
-    const button = el("button", item.name === librarySelected ? "on" : "");
-    const text = el("span"); text.append(el("b", null, item.display), el("small", "muted", item.registered ? " · configured" : " · available"));
-    text.style.flex = "1";
-    const state = item.registered ? agentState(item.health) : item.installed ? "signed_in" : "missing";
-    const dot = el("span", "dot a-" + state); dot.title = item.registered ? STATE_TEXT[state] || "Not checked" : item.installed ? "Detected" : "Not installed";
-    button.append(libraryLogo(item), text, dot);
-    button.onclick = () => { librarySelected = item.name; renderLibraryList(query); renderLibraryDetail(); };
-    list.append(button);
+  const q = query.toLowerCase();
+  const match = libraryItems.filter(a => !a.custom && a.display.toLowerCase().includes(q));
+  for (const [group, label] of LIBRARY_GROUPS) {
+    const items = match.filter(a => libraryGroup(a) === group);
+    if (!items.length) continue;
+    list.append(el("div", "library-group", label));
+    for (const item of items) list.append(libraryRow(item, query));
   }
+  const custom = libraryItems.find(a => a.custom);
+  if (custom && "custom cli".includes(q)) list.append(libraryRow(custom, query));
   if (!list.children.length) list.append(el("p", "small", "No matching agents"));
 }
+function libraryRow(item, query) {
+  const button = el("button", "library-row" + (item.name === librarySelected ? " on" : "") + (item.custom ? " custom" : ""));
+  const st = libraryStatus(item);
+  button.append(libraryLogo(item), el("span", "library-name", item.custom ? "Custom CLI" : item.display));
+  if (item.registered && typeof usageShort === "function") {
+    const short = usageShort(item.name);
+    if (short.text) button.append(el("span", "pct " + short.level, short.text));
+  }
+  if (!item.custom) button.append(el("span", "pill " + st.cls, st.text));
+  button.title = item.custom ? "Describe any other headless coding CLI" : `${item.display} · ${st.text}`;
+  button.onclick = () => {
+    librarySelected = item.name; libraryTab = item.custom ? "setup" : "account";
+    renderLibraryList(query); renderLibraryDetail();
+  };
+  return button;
+}
+
+async function runInstallInTerminal(command) {
+  setView("workspace");
+  const sel = $("wsTarget");
+  for (let i = 0; i < 30 && ![...sel.options].some(o => o.value); i++) await new Promise(r => setTimeout(r, 100));
+  if (!wsTarget) {
+    const first = [...sel.options].find(o => o.value);
+    if (!first) { toast("Pick a repository in Workspace, then try again"); return; }
+    sel.value = first.value; await openWorkspaceTarget(wsParseTarget(first.value));
+  }
+  await newWorkspaceTerminal();
+  const id = wsActiveTerminal;
+  // Typed, not executed: the owner reviews the command and presses Enter.
+  setTimeout(() => post(`/api/terminals/${id}/input`, { data: command }).catch(e => toast(e.message)), 900);
+  toast("Install command typed in the terminal: review it and press Enter to run");
+}
+
+function libraryHeader(item) {
+  const st = libraryStatus(item), about = AGENT_ABOUT[item.name] || [];
+  const hero = el("div", "library-hero");
+  const text = el("div", "library-hero-text");
+  const name = el("div", "library-hero-title"); name.append(el("h3", null, item.display), el("span", "pill " + st.cls, st.text));
+  text.append(name);
+  if (about.length) text.append(el("p", "library-about", `${about[0]} · ${about[1]}`));
+  const h = item.health || {};
+  if (item.registered && (h.version || h.path)) text.append(el("p", "small mono", [h.version, h.path].filter(Boolean).join(" · ")));
+  hero.append(libraryLogo(item, "lg"), text);
+  return hero;
+}
+
+function libraryActions(item) {
+  const row = el("div", "library-actions");
+  const button = (label, cls, fn) => { const b = el("button", "btn " + cls, label); b.onclick = fn; row.append(b); return b; };
+  if (item.registered) {
+    if (agentInfo[item.name] && agentInfo[item.name].installed) {
+      button("Test connection", "primary", async () => {
+        try { await post(`/api/agents/${item.name}/verify`); toast(`Testing ${item.display}…`); setTimeout(loadAgentLibrary, 4000); }
+        catch (e) { toast(e.message); }
+      });
+    }
+    button(item.builtin ? "Status & sign-in" : "Status, sign-in & remove", "", () => { openAgent = item.name; renderAgentDialog(); $("agentDlg").showModal(); });
+    if (!item.builtin) button("Edit configuration", "", () => { libraryTab = "setup"; renderLibraryDetail(); });
+  } else if (item.installed) {
+    button("Add this agent", "primary", () => { libraryTab = "setup"; renderLibraryDetail(); });
+  } else {
+    button("Add anyway", "", () => { libraryTab = "setup"; renderLibraryDetail(); });
+  }
+  return row;
+}
+
+function installCard(item) {
+  const card = el("div", "install-card");
+  card.append(el("div", "install-title", "Install"), el("p", "small", `${item.display} is not on this PC yet. Install it, then check again.`));
+  const line = el("div", "install-line"); const code = el("code", null, item.install);
+  const copy = el("button", "btn sm", "Copy");
+  copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(item.install); copy.textContent = "Copied ✓"; setTimeout(() => copy.textContent = "Copy", 1500); }
+    catch (e) { toast("Copy failed: select the command instead"); }
+  };
+  line.append(code, copy); card.append(line);
+  const acts = el("div", "library-actions");
+  const run = el("button", "btn primary", "Run in terminal"); run.onclick = () => runInstallInTerminal(item.install).catch(e => toast(e.message));
+  const check = el("button", "btn", "Check again"); check.onclick = loadAgentLibrary;
+  const later = el("button", "btn ghost", "Add anyway"); later.onclick = () => { libraryTab = "setup"; renderLibraryDetail(); };
+  acts.append(run, check, later); card.append(acts);
+  return card;
+}
+
 function renderLibraryDetail() {
   restoreAgentSetup();
   const item = libraryItems.find(a => a.name === librarySelected), root = $("libraryDetail"); root.replaceChildren();
   if (!item) return;
   if (item.builtin && libraryTab === "setup") libraryTab = "account";
-  const title = el("div", "meta"); title.append(libraryLogo(item), el("h3", null, item.display)); root.append(title);
-  const tabs = el("div", "actions library-tabs");
-  for (const [id, label] of [["account", "Account"], ["models", "Models"], ["health", "Health"], ["harness", "Harness"], ...(!item.builtin ? [["setup", "Configuration"]] : [])]) {
-    const button = el("button", "btn sm" + (libraryTab === id ? " primary" : ""), label);
-    button.onclick = () => { libraryTab = id; renderLibraryDetail(); }; tabs.append(button);
+  if (libraryTab === "health") libraryTab = "account";
+  if (item.custom) {
+    root.append(libraryHeader({ ...item, display: "Custom CLI" }),
+      el("p", "library-about", "Describe any headless coding CLI: its command template, how it receives the prompt and how to sign in."));
+    beginAgentSetup(item, root); return;
+  }
+  root.append(libraryHeader(item));
+  if (!item.registered && !item.installed && item.install && libraryTab !== "setup") root.append(installCard(item));
+  else if (libraryTab !== "setup") root.append(libraryActions(item));
+
+  const tabs = el("div", "library-tabs");
+  const defs = [["account", "Overview"], ["models", "Models"], ["harness", "Harness"], ...(!item.builtin ? [["setup", item.registered ? "Configuration" : "Set up"]] : [])];
+  for (const [id, label] of defs) {
+    const b = el("button", libraryTab === id ? "on" : "", label);
+    b.onclick = () => { libraryTab = id; renderLibraryDetail(); }; tabs.append(b);
   }
   root.append(tabs);
   const h = item.health || {}, harness = libraryHarnesses[item.name];
   if (libraryTab === "setup" && !item.builtin) { beginAgentSetup(item, root); return; }
-  if (libraryTab === "account" || libraryTab === "health") {
-    root.append(el("h4", null, item.registered ? STATE_TEXT[agentState(h)] || "Not checked" : "Available to add"),
-      el("p", "small", item.registered ? h.path || "CLI not detected on PATH" : item.installed ? "CLI detected on this machine" : "Not installed on this machine"));
-    if (h.version) root.append(el("pre", null, h.version));
-    if (h.login_hint) root.append(el("p", "small", h.login_hint));
-    if (h.verify_detail) root.append(el("p", "small", `Last connection check: ${h.verify_detail}`));
-    if (item.install && !item.installed) root.append(el("h4", null, "Installation"), el("pre", null, item.install));
-    if (usageData && usageData.agents[item.name]) root.append(usageBars(item.name));
+  if (libraryTab === "account") {
+    if (!item.registered) {
+      root.append(el("p", "small", item.installed
+        ? "Detected on this PC. Add it to give it tasks with worktrees, review, checks and context."
+        : "Not detected on this PC. Usage, health and models appear after it is installed and added."));
+    } else {
+      if (h.login_hint && ["signed_out", "unverified"].includes(agentState(h))) root.append(el("p", "small", "Sign in: " + h.login_hint));
+      if (h.verify_detail) root.append(el("p", "small", `Last connection check: ${h.verify_detail}`));
+      if (typeof usageData !== "undefined" && usageData && usageData.agents[item.name]) root.append(el("h4", null, "Usage"), usageBars(item.name));
+    }
   } else if (libraryTab === "models") {
     const configured = (libraryModels[item.name] || {}).models || [];
-    root.append(el("h4", null, "Configured models"), el("p", "small", configured.length ? configured.join(" · ") : "Uses the CLI's configured default model. Add and sign in to read its model configuration."));
+    root.append(el("p", "small", configured.length ? "Models: " + configured.join(" · ")
+      : item.registered ? "Uses the CLI's own default model." : "Model list appears after the agent is added and signed in."));
     const effort = (libraryModels[item.name] || {}).efforts || [];
     if (effort.length) root.append(el("p", "small", "Reasoning effort: " + effort.join(" · ")));
   } else {
-    root.append(el("p", "small", "The harness is Nexo's execution adapter: it sends prompts to the CLI and coordinates tools, checks, review and approval."));
+    root.append(el("p", "small", "The harness is Nexo's adapter: it sends prompts to the CLI and runs worktrees, checks, review and approval around it."));
     const spec = harness || item;
-    root.append(el("h4", null, "Worker command"), el("pre", null, (spec.worker || []).join(" ")),
-      el("h4", null, "Reviewer command"), el("pre", null, (spec.reviewer || []).join(" ")),
+    root.append(el("h4", null, "Worker command"), el("pre", null, (spec.worker || []).join(" ") || "—"),
+      el("h4", null, "Reviewer command"), el("pre", null, (spec.reviewer || []).join(" ") || "—"),
       el("p", "small", "Prompt input: " + (spec.prompt_via || "CLI default")),
-      el("p", "small", harness ? harness.restrictions : "Preset template: verify flags and reviewer restrictions with your installed CLI version."));
+      el("p", "small", harness ? harness.restrictions : "Preset template: verify the flags against your installed CLI version."));
     if (harness) root.append(el("p", "small", harness.workflow), el("p", "small", harness.tools));
   }
-  const actions = el("div", "actions"), configure = el("button", "btn primary", item.registered ? item.builtin ? "View status" : "Edit configuration" : "Add this agent");
-  configure.onclick = () => {
-    if (item.registered && item.builtin) { openAgent = item.name; renderAgentDialog(); $("agentDlg").showModal(); }
-    else { libraryTab = "setup"; renderLibraryDetail(); }
-  };
-  actions.append(configure); root.append(actions);
 }
