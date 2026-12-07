@@ -470,6 +470,30 @@ function prefillProject() {
   if ([...select.options].some(o => o.value === previous)) select.value = previous;
 }
 
+function editProject(project) {
+  selected = null; selectedWork = null; detail = null;
+  const box = $("detail"); box.replaceChildren();
+  const form = el("form", "card");
+  form.append(el("h2", null, "Project settings"), el("p", "muted", project.repos.join(" · ")));
+  const field = (label, value) => {
+    const wrapper = el("label", null, label), input = el("input"); input.value = value;
+    wrapper.append(input); form.append(wrapper); return input;
+  };
+  const name = field("Name", project.name); name.required = true;
+  const check = field("Check command", project.check_cmd);
+  const error = el("p", "err"), save = el("button", "btn primary", "Save project"); save.type = "submit";
+  const cancel = el("button", "btn", "Cancel"); cancel.type = "button";
+  cancel.onclick = () => box.replaceChildren(el("div", "empty", "Select a task, or start a new one."));
+  form.append(error, save, cancel); box.append(form);
+  form.onsubmit = async e => {
+    e.preventDefault(); save.disabled = true;
+    try {
+      const result = await post(`/api/projects/${project.id}`, {name:name.value, check_cmd:check.value});
+      await loadObjectiveData(); renderLevels(); toast("Project saved"); editProject(result);
+    } catch (e) { error.textContent = e.message; save.disabled = false; }
+  };
+}
+
 async function editObjective(project, objective = null) {
   selected = null; selectedWork = null; detail = null;
   const box = $("detail"); box.replaceChildren();
@@ -689,6 +713,8 @@ function renderLevels() {
         rows.filter(r => r.obj.objective_id === objective.id).forEach(appendRow);
       }
       if (project) {
+        const settings = el("button", "btn sm", "Project settings");
+        settings.onclick = () => editProject(project); items.append(settings);
         const addObjective = el("button", "btn sm", "+ Objective");
         addObjective.onclick = () => editObjective(project); items.append(addObjective);
       }

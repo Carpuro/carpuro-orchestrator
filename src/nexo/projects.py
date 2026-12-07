@@ -66,6 +66,27 @@ def for_repo(repo: str) -> dict | None:
     return next((p for p in all_projects() if any(repo_key(r) == repo_key(repo) for r in p["repos"])), None)
 
 
+def update(project_id: str, body: dict) -> dict:
+    """Edit reusable settings without changing repository ownership or project identity."""
+    unknown = set(body) - {"name", "check_cmd", "roles"}
+    if unknown:
+        raise ValueError(f"Unknown project settings: {sorted(unknown)}")
+    with store.connect() as conn:
+        _init(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if not row:
+            raise ValueError("Project not found")
+        data = {**_decode(row), **body}
+        if not isinstance(data["name"], str) or not data["name"].strip():
+            raise ValueError("Project name is required")
+        if not isinstance(data["check_cmd"], str) or not isinstance(data["roles"], dict):
+            raise ValueError("Invalid project settings")
+        conn.execute("UPDATE projects SET name=?, check_cmd=?, roles=? WHERE id=?",
+                     (data["name"].strip(), data["check_cmd"], json.dumps(data["roles"]), project_id))
+        return _decode(conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone())
+
+
 def create(name: str, repos: list, check_cmd: str = "", roles: dict | None = None) -> dict:
     if not isinstance(name, str) or not name.strip():
         raise ValueError("Project name is required")

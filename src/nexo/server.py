@@ -246,6 +246,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, [_row(r) for r in store.all_tasks(200)])
         if path == "/api/projects":
             return self._json(200, projects.all_projects())
+        project = re.fullmatch(r"/api/projects/([0-9a-f]{8})", path)
+        if project:
+            result = projects.get(project.group(1))
+            return self._json(200, result) if result else self._error(404, "Project not found")
         if path == "/api/objectives":
             return self._json(200, objectives.all_objectives())
         objective = re.fullmatch(r"/api/objectives/([0-9a-f]{8})", path)
@@ -393,6 +397,11 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/projects":
                 return self._json(201, projects.create(body.get("name", ""), body.get("repos"),
                                                      body.get("check_cmd", ""), body.get("roles")))
+            project = re.fullmatch(r"/api/projects/([0-9a-f]{8})", path)
+            if project:
+                if not projects.get(project.group(1)):
+                    return self._error(404, "Project not found")
+                return self._json(200, projects.update(project.group(1), body))
             if path == "/api/objectives":
                 return self._json(201, objectives.save(body))
             objective = re.fullmatch(r"/api/objectives/([0-9a-f]{8})", path)

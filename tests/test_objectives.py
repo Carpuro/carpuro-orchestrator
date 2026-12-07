@@ -63,6 +63,69 @@ def test_progress_edit_unlink_and_atomic_validation(tmp_path):
         objectives.save({"link_tasks": ["abcd6789"]}, oid)
 
 
+def test_configure_seeded_project_and_reuse_check_via_api(base_url, repo, monkeypatch):
+    from nexo import server
+    monkeypatch.setattr(server, "_in_background", lambda *args: None)
+    work_item(repo)
+    project = call(base_url + "/api/projects")[1][0]
+    assert project["check_cmd"] == ""
+    url = base_url + "/api/projects/" + project["id"]
+    assert call(url, "POST", {"check_cmd": "pytest -q"}, token=None)[0] == 401
+    status, updated = call(url, "POST", {"name": "Configured project", "check_cmd": "pytest -q",
+                                        "roles": {"worker": {"agent": "fake"}}})
+    assert status == 200
+    assert updated["id"] == project["id"] and updated["created_at"] == project["created_at"]
+    assert updated["repos"] == project["repos"]
+    assert updated["roles"] == {"worker": {"agent": "fake"}}
+    assert call(url)[1] == updated
+    assert len(call(base_url + "/api/projects")[1]) == 1
+    assert call(url, "POST", {"check_cmd": None})[0] == 400
+    assert call(url, "POST", {"name": " "})[0] == 400
+    assert call(url, "POST", {"roles": []})[0] == 400
+    assert call(url, "POST", {"repos": ["elsewhere"]})[0] == 400
+    assert call(url)[1] == updated
+    assert call(base_url + "/api/projects/deadbeef")[0] == 404
+    assert call(base_url + "/api/projects/deadbeef", "POST", {"check_cmd": "test"})[0] == 404
+    status, created = call(base_url + "/api/tasks", "POST", {"repo": str(repo), "task": "Feature", "agent": "fake"})
+    assert status == 201
+    assert store.options(store.get(created["id"]))["check_cmd"] == "pytest -q"
+
+
+def test_repeated_objective_links_preserve_stalled_work(base_url, tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from nexo import coord, gitops, settings
+    tid, wid = task(tmp_path), work_item(tmp_path)
+    project = projects.all_projects()[0]
+    obj = objectives.save({"project_id": project["id"], "title": "Ship",
+                           "link_tasks": [tid], "link_work": [wid]})
+    old = "2026-12-07T09:00:00+00:00"
+    now = datetime(2026, 12, 7, 12, tzinfo=timezone.utc)
+    monkeypatch.setattr(store, "_now", lambda: now.isoformat())
+    with store.connect() as conn:
+        for table, item_id in (("tasks", tid), ("work", wid)):
+            conn.execute(f"UPDATE {table} SET created_at=?, updated_at=? WHERE id=?", (old, old, item_id))
+    monkeypatch.setattr(gitops, "git", lambda *args, **kwargs: "")
+    monkeypatch.setattr(coord, "_rows", lambda *args: [])
+    monkeypatch.setattr(settings, "load", lambda: {"idle_minutes": 15, "stalled_minutes": 60, "orphaned_minutes": 1440})
+    # activity() checks for the worktree's .git marker even with mocked Git output.
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    (wt / ".git").touch()
+    assert work.activity(work.get(wid), now)["state"] == "stalled"
+    url = base_url + "/api/objectives/" + obj["id"]
+    status, edited = call(url, "POST", {"criteria": [{"text": "Accepted", "met": True}],
+                                       "link_tasks": [tid], "link_work": [wid]})
+    assert status == 200 and edited["progress"]["criteria_met"] == 1
+    assert store.get(tid)["updated_at"] == old
+    assert work.get(wid)["updated_at"] == old
+    assert work.activity(work.get(wid), now)["state"] == "stalled"
+    call(url, "POST", {"unlink_tasks": [tid], "unlink_work": [wid]})
+    assert work.get(wid)["objective_id"] is None
+    call(url, "POST", {"link_tasks": [tid], "link_work": [wid]})
+    assert work.get(wid)["objective_id"] == obj["id"]
+    assert work.get(wid)["updated_at"] == now.isoformat()
+
+
 def test_legacy_migration_retains_rows(tmp_path):
     # Emulate databases from before objective_id existed in either registry.
     with sqlite3.connect(config.db_path()) as conn:

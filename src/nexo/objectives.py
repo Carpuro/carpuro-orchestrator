@@ -113,7 +113,8 @@ def save(body: dict, objective_id: str | None = None) -> dict:
             conn.execute("INSERT INTO objectives VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (objective_id, *values, now, now))
         for table in ("tasks", "work"):
             for item_id in body.get(f"link_{table}", []):
-                conn.execute(f"UPDATE {table} SET objective_id=?, updated_at=? WHERE id=?", (objective_id, now, item_id))
+                conn.execute(f"UPDATE {table} SET objective_id=?, updated_at=? WHERE id=? AND objective_id IS NOT ?",
+                             (objective_id, now, item_id, objective_id))
             for item_id in body.get(f"unlink_{table}", []):
                 conn.execute(f"UPDATE {table} SET objective_id=NULL, updated_at=? WHERE id=? AND objective_id=?", (now, item_id, objective_id))
     return get(objective_id)
