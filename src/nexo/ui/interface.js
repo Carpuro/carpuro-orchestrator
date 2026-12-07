@@ -432,42 +432,166 @@ const WORK_STATE_CLASS = (s) => s === "editing" || s === "starting" || /^working
 async function loadWorkBoard() {
   const [data, coordData] = await Promise.all([api("/api/workers"), api("/api/coord").catch(() => workCoord)]);
   workItems = data.workers; workSummary = data.summary; workCoord = coordData;
-  const box = $("workBoard"); box.replaceChildren();
-  if (!workItems.length) { selectedWork = null; return; }
-  const sm = workSummary;
-  const head = el("div", "list-head");
-  head.append(el("span", null, "Workers"), el("span", null, `${sm.total} total`));
-  const chips = el("div", "work-summary");
-  const chip = (n, text, cls) => { if (n) chips.append(el("span", "pill " + cls, `${n} ${text}`)); };
-  chip(sm.working, "working", "s-run"); chip(sm.idle, "idle", "s-idle"); chip(sm.review, "in review", "s-wait"); chip(sm.ready, "ready", "s-ok"); chip(sm.overlaps, "⚠ overlap", "s-bad");
-  box.append(head, chips);
-  for (const item of workItems) {
-    const st = item.activity.state;
-    const row = el("button", "work-row" + (selectedWork === item.id ? " sel" : ""));
-    const text = el("span", "work-text");
-    text.append(el("span", "work-intent", item.intent));
-    const meta = el("span", "work-meta");
-    const act = item.activity;
-    const bits = [item.kind === "task" ? "Nexo task" : `${act.commits.length} commit${act.commits.length === 1 ? "" : "s"}`,
-                  `${item.files.length} file${item.files.length === 1 ? "" : "s"}`];
-    if (act.uncommitted) bits.push(`${act.uncommitted} uncommitted`);
-    if (act.last_change) bits.push(ago(act.last_change));
-    meta.append(bits.join(" · "));
-    if (item.conflicts.length) meta.append(" ", el("span", "work-warn", "⚠ overlap"));
-    text.append(meta);
-    row.append(logo(item.agent, "sm"), text, el("span", "pill " + WORK_STATE_CLASS(st), st));
-    if (item.readiness) {
-      const r = item.readiness;
-      const pill = el("span", "pill " + (r.ready ? "s-ok" : "s-bad"), r.already_merged ? "merged ✓" : r.ready ? "ready ✓" : "blocked");
-      pill.title = r.summary; row.append(pill);
-    }
-    row.title = `${NAMES[item.agent] || item.agent} · ${item.branch}`;
-    row.onclick = () => item.kind === "task" ? (selectedWork = null, select(item.id.replace("task:", ""))) : openWorkItem(item.id);
-    box.append(row);
-  }
+  if (listMode === "history") await loadHistory();
+  renderLevels();
   if (selectedWork && view === "tasks") {
     const cur = workItems.find(w => w.id === selectedWork);
     if (cur && !(document.activeElement && document.activeElement.closest("#detail"))) renderWorkPanel(cur);
+  }
+}
+
+// ---------------------------------------------------------------- list by level: Current / History
+// The left column groups everything by project (the top level; objectives come next, see
+// docs/objectives.md). "Current" shows what is open (agent work and unfinished tasks);
+// "History" shows what was closed (merged, abandoned, rejected, no changes, failed).
+const CLOSED_TASK = new Set(["merged", "rejected", "no_changes", "failed", "error", "cancelled"]);
+const prefGet = (k, d) => { try { return localStorage.getItem(k) || d; } catch (e) { return d; } };
+const prefSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* private window */ } };
+let listMode = prefGet("nexo.listMode", "current");
+let collapsedProjects = new Set(JSON.parse(prefGet("nexo.collapsedProjects", "[]")));
+let historyWork = [];
+const repoName = (r) => String(r || "").split(/[\\/]/).filter(Boolean).pop() || "No repository";
+const taskClosed = (t) => CLOSED_TASK.has(t.status) && !t.running;
+
+async function loadHistory() {
+  try { historyWork = (await api("/api/work?all=1")).filter(w => w.status !== "active" && w.status !== "submitted"); }
+  catch (e) { historyWork = []; }
+}
+
+function workRow(item) {
+  const st = item.activity.state;
+  const row = el("button", "work-row" + (selectedWork === item.id ? " sel" : ""));
+  const text = el("span", "work-text");
+  text.append(el("span", "work-intent", item.intent));
+  const meta = el("span", "work-meta");
+  const act = item.activity;
+  const bits = [`${act.commits.length} commit${act.commits.length === 1 ? "" : "s"}`,
+                `${item.files.length} file${item.files.length === 1 ? "" : "s"}`];
+  if (act.uncommitted) bits.push(`${act.uncommitted} uncommitted`);
+  if (act.last_change) bits.push(ago(act.last_change));
+  meta.append(bits.join(" · "));
+  if (item.conflicts.length) meta.append(" ", el("span", "work-warn", "⚠ overlap"));
+  text.append(meta);
+  row.append(logo(item.agent, "sm"), text, el("span", "pill " + WORK_STATE_CLASS(st), st));
+  if (item.readiness) {
+    const r = item.readiness;
+    const pill = el("span", "pill " + (r.ready ? "s-ok" : "s-bad"), r.already_merged ? "merged ✓" : r.ready ? "ready ✓" : "blocked");
+    pill.title = r.summary; row.append(pill);
+  }
+  row.title = `${NAMES[item.agent] || item.agent} · ${item.branch}`;
+  row.onclick = () => openWorkItem(item.id);
+  return row;
+}
+
+function taskRow(t) {
+  const b = el("button", "task" + (t.id === selected ? " sel" : ""));
+  b.append(el("span", "t", t.title || firstLine(t.task)));
+  const m = el("span", "m");
+  m.append(el("span", "pill " + statusClass(t), label(t.status)), agentPair(t));
+  if (t.group_id) m.append(el("span", "chip", "compare"));
+  if (t.check_status) m.append(el("span", "pill " + (t.check_status === "passed" ? "s-ok" : "s-bad"), "checks " + t.check_status));
+  m.append(el("span", null, ago(t.updated_at)));
+  b.append(m);
+  b.onclick = () => select(t.id);
+  return b;
+}
+
+function historyRow(w) {
+  const row = el("button", "work-row" + (selectedWork === w.id ? " sel" : ""));
+  const text = el("span", "work-text");
+  text.append(el("span", "work-intent", w.intent), el("span", "work-meta", `agent work · ${w.status} ${ago(w.updated_at)}`));
+  row.append(logo(w.agent, "sm"), text, el("span", "pill " + (w.status === "merged" ? "s-ok" : "s-idle"), w.status));
+  row.onclick = () => { selectedWork = w.id; selected = null; detail = null; renderLevels(); renderHistoryPanel(w); };
+  return row;
+}
+
+function renderHistoryPanel(w) {
+  const box = $("detail"); box.replaceChildren();
+  const head = el("div", "d-head");
+  head.append(logo(w.agent, "md"), el("h2", null, w.intent), el("span", "id", w.id),
+              el("span", "pill " + (w.status === "merged" ? "s-ok" : "s-idle"), w.status));
+  box.append(head);
+  const meta = el("div", "meta");
+  meta.append(el("b", null, NAMES[w.agent] || w.agent), el("span", "mono", `${w.base} ← ${w.branch}`));
+  box.append(meta);
+  const chips = el("div", "chips");
+  chips.append(el("span", "chip", `started ${ago(w.created_at)}`), el("span", "chip", `${w.status} ${ago(w.updated_at)}`));
+  box.append(chips);
+  if (w.note) { box.append(el("h5", "sec", "Handoff")); box.append(el("div", "tasktext", w.note)); }
+  const acts = el("div", "library-actions");
+  const open = el("button", "btn", "Open the repository");
+  open.onclick = () => openWorkspaceTarget({ repo: w.repo });
+  acts.append(open);
+  box.append(acts);
+  box.append(el("p", "muted", w.status === "merged"
+    ? "This work is in the repository's history; its worktree was removed."
+    : "This work was closed without merging."));
+}
+
+function renderLevels() {
+  const box = $("workBoard"); if (!box) return;
+  box.replaceChildren();
+  const visibleTasks = tasks.filter(t => !(t.group_id || "").startsWith("bench-"));
+  const currentTasks = visibleTasks.filter(t => !taskClosed(t)), closedTasks = visibleTasks.filter(taskClosed);
+  const currentWork = workItems.filter(w => w.kind !== "task");
+
+  const bar = el("div", "level-bar");
+  const tab = (mode, text, n) => {
+    const b = el("button", "level-tab" + (listMode === mode ? " on" : ""), text);
+    if (n !== null) b.append(el("span", "level-n", String(n)));
+    b.onclick = async () => {
+      listMode = mode; prefSet("nexo.listMode", mode);
+      if (mode === "history") await loadHistory();
+      renderLevels();
+    };
+    bar.append(b);
+  };
+  tab("current", "Current", currentWork.length + currentTasks.length);
+  tab("history", "History", listMode === "history" ? historyWork.length + closedTasks.length : null);
+  box.append(bar);
+
+  if (listMode === "current" && workSummary && workSummary.total) {
+    const sm = workSummary, chips = el("div", "work-summary");
+    const chip = (n, text, cls) => { if (n) chips.append(el("span", "pill " + cls, `${n} ${text}`)); };
+    chip(sm.working, "working", "s-run"); chip(sm.idle, "idle", "s-idle"); chip(sm.review, "in review", "s-wait"); chip(sm.ready, "ready", "s-ok"); chip(sm.overlaps, "⚠ overlap", "s-bad");
+    if (chips.children.length) box.append(chips);
+  }
+
+  const groups = new Map();
+  const add = (repo, kind, obj) => {
+    const k = repoName(repo);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push({ kind, obj, when: obj.updated_at || obj.created_at || "" });
+  };
+  if (listMode === "history") {
+    historyWork.forEach(w => add(w.repo, "history", w)); closedTasks.forEach(t => add(t.repo, "task", t));
+  } else {
+    currentWork.forEach(w => add(w.repo, "work", w)); currentTasks.forEach(t => add(t.repo, "task", t));
+  }
+  if (!groups.size) {
+    box.append(el("div", "empty", listMode === "history" ? "Nothing closed yet." : "Nothing in progress. Start a new task, or look in History."));
+    return;
+  }
+  const latest = (rows) => rows.reduce((m, r) => (r.when > m ? r.when : m), "");
+  for (const [name, rows] of [...groups].sort((a, b) => latest(b[1]).localeCompare(latest(a[1])))) {
+    rows.sort((a, b) => b.when.localeCompare(a.when));
+    const open = !collapsedProjects.has(name);
+    const sec = el("div", "level-project");
+    const head = el("button", "level-head");
+    head.append(el("span", "level-caret", open ? "▾" : "▸"), el("span", "level-name", name),
+                el("span", "level-kind", "project"), el("span", "level-n", String(rows.length)));
+    head.onclick = () => {
+      open ? collapsedProjects.add(name) : collapsedProjects.delete(name);
+      prefSet("nexo.collapsedProjects", JSON.stringify([...collapsedProjects])); renderLevels();
+    };
+    sec.append(head);
+    if (open) {
+      const items = el("div", "level-items");
+      items.append(el("div", "level-sub", "Objective · none yet"));
+      for (const r of rows) items.append(r.kind === "work" ? workRow(r.obj) : r.kind === "history" ? historyRow(r.obj) : taskRow(r.obj));
+      sec.append(items);
+    }
+    box.append(sec);
   }
 }
 

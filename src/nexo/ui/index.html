@@ -321,6 +321,20 @@
   /* ---------- tasks view ---------- */
   main { display: grid; grid-template-columns: minmax(280px, 380px) 1fr; flex: 1; min-height: 0; }
   .list { border-right: 1px solid var(--line); overflow: auto; }
+  .level-bar { display: flex; gap: 4px; padding: 10px 12px 6px; }
+  .level-tab { flex: 1; background: none; border: 1px solid var(--line); color: var(--ink-3); border-radius: 8px;
+    padding: 6px 8px; font: inherit; font-size: 12.5px; cursor: pointer; display: flex; gap: 6px; justify-content: center; align-items: center; }
+  .level-tab.on { color: var(--ink); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+  .level-n { font-size: 11px; color: var(--ink-3); background: color-mix(in srgb, var(--ink-3) 15%, transparent); border-radius: 9px; padding: 0 6px; }
+  .level-project { border-bottom: 1px solid var(--line); }
+  .level-head { width: 100%; display: flex; align-items: center; gap: 8px; background: none; border: 0; color: var(--ink);
+    padding: 10px 14px; font: inherit; font-weight: 600; cursor: pointer; text-align: left; }
+  .level-head:hover { background: color-mix(in srgb, var(--ink-3) 8%, transparent); }
+  .level-caret { color: var(--ink-3); width: 10px; }
+  .level-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .level-kind { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--ink-3); font-weight: 500; }
+  .level-items { padding-left: 10px; border-left: 2px solid var(--line); margin: 0 0 8px 18px; }
+  .level-sub { font-size: 11.5px; color: var(--ink-3); padding: 2px 4px 6px; }
   .list-head {
     display: flex; justify-content: space-between; align-items: baseline;
     padding: 12px 16px 6px; color: var(--ink-3); font-size: 12px; text-transform: uppercase; letter-spacing: .06em;
@@ -664,8 +678,8 @@
 <main id="tasksView">
   <section class="list">
     <div id="workBoard"></div>
-    <div class="list-head"><span>Tasks</span><span id="count"></span></div>
-    <div id="tasks"></div>
+    <div class="list-head" hidden><span>Tasks</span><span id="count"></span></div>
+    <div id="tasks" hidden></div>
   </section>
   <section class="detail" id="detail"><div class="empty">Select a task, or start a new one.</div></section>
 </main>
@@ -1104,6 +1118,7 @@ function agentPair(t) {
 }
 
 function renderList() {
+  if (typeof renderLevels === "function") { renderLevels(); return; }   // grouped list (interface.js)
   const box = $("tasks"); box.replaceChildren();
   const visible = tasks.filter(t => !(t.group_id || "").startsWith("bench-"));
   $("count").textContent = visible.length ? `${visible.filter(t => t.status === "awaiting_approval").length} need approval · ${visible.length}` : "";
