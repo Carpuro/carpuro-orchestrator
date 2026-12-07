@@ -109,7 +109,7 @@ def _create_tasks(body: dict) -> list[str]:
     if not str(body.get("repo") or "").strip():
         raise ValueError("Select the repository to change before starting a task")
     workers = body.get("workers") or [{
-        "agent": body.get("agent", "claude"), "model": body.get("model"), "effort": body.get("effort"),
+        "agent": body.get("agent") or roles.load()["worker"]["agent"], "model": body.get("model"), "effort": body.get("effort"),
     }]
     if not 1 <= len(workers) <= 4:
         raise ValueError("Pick between 1 and 4 workers")
@@ -123,7 +123,7 @@ def _create_tasks(body: dict) -> list[str]:
         if len(workers) > 1:
             options["auto_merge"] = False  # compare runs are always reviewed by the owner
         ids.append(graph.create(
-            body.get("task", ""), Path(body.get("repo") or "."), w.get("agent") or "claude", reviewer,
+            body.get("task", ""), Path(body.get("repo") or "."), w.get("agent") or roles.load()["worker"]["agent"], reviewer,
             body.get("base") or None, title=body.get("title"), model=w.get("model"),
             reviewer_model=body.get("reviewer_model"), options=options, group_id=group_id,
         ))
