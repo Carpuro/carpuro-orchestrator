@@ -291,3 +291,35 @@ assert.equal(setupHost.children[0],$('agentSetupPanel'));
     script = prelude + PAGE.with_name("interface.js").read_text(encoding="utf-8") + assertions
     proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8")
     assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_trail_groups_rounds_preserves_full_comments_and_expansion():
+    from nexo.proc import HIDDEN
+
+    html = PAGE.read_text(encoding="utf-8")
+    functions = "const trailExpanded" + html.split("const trailExpanded", 1)[1].split("function renderDetail", 1)[0]
+    script = r'''
+const assert = require('node:assert/strict');
+function el(tag, cls, text) {
+  return {tag,cls,textContent:text || '',children:[],append(...nodes){this.children.push(...nodes);}};
+}
+const logo = name => el('img', null, name);
+''' + functions + r'''
+const comments='<script>untrusted</script>\n'+'full review comments\n'.repeat(1000);
+const events=[
+  {id:'a',round:0,actor:'owner',summary:'Created',created_at:'2026-12-06'},
+  {id:'b',round:1,actor:'reviewer',agent:'codex',summary:'Changes',body:comments,created_at:'2026-12-06',data:{verdict:'CHANGES'}},
+  {id:'c',round:2,actor:'reviewer',summary:'Approve',created_at:'2026-12-06',data:{verdict:'APPROVE'}}
+];
+const root=trailView(events);
+assert.deepEqual(root.children.filter(n=>n.tag==='h3').map(n=>n.textContent),['Task setup','Round 1','Round 2']);
+const details=root.children.filter(n=>n.tag==='details');
+assert.equal(details[1].children[1].textContent,comments);
+assert.equal(details[1].children[0].children[3].textContent,'CHANGES');
+assert.match(details[2].children[0].children[3].cls,/s-ok/);
+details[1].open=true; details[1].ontoggle();
+assert.equal(trailView(events).children.filter(n=>n.tag==='details')[1].open,true);
+'''
+    proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
+    assert proc.returncode == 0, proc.stderr

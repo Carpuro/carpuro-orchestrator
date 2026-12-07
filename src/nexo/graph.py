@@ -26,7 +26,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
-from . import agents, availability, config, connections, context, gitops, store, usage
+from . import agents, availability, config, connections, context, gitops, store, trail, usage
 from .proc import HIDDEN
 from . import runtime, settings
 
@@ -94,6 +94,16 @@ class TaskState(TypedDict, total=False):
     decision: dict
     auto_resolving: bool
     auto_resolve_attempts: int
+    round_base: str
+    merge_unresolved: list[str]
+
+
+def _subject(state: TaskState) -> str:
+    return f"task:{state['task_id']}"
+
+
+def _who(name: str | None) -> str:
+    return agents.DISPLAY_NAMES.get(name or "", name or "?")
 
 
 def _title(state: TaskState) -> str:
@@ -141,6 +151,9 @@ def prepare(state: TaskState) -> TaskState:
 
 def work(state: TaskState) -> TaskState:
     round_ = state.get("round", 0) + 1
+    # Workers from older versions may commit during recovery. Capture HEAD
+    # before launching either worker so those commits remain in the round diff.
+    round_base = gitops.git("rev-parse", "HEAD", cwd=Path(state["worktree"])).strip()
     prompt = f"Task:\n{state['task']}\n\n{WORKER_RULES}"
     if _opt(state, "context", True):
         block = context.prompt_block(state["repo"], int(_opt(state, "context_budget", context.DEFAULT_BUDGET_TOKENS)))
@@ -155,6 +168,8 @@ def work(state: TaskState) -> TaskState:
     status = (f"auto-resolving conflicts (round {state['auto_resolve_attempts']})"
               if state.get("auto_resolving") else f"working (round {round_})")
     store.update(state["task_id"], status=status, rounds=round_)
+    trail.safe_add(_subject(state), "worker", "started", f"Worker round {round_} started",
+                   state.get("feedback", ""), {"round": round_}, state["agent"])
     started = time.monotonic()
     result = agents.run(
         agents.get(state["agent"]),
@@ -188,30 +203,48 @@ def work(state: TaskState) -> TaskState:
                 access=connections.resolve(fallback, state["repo"], _opt(state, "mcp", []), _opt(state, "secrets", [])),
             )
             availability.note_run(fallback, retry.exit_code, retry.output)
+            trail.safe_add(_subject(state), "system", "note", f"Usage limit: round {round_} moved to {_who(fallback)}", note,
+                           {"round": round_, "from": state["agent"], "to": fallback}, fallback)
             seconds = state.get("worker_seconds", 0.0) + (time.monotonic() - started)
             store.update(state["task_id"], worker_seconds=round(seconds, 1))
             return {"round": round_, "worker_exit": retry.exit_code, "worker_seconds": seconds,
-                    "worker_summary": retry.output.strip()[-2000:],
+                    "worker_summary": retry.output.strip(),
                     "login_error": retry.exit_code != 0 and bool(availability.AUTH_ERROR.search(retry.output)),
                     "agent": fallback, "model": None,
-                    "opts": fallback_opts}
+                    "opts": fallback_opts, "round_base": round_base}
     login_error = result.exit_code != 0 and bool(availability.AUTH_ERROR.search(result.output))
     seconds = state.get("worker_seconds", 0.0) + (time.monotonic() - started)
     store.update(state["task_id"], worker_seconds=round(seconds, 1))
     return {"round": round_, "worker_exit": result.exit_code, "worker_seconds": seconds,
-            "worker_summary": result.output.strip()[-2000:],
-            "login_error": login_error}
+            "worker_summary": result.output.strip(),
+            "login_error": login_error, "round_base": round_base}
 
 
 def commit(state: TaskState) -> TaskState:
     wt = Path(state["worktree"])
+    before = state.get("round_base") or gitops.git("rev-parse", "HEAD", cwd=wt).strip()
+    unresolved = gitops.unresolved_markers(wt)
+    if unresolved:
+        trail.safe_add(_subject(state), "worker", "finished",
+                       f"Worker round {state['round']} left unresolved conflicts",
+                       "Conflicting files:\n" + "\n".join(f"- {name}" for name in unresolved),
+                       {"round": state["round"], "conflicts": unresolved}, state["agent"])
+        return {"changed": True, "merge_unresolved": unresolved}
     gitops.commit_all(wt, f"nexo({state['task_id']}) round {state['round']}: {_title(state)}")
     changed = gitops.has_commits_since(wt, state["base"])
     stat = gitops.diff_stat(wt, state["base"]) if changed else ""
-    return {"changed": changed, "diff_stat": stat}
+    round_stat = gitops.git("diff", "--stat", before, "HEAD", cwd=wt)
+    totals = round_stat.strip().splitlines()[-1].strip() if round_stat.strip() else "No files changed"
+    trail.safe_add(_subject(state), "worker", "finished",
+                   f"Worker round {state['round']} finished (exit {state.get('worker_exit', 0)}): {totals}",
+                   f"{round_stat or 'No files changed.'}\n\n{state.get('worker_summary', '')}",
+                   {"round": state["round"], "exit": state.get("worker_exit", 0), "diff_stat": round_stat}, state["agent"])
+    return {"changed": changed, "diff_stat": stat, "merge_unresolved": []}
 
 
-def after_commit(state: TaskState) -> Literal["checks", "finish_empty"]:
+def after_commit(state: TaskState) -> Literal["checks", "finish_empty", "gate"]:
+    if state.get("merge_unresolved"):
+        return "gate"
     return "checks" if state["changed"] else "finish_empty"
 
 
@@ -219,6 +252,8 @@ def checks(state: TaskState) -> TaskState:
     """Run the optional check command (tests, lint, build) in the worktree."""
     cmd = _opt(state, "check_cmd")
     if not cmd:
+        trail.safe_add(_subject(state), "checks", "check", "Checks skipped: no command configured",
+                       data={"round": state["round"]})
         return {"check_ok": None, "check_output": ""}
     store.update(state["task_id"], status=(f"auto-resolving conflicts (round {state['auto_resolve_attempts']})"
                  if state.get("auto_resolving") else "checking"))
@@ -235,6 +270,8 @@ def checks(state: TaskState) -> TaskState:
         ok, output = False, f"[nexo] check timed out after {_timeout(state)}s\n"
     _log(state, f"check-{state['round']}.log").write_text(f"$ {cmd}\n\n{output}", encoding="utf-8")
     store.update(state["task_id"], check_status="passed" if ok else "failed")
+    trail.safe_add(_subject(state), "checks", "check", f"Checks {'passed' if ok else 'failed'} (round {state['round']})",
+                   f"$ {cmd}\n{output[-MAX_CHECK_OUTPUT:]}", {"ok": ok, "command": cmd, "round": state["round"]})
     return {"check_ok": ok, "check_output": output[-MAX_CHECK_OUTPUT:]}
 
 
@@ -246,6 +283,8 @@ def after_checks(state: TaskState) -> Literal["check_feedback", "review"]:
 
 
 def check_feedback(state: TaskState) -> TaskState:
+    trail.safe_add(_subject(state), "orchestrator", "auto_fix", "Auto-fix triggered: checks failed",
+                   state.get("check_output", ""), {"round": state["round"], "next_round": state["round"] + 1})
     return {"feedback": f"The check command `{_opt(state, 'check_cmd')}` failed. "
                         f"Fix the cause. Output:\n{state.get('check_output', '')}"}
 
@@ -278,7 +317,24 @@ def review(state: TaskState) -> TaskState:
     matches = VERDICT_RE.findall(result.output)
     verdict = matches[-1].upper() if matches else "UNKNOWN"
     store.update(state["task_id"], verdict=verdict)
+    trail.safe_add(_subject(state), "reviewer", "verdict",
+                   f"{_who(reviewer)}: " + {"APPROVE": "approve", "CHANGES": "changes requested"}.get(verdict, "no clear verdict"),
+                   result.output.strip(), {"verdict": verdict, "round": state["round"],
+                   "model": state.get("reviewer_model") or "default"}, reviewer)
     return {"review": result.output, "verdict": verdict}
+
+
+def after_review(state: TaskState) -> Literal["review_feedback", "gate"]:
+    if (state.get("verdict") == "CHANGES" and _opt(state, "auto_fix", True)
+            and state["round"] < _max_rounds(state)):
+        return "review_feedback"
+    return "gate"
+
+
+def review_feedback(state: TaskState) -> TaskState:
+    trail.safe_add(_subject(state), "orchestrator", "auto_fix", "Auto-fix triggered: reviewer requested changes",
+                   state.get("review", ""), {"round": state["round"], "next_round": state["round"] + 1})
+    return {"feedback": state.get("review", "")}
 
 
 def gate(state: TaskState) -> TaskState:
@@ -289,7 +345,7 @@ def gate(state: TaskState) -> TaskState:
         return {"decision": {"stop_conflicts": True}}
     if state.get("auto_resolving"):
         from .mergeflow import predict_conflicts
-        files = predict_conflicts(Path(state["repo"]), state["base"], state["branch"])
+        files = state.get("merge_unresolved") or predict_conflicts(Path(state["repo"]), state["base"], state["branch"])
         if files:
             if state.get("auto_resolve_attempts", 0) < 2:
                 return {"decision": {"retry_conflicts": True}}
@@ -298,6 +354,10 @@ def gate(state: TaskState) -> TaskState:
             return {"decision": {"stop_conflicts": True}, "auto_resolving": False}
         store.update(state["task_id"], merge_conflicts="[]", note=None)
         return {"decision": {}, "auto_resolving": False}
+    if state.get("merge_unresolved"):
+        _finish(state, "merge_failed", note="Worker left unresolved conflict markers.",
+                merge_conflicts=json.dumps(state["merge_unresolved"]))
+        return {"decision": {"stop_conflicts": True}}
     if not _opt(state, "auto_merge", False):
         return {"decision": {}}
     reviewed_ok = state.get("verdict") == "APPROVE" or (
@@ -305,8 +365,11 @@ def gate(state: TaskState) -> TaskState:
     checks_ok = state.get("check_ok") is not False
     blocker = gitops.merge_blockers(Path(state["repo"]), state["base"])
     if reviewed_ok and checks_ok and not blocker:
+        trail.safe_add(_subject(state), "orchestrator", "decision", "Auto-merge approved",
+                       "Review approved and checks passed.", {"round": state["round"]})
         return {"decision": {"action": "approve", "auto": True}}
     reason = blocker or ("review did not approve" if not reviewed_ok else "checks failed")
+    trail.safe_add(_subject(state), "orchestrator", "decision", "Auto-merge skipped", reason, {"round": state["round"]})
     store.update(state["task_id"], note=f"auto-merge skipped: {reason}")
     return {"decision": {}}
 
@@ -329,6 +392,8 @@ def approval(state: TaskState) -> TaskState:
             "verdict": state.get("verdict"),
         }
     )
+    trail.safe_add(_subject(state), "owner", "decision", f"Owner: {decision.get('action')}",
+                   decision.get("feedback", ""), {"round": state["round"], "action": decision.get("action")})
     return {"decision": decision}
 
 
@@ -336,9 +401,11 @@ def after_approval(state: TaskState) -> Literal["merge", "discard", "set_feedbac
     action = state["decision"].get("action")
     if action == "approve":
         return "merge"
-    if action == "revise" and state["round"] < _max_rounds(state):
+    if action == "revise":
         return "set_feedback"
-    return "discard"
+    if action == "reject":
+        return "discard"
+    raise ValueError(f"Unknown approval action '{action}'")
 
 
 def set_feedback(state: TaskState) -> TaskState:
@@ -369,6 +436,9 @@ def merge(state: TaskState) -> TaskState:
         gitops.merge(repo, state["branch"], f"Merge nexo task {state['task_id']}: {_title(state)}", base=state["base"])
     except gitops.GitError as exc:
         files = getattr(exc, "conflicts", [])
+        body = str(exc) + ("\n\nConflicting files:\n" + "\n".join(f"- {name}" for name in files) if files else "")
+        trail.safe_add(_subject(state), "orchestrator", "merge", "Merge failed", body,
+                       {"round": state["round"], "conflicts": files})
         if files and settings.load()["auto_resolve_conflicts"] and state.get("auto_resolve_attempts", 0) < 2:
             store.update(state["task_id"], merge_conflicts=json.dumps(files), finished_at=None,
                          note="Resolving merge conflicts automatically")
@@ -380,6 +450,9 @@ def merge(state: TaskState) -> TaskState:
     auto = state.get("decision", {}).get("auto")
     _finish(state, "merged", note="auto-merged (review approved, checks passed)" if auto else None,
             merge_conflicts="[]", superseded_work=json.dumps(superseded))
+    trail.safe_add(_subject(state), "orchestrator", "merge",
+                   f"Auto-merged into {state['base']} (review approved, checks passed)" if auto else f"Merged into {state['base']}",
+                   data={"round": state["round"]})
     return {}
 
 
@@ -388,6 +461,7 @@ def discard(state: TaskState) -> TaskState:
     _archive_diff(state)
     gitops.cleanup_worktree(repo, Path(state["worktree"]), state["branch"])
     _finish(state, "rejected")
+    trail.safe_add(_subject(state), "orchestrator", "discard", "Rejected: branch and worktree removed", data={"round": state["round"]})
     return {}
 
 
@@ -399,26 +473,34 @@ def finish_empty(state: TaskState) -> TaskState:
     elif state.get("worker_summary"):
         note += "\n" + state["worker_summary"]
     _finish(state, status, note=note)
+    trail.safe_add(_subject(state), "system", "note", "No changes produced" if status == "no_changes" else "Worker failed",
+                   note, {"round": state.get("round", 0)})
     return {}
 
 
 def conflict_feedback(state: TaskState) -> str:
     row = store.get(state["task_id"])
     files = json.loads(row["merge_conflicts"] or "[]")
-    return (f"Rebase this task branch onto {state['base']} in this same worktree and resolve the conflicts.\n"
+    return (f"Nexo merged {state['base']} into this task worktree and prepared the conflicts.\n"
             "Conflicting files:\n" + "\n".join(f"- {name}" for name in files) +
-            "\nYou may run git rebase, git add and git rebase --continue (including its commits) "
-            "for this recovery, overriding the general no-commit rule. Preserve both changes. "
-            "Complete or abort any rebase before returning. Run checks and return for owner approval.")
+            "\nResolve the markers, do not run git. Preserve both changes. "
+            "Nexo will stage the resolved files and complete the merge. "
+            "Run checks and return for review and owner approval.")
 
 
 def auto_conflict(state: TaskState) -> TaskState:
     attempt = state.get("auto_resolve_attempts", 0) + 1
+    files = gitops.prepare_task_merge(Path(state["worktree"]), state["base"])
+    store.update(state["task_id"], merge_conflicts=json.dumps(files))
+    feedback = conflict_feedback(state)
+    trail.safe_add(_subject(state), "orchestrator", "auto_fix", "Automatic conflict resolution triggered",
+                   feedback, {"round": state.get("round", 0), "attempt": attempt,
+                              "next_round": state.get("round", 0) + 1})
     opts = {**state.get("opts", {}), "auto_merge": False, "auto_fix": False,
             "max_rounds": max(_max_rounds(state), state.get("round", 0) + 2)}
     store.update(state["task_id"], auto_resolve_attempts=attempt, finished_at=None,
                  status=f"auto-resolving conflicts (round {attempt})", options=json.dumps(opts))
-    return {"feedback": conflict_feedback(state), "auto_resolving": True,
+    return {"feedback": feedback, "auto_resolving": True,
             "auto_resolve_attempts": attempt, "opts": opts, "decision": {}}
 
 
@@ -430,7 +512,7 @@ def build(checkpointer):
     g = StateGraph(TaskState)
     for name, fn in [
         ("prepare", prepare), ("work", work), ("commit", commit), ("checks", checks),
-        ("check_feedback", check_feedback), ("review", review), ("gate", gate),
+        ("check_feedback", check_feedback), ("review", review), ("review_feedback", review_feedback), ("gate", gate),
         ("approval", approval), ("set_feedback", set_feedback), ("merge", merge),
         ("discard", discard), ("finish_empty", finish_empty),
         ("auto_conflict", auto_conflict),
@@ -443,7 +525,8 @@ def build(checkpointer):
     g.add_conditional_edges("commit", after_commit)
     g.add_conditional_edges("checks", after_checks)
     g.add_edge("check_feedback", "work")
-    g.add_edge("review", "gate")
+    g.add_edge("review_feedback", "work")
+    g.add_conditional_edges("review", after_review)
     g.add_conditional_edges("gate", after_gate)
     g.add_conditional_edges("approval", after_approval)
     g.add_edge("set_feedback", "work")
@@ -459,7 +542,7 @@ def _saver() -> SqliteSaver:
 
 
 def _thread(task_id: str) -> dict:
-    return {"configurable": {"thread_id": task_id}}
+    return {"configurable": {"thread_id": task_id}, "recursion_limit": 150}
 
 
 OPTION_KEYS = ("effort", "reviewer_effort", "permission", "check_cmd", "max_rounds",
@@ -479,8 +562,14 @@ def create(
     reviewer_model: str | None = None,
     options: dict | None = None,
     group_id: str | None = None,
+    advice: dict | None = None,
+    plan: dict | None = None,
 ) -> str:
-    """Validate inputs and register a queued task. Returns its id."""
+    """Validate inputs and register a queued task. Returns its id.
+
+    `advice` (what the advisor recommended and which items were applied) and
+    `plan` (the planner's rewrite of the request) are recorded in the trail.
+    """
     if not task.strip():
         raise ValueError("Task text is empty")
     agents.get(agent)
@@ -500,7 +589,26 @@ def create(
         model=model or None, reviewer_model=reviewer_model or None,
         options=json.dumps(options), group_id=group_id,
     )
+    _record_creation(task_id, task, agent, reviewer, model, options, advice, plan)
     return task_id
+
+
+def _record_creation(task_id, task, agent, reviewer, model, options, advice, plan) -> None:
+    subject = f"task:{task_id}"
+    trail.safe_add(subject, "owner", "created", "Task created", task,
+                   {"worker": agent, "reviewer": reviewer, "model": model, "options": options})
+    if advice:
+        lines = [f"{'Applied' if item.get('applied') else 'Suggested'}: {item.get('label') or item.get('field', '')}\n"
+                 f"{item.get('field', 'value')}: {json.dumps(item.get('value'), ensure_ascii=False)}\n"
+                 f"{item.get('reason', '')}" for item in advice.get("items", [])]
+        lines += [f"Warning: {text}" for text in advice.get("warnings", [])]
+        lines += [f"Question: {text}" for text in advice.get("questions", [])]
+        trail.safe_add(subject, "advisor", "recommendation", "Advisor recommendations",
+                       "\n\n".join(lines), {"recommendations": advice}, advice.get("agent"))
+    if plan:
+        trail.safe_add(subject, "planner", "plan", "Planner recommendations",
+                       f"Original request:\n{plan.get('original', '')}\n\nInstructions:\n{plan.get('instructions') or task}",
+                       {"plan": plan}, (plan.get("planner") or "").split(":")[0] or None)
 
 
 def start(task: str, repo: Path, agent: str, reviewer: str | None, base: str | None = None, **kwargs) -> str:
@@ -524,6 +632,8 @@ def execute(task_id: str) -> None:
         build(saver).invoke(initial, _thread(task_id))
     except Exception as exc:
         store.update(task_id, status="error", note=str(exc), finished_at=_now())
+        trail.safe_add(f"task:{task_id}", "orchestrator", "error", "Task execution failed", str(exc),
+                       {"round": store.get(task_id)["rounds"] or 0})
         raise
     finally:
         saver.conn.close()
@@ -563,6 +673,8 @@ def retry(task_id: str, feedback: str = "", agent: str | None = None, model: str
     agents.get(agent)
     if row["status"] == "no_changes" and not feedback.strip():
         raise ValueError("Retry with instructions requires instructions")
+    trail.safe_add(f"task:{task_id}", "owner", "decision", "Owner: retry", feedback,
+                   {"round": row["rounds"] or 0, "action": "retry", "agent": agent})
     logs = sorted(config.logs_dir(task_id).glob("*.log"), key=lambda p: p.stat().st_mtime)
     tail = "\n".join(p.read_text(encoding="utf-8", errors="replace")[-2000:] for p in logs[-3:])
     feedback = f"Previous error/outcome: {row['note'] or row['status']}\nLog tail:\n{tail}\nOwner instructions:\n{feedback}"
@@ -600,6 +712,8 @@ def retry(task_id: str, feedback: str = "", agent: str | None = None, model: str
 
 def discard_failed(task_id: str) -> None:
     row = check_decision(task_id, "discard")
+    trail.safe_add(f"task:{task_id}", "owner", "decision", "Owner: discard",
+                   data={"round": row["rounds"] or 0, "action": "discard"})
     wt = Path(row["worktree"])
     if (wt / ".git").exists():
         _archive_diff({**dict(row), "task_id": task_id})
@@ -609,8 +723,6 @@ def discard_failed(task_id: str) -> None:
 
 def recover(task_id: str, action: str) -> None:
     """Recover even old completed merge_failed graph threads in the same worktree."""
-    from . import mergeflow
-
     saver = _saver()
     try:
         graph = build(saver)
@@ -625,36 +737,26 @@ def recover(task_id: str, action: str) -> None:
         state.update({k: row[k] for k in ("repo", "base", "branch", "worktree")})
         repo, wt = Path(row["repo"]), Path(row["worktree"])
         gitops.recover_task_merge(repo, row["branch"])
-        files = mergeflow.predict_conflicts(repo, row["base"], row["branch"])
-        if action == "rebase":
-            if gitops.git("status", "--porcelain", cwd=wt).strip():
-                raise gitops.GitError("Commit the task worktree's changes before rebasing")
-            try:
-                gitops.git("rebase", row["base"], cwd=wt)
-            except gitops.GitError:
-                try:
-                    files = gitops.git("diff", "--name-only", "--diff-filter=U", cwd=wt).splitlines()
-                finally:
-                    gitops.git("rebase", "--abort", cwd=wt)
-                _finish(state, "merge_failed", note="Rebase conflicted and was undone. Send back to resolve conflicts.",
-                        merge_conflicts=json.dumps(files))
-                return
-            merge(state)
+        files = gitops.prepare_task_merge(wt, row["base"])
+        store.update(task_id, merge_conflicts=json.dumps(files))
+        trail.safe_add(f"task:{task_id}", "owner", "decision", f"Owner: {action}",
+                       data={"round": state.get("round", 0), "action": action})
+        if action == "rebase" and not files:
+            gitops.commit_all(wt, f"nexo({task_id}): integrate {row['base']} for recovery")
+            result = merge(state)
+            if result.get("decision", {}).get("retry_conflicts"):
+                graph.update_state(thread, result, as_node="merge")
+                graph.invoke(None, thread)
             return
-        files = files or json.loads(row["merge_conflicts"] or "[]")
-        feedback = (f"Rebase this task branch onto {row['base']} in this same worktree and resolve the conflicts.\n"
-                    "Conflicting files:\n" + "\n".join(f"- {name}" for name in files) +
-                    "\nRun the usual checks and return for review and owner approval. "
-                    "For this recovery you may run git rebase, git add and git rebase --continue, "
-                    "including the commits required by the rebase. This overrides the general "
-                    "no-commit or branch-switch restriction only for completing this rebase.")
+        feedback = conflict_feedback(state)
         opts = {**state.get("opts", store.options(row)), "auto_merge": False}
         opts["max_rounds"] = max(int(opts.get("max_rounds", DEFAULT_MAX_ROUNDS)), state.get("round", 0) + 1)
         store.update(task_id, note=None, finished_at=None, verdict=None, check_status=None,
                      merge_conflicts=json.dumps(files), options=json.dumps(opts))
         # Explicit owner recovery always gets a new round, even at the normal
         # revision limit. Resume after set_feedback to avoid that limit's gate.
-        graph.update_state(thread, {"feedback": feedback, "decision": {}, "opts": opts}, as_node="set_feedback")
+        graph.update_state(thread, {"feedback": feedback, "decision": {}, "opts": opts,
+                                    "auto_resolving": False, "merge_unresolved": []}, as_node="set_feedback")
         graph.invoke(None, thread)
     except Exception as exc:
         store.update(task_id, status="merge_failed", note=str(exc))
