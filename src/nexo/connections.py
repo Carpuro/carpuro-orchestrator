@@ -29,7 +29,7 @@ NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
 ENV_RE = re.compile(r"^[A-Z_][A-Z0-9_]{0,60}$")
 SECRET_REF = re.compile(r"\$\{secret:([a-z0-9][a-z0-9_-]{0,40})\}")
 SECRETISH_KEY = re.compile(r"(TOKEN|KEY|SECRET|PASSWORD|PASS|AUTH|CREDENTIAL)", re.IGNORECASE)
-MCP_SUPPORT = {"claude": True, "codex": True, "kimi": False}  # custom agents: tokens only
+MCP_SUPPORT = {"claude": True, "codex": True, "kimi": False, "antigravity": False}  # custom agents: tokens only
 
 
 def mcp_support(name: str) -> bool:

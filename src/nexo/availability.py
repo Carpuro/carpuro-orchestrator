@@ -36,6 +36,7 @@ LOGIN_HINT = {
     "claude": "Run `claude` in a terminal and use /login",
     "codex": "Run `codex login` in a terminal",
     "kimi": "Run `kimi` in a terminal and log in",
+    "antigravity": "Run `agy` in a terminal and sign in with your Google account",
 }
 
 def hint(name: str) -> str:
@@ -96,6 +97,13 @@ def _signed_in(name: str, exe: str) -> tuple[bool | None, str]:
         if name == "codex":
             code, out = _run([exe, "login", "status"])
             return code == 0 and "logged in" in out.lower(), out.strip().splitlines()[0] if out.strip() else ""
+        if name == "antigravity":
+            code, out = _run([exe, "usage"], timeout=10)
+            if code == 0 and ("limit remaining" in out.lower() or "models" in out.lower()):
+                return True, "agy usage"
+            if AUTH_ERROR.search(out):
+                return False, _last_line(out)
+            return None, "run Test to verify"
     except (OSError, subprocess.TimeoutExpired) as exc:
         return None, str(exc)
     return None, "no status command; use Test"

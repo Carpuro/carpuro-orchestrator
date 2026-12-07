@@ -294,7 +294,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/models":
             return self._json(200, {
                 name: {"models": a.models(), "efforts": list(a.efforts),
-                       "permissions": name in ("claude", "codex")}
+                       "permissions": name in ("claude", "codex", "antigravity")}
                 for name, a in ((n, agents.get(n)) for n in agents.names())
             })
         if path == "/api/roles":
