@@ -190,7 +190,7 @@ def items(repo: str | None = None, include_closed: bool = False) -> list[dict]:
     result = []
     for r in rows:
         files = touched(r) if r["status"] in OPEN else []
-        entry = {**r, "files": files, "exists": Path(r["worktree"]).exists(), "kind": "work"}
+        entry = {**r, "files": files, "exists": (Path(r["worktree"]) / ".git").exists(), "kind": "work"}
         if r["status"] in OPEN:
             entry["activity"] = activity(entry)
         result.append(entry)

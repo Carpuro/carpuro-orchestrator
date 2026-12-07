@@ -126,3 +126,16 @@ def test_merge_finishes_bookkeeping_when_branch_already_merged(repo):
     merged = work.merge(item["id"])
     assert merged["status"] == "merged"
     assert gitops.git("log", "--oneline", cwd=repo).count("merged by hand") == 1   # no second merge
+
+
+def test_leftover_worktree_folder_is_reported_clearly(repo, monkeypatch):
+    from nexo import workspace
+
+    item = work.start(repo, "claude", "Leftover folder")
+    wt = Path(item["worktree"])
+    assert workspace.target(repo=str(wt)) == wt.resolve()          # a live worktree opens
+    assert work.items(str(repo))[0]["exists"] is True
+    (wt / ".git").unlink()                                           # what a locked, merged worktree leaves behind
+    assert work.items(str(repo))[0]["exists"] is False
+    with pytest.raises(ValueError, match="already merged or removed"):
+        workspace.target(repo=str(wt))

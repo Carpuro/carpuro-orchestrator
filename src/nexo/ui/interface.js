@@ -532,7 +532,13 @@ function renderWorkPanel(item) {
     const b = button(label, "ok", () => run("merge"), blocked);
     if (blocked) b.title = "Fix the blockers in the checklist above first";
   }
-  button("Open in Workspace", "", async () => { setView("workspace"); try { await openWorkspaceTarget({ repo: item.worktree }); } catch (e) { toast(e.message); } });
+  if (item.exists === false) {
+    // Merged or removed: the worktree is gone (maybe a locked leftover folder). Offer the repo instead.
+    button("Open the repository instead", "", async () => { try { await openWorkspaceTarget({ repo: item.repo }); } catch (e) { toast(e.message); } });
+    box.append(el("div", "muted", "This worker's worktree no longer exists (its work was merged or removed)."));
+  } else {
+    button("Open in Workspace", "", async () => { try { await openWorkspaceTarget({ repo: item.worktree }); } catch (e) { toast(e.message); } });
+  }
   if (item.status === "submitted") button("Send back", "", () => run("reopen"));
   button("Abandon", "bad", () => run("abandon", `Abandon this work? The worktree and branch ${item.branch} are deleted and its changes are lost.`));
   box.append(acts, result);
