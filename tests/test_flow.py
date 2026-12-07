@@ -48,16 +48,29 @@ def test_no_changes_finishes_without_approval(repo):
     assert Path(row["worktree"]).exists()  # retained for Retry with instructions / Discard
 
 
+def test_owner_revise_at_max_rounds_keeps_branch(repo):
+    task_id = graph.start("Create hello.txt", repo, "fake", None, options={"max_rounds": 1})
+    original = store.get(task_id)
+    graph.resume(task_id, "revise", "make it say revised")
+    row = store.get(task_id)
+    assert row["status"] == "awaiting_approval"
+    assert row["rounds"] == 2
+    assert row["branch"] == original["branch"]
+    assert Path(row["worktree"]).exists()
+    assert gitops.git("rev-parse", "--verify", row["branch"], cwd=repo).strip()
+    assert (Path(row["worktree"]) / "hello.txt").read_text() == "revised\n"
+
+
 def test_merge_blocked_when_base_dirty(repo):
     task_id = graph.start("Create hello.txt", repo, "fake", None)
     (repo / "README.md").write_text("dirty\n", encoding="utf-8")
     assert gitops.merge_blockers(repo, "main") is not None
 
 
-def conflicting_task(repo):
+def conflicting_task(repo, task="Create hello.txt"):
     from nexo import settings
     settings.save({"auto_resolve_conflicts": False})  # these tests exercise owner recovery
-    task_id = graph.start("Create hello.txt", repo, "fake", "fake")
+    task_id = graph.start(task, repo, "fake", "fake")
     (repo / "hello.txt").write_text("owner version\n", encoding="utf-8")
     gitops.commit_all(repo, "Owner adds hello")
     return task_id
@@ -112,37 +125,48 @@ def test_rebase_retry_merges_stale_nonconflicting_task(repo):
     assert (repo / "new.txt").exists()
 
 
-def test_conflicting_rebase_aborts_then_send_back_starts_new_round(repo, monkeypatch):
+@pytest.mark.parametrize("action", ["rebase", "resolve"])
+def test_recovery_prepares_markers_before_worker_and_completes_merge(repo, monkeypatch, action):
     from nexo import agents
 
-    task_id = conflicting_task(repo)
+    task_id = conflicting_task(repo, "Create hello.txt RESOLVE_REBASE")
     graph.resume(task_id, "approve")
-    wt = Path(store.get(task_id)["worktree"])
-    head = gitops.git("rev-parse", "HEAD", cwd=wt)
-    graph.recover(task_id, "rebase")
-    assert store.get(task_id)["status"] == "merge_failed"
-    assert gitops.git("rev-parse", "HEAD", cwd=wt) == head
-    assert gitops.git("status", "--porcelain", cwd=wt) == ""
+    row = store.get(task_id)
+    wt = Path(row["worktree"])
+    main_head = gitops.git("rev-parse", "HEAD", cwd=repo)
+    worker_head = gitops.git("rev-parse", "HEAD", cwd=wt).strip()
     prompts = []
     original = agents.run
 
     def run(agent, role, prompt, *args, **kwargs):
         if role == "worker":
             prompts.append(prompt)
+            assert gitops.merge_pending(wt)
+            assert "<<<<<<<" in (wt / "hello.txt").read_text()
+            assert "owner version" in (wt / "hello.txt").read_text()
+            assert "hello.txt" in prompt and "Resolve the markers, do not run git" in prompt
+            assert "you may run git" not in prompt.lower()
         return original(agent, role, prompt, *args, **kwargs)
 
     monkeypatch.setattr(agents, "run", run)
-    graph.recover(task_id, "resolve")
+    graph.recover(task_id, action)
     row = store.get(task_id)
-    assert row["status"] == "awaiting_approval"
-    assert row["rounds"] == 2
-    assert Path(row["worktree"]) == wt
-    assert "hello.txt" in prompts[0] and "Rebase this task branch onto main" in prompts[0]
-    assert row["verdict"] == "APPROVE"
+    assert len(prompts) == 1
+    assert row["status"] == "awaiting_approval" and row["rounds"] == 2
+    assert Path(row["worktree"]) == wt and row["verdict"] == "APPROVE"
+    assert not gitops.merge_pending(wt)
+    assert gitops.git("status", "--porcelain", cwd=wt) == ""
+    parents = gitops.git("rev-list", "--parents", "-n", "1", "HEAD", cwd=wt).split()
+    assert parents[1:] == [worker_head, main_head.strip()]
+    assert (wt / "hello.txt").read_text() == "resolved: owner and worker\n"
+    assert gitops.git("rev-parse", "HEAD", cwd=repo) == main_head
+    assert gitops.git("status", "--porcelain", cwd=repo) == ""
+    graph.resume(task_id, "approve")
+    assert store.get(task_id)["status"] == "merged"
 
 
 def test_legacy_unfinished_task_merge_can_be_recovered(repo):
-    task_id = conflicting_task(repo)
+    task_id = conflicting_task(repo, "Create hello.txt RESOLVE_REBASE")
     row = store.get(task_id)
     # Older Nexo versions ended the graph without aborting the real merge.
     graph.resume(task_id, "approve")

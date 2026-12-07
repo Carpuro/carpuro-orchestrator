@@ -21,7 +21,7 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import advisor, agents, availability, bench, config, connections, context, gitops, graph, insights, navigation, planner, roles, store, terminals, usage, work, workspace
+from . import advisor, agents, availability, bench, config, connections, context, gitops, graph, insights, navigation, planner, roles, store, terminals, trail, usage, work, workspace
 from . import coord, mergeflow, review
 from . import __version__
 from . import runtime, settings
@@ -29,7 +29,7 @@ from . import runtime, settings
 TOKEN = secrets.token_urlsafe(24)
 MAX_LOG_CHARS = 40_000
 MAX_DIFF_CHARS = 200_000
-TASK_PATH = re.compile(r"^/api/tasks/([0-9a-f]{4,32})(?:/(approve|reject|revise|rebase|resolve|retry|discard))?$")
+TASK_PATH = re.compile(r"^/api/tasks/([0-9a-f]{4,32})(?:/(approve|reject|revise|rebase|resolve|retry|discard|trail))?$")
 WORK_REVIEW = re.compile(r"^/api/work/([0-9a-f]{8})/(diff|summary)$")
 WORK_FLOW = re.compile(r"^/api/work/([0-9a-f]{8})/(readiness|rebase|ask|retarget)$")
 WORK_PATH = re.compile(r"^/api/work/([0-9a-f]{8})/(merge|abandon|reopen|nudge|reassign|pause|archive|supersede)$")
@@ -131,7 +131,7 @@ def _create_tasks(body: dict) -> list[str]:
         ids.append(graph.create(
             body.get("task", ""), Path(body.get("repo") or "."), w.get("agent") or roles.load()["worker"]["agent"], reviewer,
             body.get("base") or None, title=body.get("title"), model=w.get("model"),
-            reviewer_model=body.get("reviewer_model"), options=options, group_id=group_id,
+            reviewer_model=body.get("reviewer_model"), options=options, group_id=group_id, advice=body.get("advice"), plan=body.get("plan"),
         ))
     return ids
 
@@ -170,6 +170,7 @@ def _detail(task_id: str) -> dict | None:
         for path in sorted(log_dir.glob("*.log"), key=lambda p: p.stat().st_mtime):
             text = path.read_text(encoding="utf-8", errors="replace")
             logs.append({"name": path.name, "text": connections.redact(text[-MAX_LOG_CHARS:], secret_values)})
+    data["trail"] = trail.events(row["id"])
     data["logs"] = logs
     return data
 
@@ -353,6 +354,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {**insights.scoreboard(), "bench": bench.progress(),
                                     "suite": [{"name": t["name"], "task": t["task"]} for t in bench.SUITE]})
         match = TASK_PATH.match(path)
+        if match and match.group(2) == "trail":
+            row = store.get(match.group(1))
+            return self._json(200, trail.events(row["id"])) if row else self._error(404, "Task not found")
         if match and not match.group(2):
             detail = _detail(match.group(1))
             return self._json(200, detail) if detail else self._error(404, "Task not found")

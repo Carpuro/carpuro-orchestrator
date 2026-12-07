@@ -53,6 +53,20 @@ def test_api_requires_token(base_url):
     assert call(base_url + "/api/tasks", token="wrong")[0] == 401
 
 
+def test_task_trail_endpoint(base_url, repo):
+    from nexo import graph
+
+    task_id = graph.start("Create hello.txt", repo, "fake", "fake")
+    url = f"{base_url}/api/tasks/{task_id}/trail"
+    assert call(url, token=None)[0] == 401
+    status, events = call(url)
+    assert status == 200 and events[0]["kind"] == "created"
+    assert events[-1]["data"]["verdict"] == "APPROVE"
+    assert call(f"{base_url}/api/tasks/{task_id[:4]}/trail")[1] == events
+    assert call(base_url + "/api/tasks/deadbeef/trail")[0] == 404
+    assert call(f"{base_url}/api/tasks/{task_id}")[1]["trail"] == events
+
+
 def test_rejects_foreign_host(base_url):
     assert call(base_url + "/api/tasks", host="evil.example.com")[0] == 403
 
@@ -83,7 +97,7 @@ def test_task_merge_readiness_and_recovery_api(base_url, repo, action):
     from nexo import settings
     settings.save({"auto_resolve_conflicts": False})  # exercise the owner's manual recovery route
 
-    task_id = graph.start("Create hello.txt", repo, "fake", "fake")
+    task_id = graph.start("Create hello.txt RESOLVE_REBASE", repo, "fake", "fake")
     url = f"{base_url}/api/tasks/{task_id}"
     data = call(url)[1]
     assert data["readiness"]["ready"]
@@ -97,9 +111,8 @@ def test_task_merge_readiness_and_recovery_api(base_url, repo, action):
     assert not data["readiness"]["ready"]
     assert data["merge_conflicts"] == ["hello.txt"]
     assert call(url + "/" + action, "POST", {})[0] == 202
-    wait_for(task_id, "merge_failed" if action == "rebase" else "awaiting_approval")
-    if action == "resolve":
-        assert store.get(task_id)["rounds"] == 2
+    wait_for(task_id, "awaiting_approval")
+    assert store.get(task_id)["rounds"] == 2
     assert gitops.git("status", "--porcelain", cwd=repo) == ""
 
 

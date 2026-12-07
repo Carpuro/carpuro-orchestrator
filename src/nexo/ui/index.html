@@ -619,6 +619,12 @@
     .ctx-main { grid-template-columns: 1fr; grid-template-rows: 55vh auto; }
     .ctx-graph { border-right: 0; border-bottom: 1px solid var(--line); }
   }
+.task-trail { padding: 16px; }
+.trail-entry { border-left: 2px solid var(--ink-3); padding: 10px 12px; margin-left: 10px; }
+.trail-entry summary { display: flex; gap: 8px; align-items: center; cursor: pointer; flex-wrap: wrap; }
+.trail-summary { flex: 1; min-width: 150px; }
+.trail-icon { width: 24px; text-align: center; }
+.trail-body { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.6; padding: 12px; }
 </style>
 </head>
 <body>
@@ -888,7 +894,7 @@ const TEMPLATES = [
 
 let agentInfo = {}, openAgent = null, models = {}, rolesCfg = null, board = null;
 let usageData = null, usageLoaded = 0;
-let tasks = [], selected = null, detail = null, tab = "diff", openLog = null, view = "tasks";
+let tasks = [], selected = null, detail = null, tab = null, openLog = null, view = "tasks";
 const drafts = {};
 const composer = { workers: {}, reviewer: "codex", reviewerOpts: { model: "", effort: "" }, perm: "edit", planUndo: null, planner: null };
 
@@ -1145,7 +1151,7 @@ function renderList() {
 }
 
 function select(id) {
-  if (typeof selectedWork !== "undefined") selectedWork = null; selected = id; tab = "diff"; openLog = null; renderList(); loadDetail(); }
+  if (typeof selectedWork !== "undefined") selectedWork = null; selected = id; tab = null; openLog = null; renderList(); loadDetail(); }
 
 function diffView(text) {
   const pre = el("pre", "code");
@@ -1169,10 +1175,39 @@ function textView(text, highlightVerdict) {
   return pre;
 }
 
+const trailExpanded = new Set();
+function trailView(events) {
+  const root = el("div", "task-trail");
+  if (!events.length) root.append(el("p", "muted", "No trail entries yet."));
+  let round = null;
+  const icons = { advisor: "\u{1F4A1}", planner: "\u{1F9ED}", orchestrator: "\u2699", worker: "\u2328",
+                  checks: "\u2713", reviewer: "\u{1F50D}", owner: "\u{1F464}" };
+  for (const event of events) {
+    if (event.round !== round) {
+      round = event.round;
+      root.append(el("h3", null, round ? `Round ${round}` : "Task setup"));
+    }
+    const entry = el("details", "trail-entry");
+    entry.open = trailExpanded.has(event.id);
+    entry.ontoggle = () => { if (entry.open) trailExpanded.add(event.id); else trailExpanded.delete(event.id); };
+    const summary = el("summary");
+    summary.append(event.agent ? logo(event.agent, "sm") : el("span", "trail-icon", icons[event.actor] || "*"),
+                   el("b", null, event.actor), el("span", "trail-summary", event.summary));
+    const verdict = (event.data || {}).verdict;
+    if (verdict) summary.append(el("span", "pill " + (verdict === "APPROVE" ? "s-ok" : "s-bad"), verdict));
+    const time = el("time", "muted", new Date(event.created_at).toLocaleString());
+    time.dateTime = event.created_at; summary.append(time);
+    entry.append(summary, el("pre", "trail-body", event.body || "No additional details."));
+    root.append(entry);
+  }
+  return root;
+}
+
 function renderDetail() {
   const box = $("detail"); box.replaceChildren();
   const d = detail;
   if (!d) { box.append(el("div", "empty", "Select a task, or start a new one.")); return; }
+  if (tab == null) tab = ["awaiting_approval", "merged", "rejected", "no_changes", "failed", "error", "merge_failed"].includes(d.status) ? "trail" : "logs";
   const o = d.options || {};
 
   const head = el("div", "d-head");
@@ -1239,7 +1274,7 @@ function renderDetail() {
   const reviews = d.logs.filter(l => l.name.startsWith("review-"));
   const checks = d.logs.filter(l => l.name.startsWith("check-"));
   const tabs = el("div", "tabs");
-  for (const [key, name] of [["diff", "Diff"], ["review", `Review${reviews.length ? "" : " (none)"}`],
+  for (const [key, name] of [["trail", "Trail"], ["diff", "Diff"], ["review", `Review${reviews.length ? "" : " (none)"}`],
                              ["checks", `Checks${checks.length ? ` (${checks.length})` : " (none)"}`], ["logs", `Logs (${d.logs.length})`]]) {
     const b = el("button", "tab" + (tab === key ? " on" : ""), name);
     b.onclick = () => { tab = key; openLog = null; renderDetail(); };
@@ -1247,7 +1282,9 @@ function renderDetail() {
   }
   box.append(tabs);
 
-  if (tab === "diff") {
+  if (tab === "trail") {
+    box.append(trailView(d.trail || []));
+  } else if (tab === "diff") {
     if (d.diff_stat) box.append(el("pre", "stat", d.diff_stat));
     box.append(diffView(d.diff));
   } else if (tab === "review") {
@@ -1636,6 +1673,8 @@ function initComposer() {
       const res = await post("/api/tasks", {
         title: $("cTitle").value.trim(), task: $("cTask").value, repo: repoValue(), base: $("cBase").value,
         workers, reviewer: composer.reviewer, reviewer_model: composer.reviewerOpts.model,
+        advice: adviceSnapshot(),
+        plan: composer.planUndo == null ? null : { original: composer.planUndo, planner: composer.planner, task: $("cTask").value },
         options: {
           permission: composer.perm, check_cmd: $("cCheck").value.trim(), auto_fix: $("cAutoFix").checked,
           max_rounds: Number($("cRounds").value) || 3, timeout_min: Number($("cTimeout").value) || 30,
@@ -1660,6 +1699,10 @@ function initComposer() {
 /* ---------------- advisor ---------------- */
 // Local hints refresh on every change (free). AI refines after a pause in typing,
 // only when the task text, title or repo actually changed (a few tokens each time).
+function adviceSnapshot() {
+  const data = $("advAi").checked && advice.ai && advice.aiKey === aiKeyNow() ? advice.ai : advice.local;
+  return data ? { ...data, items: (data.items || []).map(item => ({ ...item, applied: itemMatches(item) })) } : null;
+}
 const advice = { local: null, ai: null, aiKey: null, busy: false, pending: false, seq: 0, error: "" };
 const FIELD_LABEL = {
   title: "Title", workers: "Worker", reviewer: "Reviewer", check_cmd: "Check command", permission: "Permissions",

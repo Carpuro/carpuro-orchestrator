@@ -131,10 +131,47 @@ CACHE_EXCLUDES = (":(exclude,glob)**/__pycache__/**", ":(exclude,glob)**/*.pyc")
 def commit_all(worktree: Path, message: str) -> bool:
     """Stage and commit everything in the worktree. Returns False if nothing changed."""
     git("add", "-A", "--", ".", *CACHE_EXCLUDES, cwd=worktree)
-    if not git("diff", "--cached", "--name-only", cwd=worktree).strip():
+    if not git("diff", "--cached", "--name-only", cwd=worktree).strip() and not merge_pending(worktree):
         return False  # nothing staged (excluded caches may still be untracked)
     git("commit", "-q", "-m", message, cwd=worktree)
     return True
+
+
+def merge_pending(worktree: Path) -> bool:
+    try:
+        git("rev-parse", "--verify", "MERGE_HEAD", cwd=worktree)
+        return True
+    except GitError:
+        return False
+
+
+def prepare_task_merge(worktree: Path, base: str) -> list[str]:
+    """Prepare recovery outside the worker sandbox, retaining conflicts for editing."""
+    if not merge_pending(worktree):
+        if git("status", "--porcelain", cwd=worktree).strip():
+            raise GitError("Commit the task worktree's changes before preparing recovery")
+        try:
+            git("merge", "--no-commit", "--no-ff", base, cwd=worktree)
+        except GitError:
+            # A real conflict is expected. Other failures must remain visible.
+            if not git("diff", "--name-only", "--diff-filter=U", cwd=worktree).strip():
+                raise
+    return git("diff", "--name-only", "--diff-filter=U", cwd=worktree).splitlines()
+
+
+def unresolved_markers(worktree: Path) -> list[str]:
+    """Workers edit files only; an unmerged index by itself is not a failure."""
+    import re
+
+    files = git("diff", "--name-only", "--diff-filter=U", cwd=worktree).splitlines()
+    unresolved = []
+    for name in files:
+        path = worktree / name
+        if path.is_file():
+            data = path.read_bytes()
+            if b"\0" in data or re.search(rb"(?m)^(?:<{7} |={7}\r?$|>{7} )", data):
+                unresolved.append(name)
+    return unresolved
 
 
 def diff(worktree: Path, base: str) -> str:

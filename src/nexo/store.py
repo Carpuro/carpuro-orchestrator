@@ -11,6 +11,19 @@ from datetime import datetime, timezone
 from . import config
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS task_events (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    round INTEGER NOT NULL DEFAULT 0,
+    actor TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    agent TEXT,
+    data TEXT
+);
+CREATE INDEX IF NOT EXISTS task_events_task ON task_events(task_id, created_at);
 CREATE TABLE IF NOT EXISTS tasks (
     id          TEXT PRIMARY KEY,
     task        TEXT NOT NULL,
