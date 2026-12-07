@@ -123,6 +123,24 @@ def _print_work(item: dict) -> None:
         print(f"   ⚠ overlaps with {c['agent']} ({c['with']}: {c['intent'][:50]}) on {', '.join(c['files'][:6])}")
 
 
+def cmd_msg(args) -> None:
+    from . import coord
+
+    try:
+        repo = coord.main_repo(Path(args.repo))
+        if args.action == "post":
+            coord.post(repo, args.agent.lower(), args.message, args.to, args.kind)
+            print("Posted.")
+        else:
+            rows = coord.inbox(repo, args.agent.lower(), unread_only=not args.all)
+            if not rows:
+                print("No new messages.")
+            for m in reversed(rows):
+                print(f"[{m['created_at'][11:16]}] {m['sender']} → {m['recipient']} ({m['kind']}): {m['body']}")
+    except (ValueError, gitops.GitError) as exc:
+        sys.exit(str(exc))
+
+
 def cmd_work(args) -> None:
     from . import work
 
@@ -145,6 +163,30 @@ def cmd_work(args) -> None:
         elif args.action == "submit":
             item = work.submit(_work_id(args), args.note or "")
             print(f"Submitted {item['id']} for review. The owner merges it from Nexo (Tasks → Active work).")
+        elif args.action == "claim":
+            from . import coord
+
+            item = work.get(_work_id(args)) if (args.id or work.for_path(Path.cwd())) else None
+            repo = item["repo"] if item else coord.main_repo(Path(args.repo))
+            result = coord.claim(repo, args.agent or (item or {}).get("agent", ""), args.paths, args.reason or "",
+                                 item["id"] if item else None, args.ttl, args.force)
+            for c in result["created"]:
+                print(f"claimed {c['path']}  ({c['id']})")
+            for c in result["conflicts"]:
+                print(f"⚠ {c['agent']} holds {c['path']} ({c['reason'] or 'no reason'}) until {c['expires_at'][11:16]} UTC")
+            if result["conflicts"] and not result["created"]:
+                sys.exit("Not claimed: message that agent first (nexo msg post --to <agent> ...), or --force if agreed.")
+        elif args.action == "release":
+            from . import coord
+
+            item = work.get(_work_id(args))
+            print(f"released {coord.release(item['repo'], item['agent'], work_id=item['id'])} claim(s)")
+        elif args.action == "handoff":
+            from . import coord
+
+            item = work.get(_work_id(args))
+            coord.handoff(item["id"], item["agent"], args.summary)
+            print("Handoff recorded and broadcast.")
         elif args.action == "merge":
             item = work.merge(args.id)
             print(f"Merged {item['id']} into {item['base']}.")
@@ -225,7 +267,34 @@ def main(argv: list[str] | None = None) -> None:
     for name, text in (("merge", "merge submitted work into its base branch"), ("abandon", "remove a worktree and its branch")):
         sp = wsub.add_parser(name, help=text)
         sp.add_argument("id")
+    w_claim = wsub.add_parser("claim", help="soft-reserve files/folders/globs you are about to change")
+    w_claim.add_argument("paths", nargs="+")
+    w_claim.add_argument("--id", help="work id (default: the worktree you are in)")
+    w_claim.add_argument("--agent", help="needed only outside a worktree")
+    w_claim.add_argument("--reason")
+    w_claim.add_argument("--ttl", type=int, default=120, help="minutes (default 120)")
+    w_claim.add_argument("--force", action="store_true")
+    w_claim.add_argument("--repo", default=".")
+    w_rel = wsub.add_parser("release", help="release your work item's claims")
+    w_rel.add_argument("id", nargs="?")
+    w_hand = wsub.add_parser("handoff", help="record what is done / pending (broadcast to other agents)")
+    w_hand.add_argument("summary")
+    w_hand.add_argument("--id")
     wk.set_defaults(func=cmd_work)
+
+    msg = sub.add_parser("msg", help="messages between agents: post, inbox")
+    msub = msg.add_subparsers(dest="action", required=True)
+    m_post = msub.add_parser("post", help="send a message (to one agent or everyone)")
+    m_post.add_argument("message")
+    m_post.add_argument("--agent", required=True, help="who is sending")
+    m_post.add_argument("--to", default="*")
+    m_post.add_argument("--kind", default="note", choices=["note", "question", "handoff"])
+    m_post.add_argument("--repo", default=".")
+    m_in = msub.add_parser("inbox", help="unread messages for an agent")
+    m_in.add_argument("--agent", required=True)
+    m_in.add_argument("--all", action="store_true", help="include already-read messages")
+    m_in.add_argument("--repo", default=".")
+    msg.set_defaults(func=cmd_msg)
 
     args = p.parse_args(argv)
     args.func(args)

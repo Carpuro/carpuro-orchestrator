@@ -22,6 +22,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import advisor, agents, availability, bench, config, connections, context, gitops, graph, insights, navigation, planner, roles, store, terminals, usage, work, workspace
+from . import coord
 from . import __version__
 
 TOKEN = secrets.token_urlsafe(24)
@@ -260,6 +261,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, roles.load())
         if path == "/api/navigation":
             return self._json(200, {**navigation.load(), "defaults": navigation.defaults()["items"]})
+        if path == "/api/workers":
+            return self._json(200, work.workers((query.get("repo") or [None])[0]))
+        if path == "/api/coord":
+            return self._json(200, coord.overview())
         if path == "/api/work":
             repo = (query.get("repo") or [None])[0]
             return self._json(200, work.items(repo, include_closed=bool(query.get("all"))))

@@ -87,8 +87,25 @@
   .work-row { display: flex; align-items: center; gap: 9px; width: 100%; text-align: left; border: 0; background: transparent;
     padding: 8px 16px; cursor: pointer; color: var(--ink); }
   .work-row:hover { background: var(--panel-2); }
-  .work-row .work-intent { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
-  .work-row .work-meta { font-size: 11px; color: var(--ink-3); white-space: nowrap; }
+  .work-row.sel { background: var(--panel); box-shadow: inset 3px 0 0 var(--accent); }
+  .work-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .work-row .work-intent { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+  .work-row .work-meta { font-size: 11px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .work-row .pill { flex: none; }
+  .work-summary { display: flex; gap: 5px; flex-wrap: wrap; padding: 0 16px 6px; }
+  .work-numstat { display: flex; flex-direction: column; gap: 2px; margin-bottom: 6px; }
+  .ns-row { display: flex; align-items: center; gap: 10px; padding: 4px 8px; border-radius: 6px; }
+  .ns-row:nth-child(odd) { background: var(--panel-2); }
+  .ns-row code { flex: 1; font: 12px var(--mono); overflow-wrap: anywhere; }
+  .ns-row.hot { background: var(--warn-bg); }
+  .ns-row.hot code { color: var(--warn); }
+  .ns-add { color: var(--ok); font: 12px var(--mono); } .ns-del { color: var(--bad); font: 12px var(--mono); }
+  .work-commit { display: flex; gap: 10px; align-items: baseline; padding: 4px 0; font-size: 13px; border-bottom: 1px solid var(--line); }
+  .work-commit code { font: 11.5px var(--mono); color: var(--accent); }
+  .work-commit span:nth-child(2) { flex: 1; }
+  .work-msg { border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; margin-bottom: 6px; font-size: 13px; background: var(--bg); }
+  .work-msg > b { margin-right: 6px; } .work-msg > .muted { margin-left: 6px; font-size: 11px; }
+  .work-msg > div { margin-top: 4px; white-space: pre-wrap; }
   .work-warn { color: var(--warn); font-weight: 700; }
   .work-files { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 12px; }
   .work-files code { font: 11.5px var(--mono); background: var(--panel-2); padding: 2px 7px; border-radius: 6px; }
@@ -795,11 +812,6 @@
     <button class="btn" id="navCancel">Cancel</button><button class="btn primary" id="navSave">Save navigation</button></div>
 </dialog>
 
-<dialog id="workDlg" style="width:min(680px, calc(100vw - 32px))">
-  <div id="workBody"></div>
-  <div class="actions" id="workActions"></div>
-</dialog>
-
 <div class="toast" id="toast"></div>
 
 <script src="/vendor/xterm.js"></script>
@@ -1082,7 +1094,8 @@ function renderList() {
   }
 }
 
-function select(id) { selected = id; tab = "diff"; openLog = null; renderList(); loadDetail(); }
+function select(id) {
+  if (typeof selectedWork !== "undefined") selectedWork = null; selected = id; tab = "diff"; openLog = null; renderList(); loadDetail(); }
 
 function diffView(text) {
   const pre = el("pre", "code");
@@ -2419,6 +2432,11 @@ loadCatalog();
 const LINKABLE_VIEWS = ["tasks", "workspace", "agents", "context", "models", "connections"];
 function openFromHash() {
   const [v, item] = decodeURIComponent(location.hash.slice(1)).split("/");
+  if (v === "work" && item) {  // #work/<id> opens one worker's panel
+    setView("tasks");
+    loadWorkBoard().then(() => { const w = workItems.find(x => x.id.startsWith(item)); if (w) openWorkItem(w.id); }).catch(() => {});
+    return;
+  }
   if (!LINKABLE_VIEWS.includes(v)) return;
   if (v === "agents" && item) { librarySelected = item; libraryTab = "account"; }
   if (v !== view || item) setView(v);
