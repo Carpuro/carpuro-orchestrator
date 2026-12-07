@@ -39,9 +39,10 @@ EXTRA_COLUMNS = {
     "check_status": "TEXT",     # passed | failed | NULL (no check command)
     "worker_seconds": "REAL",   # total worker wall time across rounds
     "finished_at": "TEXT",
+    "merge_conflicts": "TEXT",  # JSON file list, retained after aborting a merge/rebase
 }
 
-FIELDS = ("status", "verdict", "note", "rounds", "check_status", "worker_seconds", "finished_at", "agent", "model", "options")
+FIELDS = ("status", "verdict", "note", "rounds", "check_status", "worker_seconds", "finished_at", "agent", "model", "options", "merge_conflicts")
 
 
 def _now() -> str:

@@ -1221,7 +1221,18 @@ function renderDetail() {
   }
 
   box.append(el("div", "tasktext", d.task.trim()));
-  if (d.note) box.append(el("div", "note", d.note));
+  if (d.note && !(d.status === "merge_failed" && d.merge_conflicts?.length)) box.append(el("div", "note", d.note));
+  if (["awaiting_approval", "merge_failed"].includes(d.status)) {
+    box.append(readinessCard(d));
+    if (d.merge_conflicts?.length) {
+      const conflicts = el("div", "note");
+      conflicts.append(el("b", null, "Conflicting files"));
+      const list = el("ul");
+      for (const file of d.merge_conflicts) list.append(el("li", "mono", file));
+      conflicts.append(list); box.append(conflicts);
+    }
+  }
+  if (d.status === "merge_failed" && !d.running) box.append(mergeRecoveryBox(d));
   if (d.status === "awaiting_approval" && !d.running) box.append(decisionBox(d));
 
   const reviews = d.logs.filter(l => l.name.startsWith("review-"));
@@ -1255,6 +1266,22 @@ function renderDetail() {
   }
 }
 
+function mergeRecoveryBox(d) {
+  const wrap = el("div", "decide");
+  const note = el("div", "muted");
+  const buttons = [];
+  for (const [action, label] of [["rebase", "Rebase & retry merge"], ["resolve", "Send back to resolve conflicts"]]) {
+    const button = el("button", "btn", label); buttons.push(button);
+    button.onclick = async () => {
+      buttons.forEach(b => b.disabled = true); note.textContent = "Starting recovery…";
+      try { await post(`/api/tasks/${d.id}/${action}`, {}); await refresh(); }
+      catch (e) { note.textContent = e.message; buttons.forEach(b => b.disabled = false); }
+    };
+    wrap.append(button);
+  }
+  wrap.append(note); return wrap;
+}
+
 function decisionBox(d) {
   const wrap = el("div", "decide");
   wrap.append(el("p", null, "Waiting for your decision"));
@@ -1263,10 +1290,10 @@ function decisionBox(d) {
   fb.value = drafts[d.id] || "";
   fb.oninput = () => { drafts[d.id] = fb.value; };
   const approve = el("button", "btn ok", "Approve & merge");
+  approve.disabled = !d.readiness?.ready;
   const revise = el("button", "btn", "Revise");
   const reject = el("button", "btn bad", "Reject");
   const act = async (action) => {
-    if (action === "reject" && !confirm("Reject and delete this branch and worktree?")) return;
     for (const b of [approve, revise, reject]) b.disabled = true;
     try {
       await post(`/api/tasks/${d.id}/${action}`, { feedback: fb.value });
@@ -1299,7 +1326,7 @@ async function refresh() {
   if (view === "tasks" && typeof loadWorkBoard === "function") loadWorkBoard().catch(() => {});
   try { tasks = await api("/api/tasks"); renderList(); } catch (e) { toast("Server unreachable: " + e.message); return; }
   const cur = tasks.find(t => t.id === selected);
-  if (cur && (!detail || detail.updated_at !== cur.updated_at || detail.running !== cur.running || !FINAL.has(cur.status))) await loadDetail();
+  if (cur && (!detail || detail.updated_at !== cur.updated_at || detail.running !== cur.running || !FINAL.has(cur.status) || cur.status === "merge_failed")) await loadDetail();
   if (view === "models") pollBoard();
   } finally { refreshPending = false; }
 }

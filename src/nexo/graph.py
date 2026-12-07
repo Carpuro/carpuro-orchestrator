@@ -332,13 +332,16 @@ def merge(state: TaskState) -> TaskState:
     repo = Path(state["repo"])
     _archive_diff(state)
     try:
-        gitops.merge(repo, state["branch"], f"Merge nexo task {state['task_id']}: {_title(state)}")
+        gitops.merge(repo, state["branch"], f"Merge nexo task {state['task_id']}: {_title(state)}", base=state["base"])
     except gitops.GitError as exc:
-        _finish(state, "merge_failed", note=str(exc))
+        files = getattr(exc, "conflicts", [])
+        _finish(state, "merge_failed", note=("Resolve merge conflicts before retrying." if files else str(exc)),
+                merge_conflicts=json.dumps(files))
         return {}
     gitops.cleanup_worktree(repo, Path(state["worktree"]), state["branch"])
     auto = state.get("decision", {}).get("auto")
-    _finish(state, "merged", **({"note": "auto-merged (review approved, checks passed)"} if auto else {}))
+    _finish(state, "merged", note="auto-merged (review approved, checks passed)" if auto else None,
+            merge_conflicts="[]")
     return {}
 
 
@@ -466,11 +469,15 @@ def execute(task_id: str) -> None:
 
 def check_decision(task_id: str, action: str) -> sqlite3.Row:
     """Validate that a task can take this decision now. Raises ValueError if not."""
-    if action not in ("approve", "reject", "revise"):
+    if action not in ("approve", "reject", "revise", "rebase", "resolve"):
         raise ValueError(f"Unknown action '{action}'")
     row = store.get(task_id)
     if row is None:
         raise ValueError(f"No task matching '{task_id}'")
+    if action in ("rebase", "resolve"):
+        if row["status"] != "merge_failed":
+            raise ValueError("Recovery requires a merge_failed task")
+        return row
     if row["status"] != "awaiting_approval":
         raise ValueError(f"Task {row['id']} is '{row['status']}', not awaiting approval")
     if action == "approve":
@@ -478,6 +485,62 @@ def check_decision(task_id: str, action: str) -> sqlite3.Row:
         if blocker:
             raise ValueError(f"Cannot merge yet: {blocker}")
     return row
+
+
+def recover(task_id: str, action: str) -> None:
+    """Recover even old completed merge_failed graph threads in the same worktree."""
+    from . import mergeflow
+
+    saver = _saver()
+    try:
+        graph = build(saver)
+        thread = _thread(task_id)
+        state = dict(graph.get_state(thread).values)
+        row = store.get(task_id)
+        if not row or action not in ("rebase", "resolve"):
+            raise ValueError("Invalid recovery action")
+        # The HTTP handler has already reserved the task with a transitional status.
+        if row["status"] not in ("merge_failed", "rebase…", "resolve…"):
+            raise ValueError("Recovery requires a merge_failed task")
+        state.update({k: row[k] for k in ("repo", "base", "branch", "worktree")})
+        repo, wt = Path(row["repo"]), Path(row["worktree"])
+        gitops.recover_task_merge(repo, row["branch"])
+        files = mergeflow.predict_conflicts(repo, row["base"], row["branch"])
+        if action == "rebase":
+            if gitops.git("status", "--porcelain", cwd=wt).strip():
+                raise gitops.GitError("Commit the task worktree's changes before rebasing")
+            try:
+                gitops.git("rebase", row["base"], cwd=wt)
+            except gitops.GitError:
+                try:
+                    files = gitops.git("diff", "--name-only", "--diff-filter=U", cwd=wt).splitlines()
+                finally:
+                    gitops.git("rebase", "--abort", cwd=wt)
+                _finish(state, "merge_failed", note="Rebase conflicted and was undone. Send back to resolve conflicts.",
+                        merge_conflicts=json.dumps(files))
+                return
+            merge(state)
+            return
+        files = files or json.loads(row["merge_conflicts"] or "[]")
+        feedback = (f"Rebase this task branch onto {row['base']} in this same worktree and resolve the conflicts.\n"
+                    "Conflicting files:\n" + "\n".join(f"- {name}" for name in files) +
+                    "\nRun the usual checks and return for review and owner approval. "
+                    "For this recovery you may run git rebase, git add and git rebase --continue, "
+                    "including the commits required by the rebase. This overrides the general "
+                    "no-commit or branch-switch restriction only for completing this rebase.")
+        opts = {**state.get("opts", store.options(row)), "auto_merge": False}
+        opts["max_rounds"] = max(int(opts.get("max_rounds", DEFAULT_MAX_ROUNDS)), state.get("round", 0) + 1)
+        store.update(task_id, note=None, finished_at=None, verdict=None, check_status=None,
+                     merge_conflicts=json.dumps(files), options=json.dumps(opts))
+        # Explicit owner recovery always gets a new round, even at the normal
+        # revision limit. Resume after set_feedback to avoid that limit's gate.
+        graph.update_state(thread, {"feedback": feedback, "decision": {}, "opts": opts}, as_node="set_feedback")
+        graph.invoke(None, thread)
+    except Exception as exc:
+        store.update(task_id, status="merge_failed", note=str(exc))
+        raise
+    finally:
+        saver.conn.close()
 
 
 def resume(task_id: str, action: str, feedback: str = "") -> None:
