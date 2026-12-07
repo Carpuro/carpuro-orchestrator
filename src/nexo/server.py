@@ -21,13 +21,14 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import advisor, agents, availability, bench, config, connections, context, gitops, graph, insights, navigation, planner, roles, store, terminals, usage, workspace
+from . import advisor, agents, availability, bench, config, connections, context, gitops, graph, insights, navigation, planner, roles, store, terminals, usage, work, workspace
 from . import __version__
 
 TOKEN = secrets.token_urlsafe(24)
 MAX_LOG_CHARS = 40_000
 MAX_DIFF_CHARS = 200_000
 TASK_PATH = re.compile(r"^/api/tasks/([0-9a-f]{4,32})(?:/(approve|reject|revise))?$")
+WORK_PATH = re.compile(r"^/api/work/([0-9a-f]{8})/(merge|abandon|reopen)$")
 CUSTOM_DELETE = re.compile(r"^/api/custom-agents/([a-z][a-z0-9-]{1,24})/delete$")
 DELETE_PATH = re.compile(r"^/api/(mcp|secrets)/([a-z0-9][a-z0-9_-]{0,40})/delete$")
 FACT_PATH = re.compile(r"^/api/context/facts/([0-9a-f]{8})$")
@@ -259,6 +260,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, roles.load())
         if path == "/api/navigation":
             return self._json(200, {**navigation.load(), "defaults": navigation.defaults()["items"]})
+        if path == "/api/work":
+            repo = (query.get("repo") or [None])[0]
+            return self._json(200, work.items(repo, include_closed=bool(query.get("all"))))
         if path == "/api/usage":
             return self._json(200, {"agents": usage.all_status(agents.names()), "policy": usage.policy()})
         if path == "/api/catalog":
@@ -348,6 +352,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/usage-policy":
                 return self._json(200, usage.save_policy(body.get("reserve_percent", 20), body.get("conserve_percent", 70),
                                                          body.get("fallback", True)))
+            work_action = WORK_PATH.match(path)
+            if work_action:
+                fn = {"merge": work.merge, "abandon": work.abandon, "reopen": work.reopen}[work_action.group(2)]
+                return self._json(200, fn(work_action.group(1)))
             if path == "/api/custom-agents":
                 result = agents.save_custom(body.get("name", ""), body.get("spec") or {})
                 availability.refresh([result["name"]])

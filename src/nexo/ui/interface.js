@@ -420,3 +420,72 @@ function renderLibraryDetail() {
     if (harness) root.append(el("p", "small", harness.workflow), el("p", "small", harness.tools));
   }
 }
+
+// ---------------------------------------------------------------- active work board
+// Agent worktrees registered with `nexo work start` (interactive Claude/Codex/Kimi
+// sessions). Shown above the task list so the owner sees who is doing what, which
+// files overlap, and merges submitted work in one place.
+let workItems = [];
+const WORK_STATUS = { active: ["working", "s-run"], submitted: ["ready to merge", "s-wait"] };
+
+async function loadWorkBoard() {
+  workItems = await api("/api/work");
+  const box = $("workBoard"); box.replaceChildren();
+  if (!workItems.length) return;
+  const head = el("div", "list-head");
+  head.append(el("span", null, "Active work"), el("span", null, `${workItems.length} worktree${workItems.length > 1 ? "s" : ""}`));
+  box.append(head);
+  for (const item of workItems) {
+    const row = el("button", "work-row");
+    const [label, cls] = WORK_STATUS[item.status] || [item.status, "s-idle"];
+    row.append(logo(item.agent, "sm"), el("span", "work-intent", item.intent), el("span", "pill " + cls, label));
+    const meta = el("span", "work-meta", `${item.files.length} file${item.files.length === 1 ? "" : "s"}`);
+    if (item.conflicts.length) meta.append(" ", el("span", "work-warn", "⚠ overlap"));
+    row.append(meta);
+    row.title = `${NAMES[item.agent] || item.agent} · ${item.branch}`;
+    row.onclick = () => openWorkItem(item.id);
+    box.append(row);
+  }
+}
+
+function openWorkItem(id) {
+  const item = workItems.find(w => w.id === id); if (!item) return;
+  const body = $("workBody"); body.replaceChildren();
+  const head = el("div", "ag-head");
+  const t = el("div"); const [label, cls] = WORK_STATUS[item.status] || [item.status, "s-idle"];
+  t.append(el("h3", null, item.intent), el("span", "pill " + cls, label));
+  head.append(logo(item.agent, "lg"), t); body.append(head);
+  const facts = el("dl", "facts");
+  const row = (k, v) => facts.append(el("dt", null, k), el("dd", null, v));
+  row("Agent", NAMES[item.agent] || item.agent); row("Branch", `${item.branch} (from ${item.base})`);
+  row("Worktree", item.worktree); row("Started", fmtTime(item.created_at)); row("Last activity", fmtTime(item.updated_at));
+  if (item.note) row("Handoff", item.note);
+  body.append(facts);
+  for (const c of item.conflicts) {
+    body.append(el("div", "work-conflict",
+      `⚠ Also being changed by ${NAMES[c.agent] || c.agent} (“${c.intent}”): ${c.files.join(", ")}. Merge one, then have the other rebase.`));
+  }
+  body.append(el("h5", "sec", `Files touched (${item.files.length})`));
+  const hot = new Set(item.conflicts.flatMap(c => c.files));
+  const files = el("div", "work-files");
+  for (const f of item.files) files.append(el("code", hot.has(f) ? "hot" : "", f));
+  if (!item.files.length) files.append(el("span", "muted", "No changes yet."));
+  body.append(files);
+
+  const acts = $("workActions"); acts.replaceChildren();
+  const btn = (text, cls, fn) => { const b = el("button", "btn " + cls, text); b.onclick = fn; acts.append(b); return b; };
+  const act = async (action, confirmText) => {
+    if (confirmText && !confirm(confirmText)) return;
+    try { await post(`/api/work/${item.id}/${action}`); toast(`${action} done`); $("workDlg").close(); loadWorkBoard(); }
+    catch (e) { toast(e.message); }
+  };
+  btn("Open in Workspace", "", async () => {
+    $("workDlg").close(); setView("workspace");
+    try { await openWorkspaceTarget({ repo: item.worktree }); } catch (e) { toast(e.message); }
+  });
+  if (item.status === "submitted") btn("Send back", "", () => act("reopen"));
+  btn("Abandon", "bad", () => act("abandon", `Abandon this work? The worktree and branch ${item.branch} are deleted and its changes are lost.`));
+  if (item.status === "submitted") btn("Merge into " + item.base, "ok", () => act("merge"));
+  btn("Close", "", () => $("workDlg").close());
+  $("workDlg").showModal();
+}

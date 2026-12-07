@@ -81,6 +81,19 @@
   .nav-entry, #menuCurrent { display: inline-flex; align-items: center; gap: 8px; }
   .nav-icon { display: inline-flex; align-items: center; flex: none; width: 17px; height: 17px; color: var(--ink-2); vertical-align: middle; }
   .nav-icon svg { width: 100%; height: 100%; }
+  /* ---------- active work board (agent worktrees) ---------- */
+  #workBoard:empty { display: none; }
+  #workBoard { border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+  .work-row { display: flex; align-items: center; gap: 9px; width: 100%; text-align: left; border: 0; background: transparent;
+    padding: 8px 16px; cursor: pointer; color: var(--ink); }
+  .work-row:hover { background: var(--panel-2); }
+  .work-row .work-intent { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+  .work-row .work-meta { font-size: 11px; color: var(--ink-3); white-space: nowrap; }
+  .work-warn { color: var(--warn); font-weight: 700; }
+  .work-files { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 12px; }
+  .work-files code { font: 11.5px var(--mono); background: var(--panel-2); padding: 2px 7px; border-radius: 6px; }
+  .work-files code.hot { background: var(--warn-bg); color: var(--warn); }
+  .work-conflict { background: var(--warn-bg); color: var(--warn); border-radius: 9px; padding: 9px 12px; font-size: 12.5px; margin-bottom: 8px; }
   /* ---------- Agents page ---------- */
   * { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
   ::-webkit-scrollbar { width: 9px; height: 9px; }
@@ -605,6 +618,7 @@
 
 <main id="tasksView">
   <section class="list">
+    <div id="workBoard"></div>
     <div class="list-head"><span>Tasks</span><span id="count"></span></div>
     <div id="tasks"></div>
   </section>
@@ -779,6 +793,11 @@
   <div id="navSettingRows"></div><div class="err" id="navSettingsError" role="status"></div>
   <div class="actions"><button class="btn" id="navRestore">Restore defaults</button><span class="spacer"></span>
     <button class="btn" id="navCancel">Cancel</button><button class="btn primary" id="navSave">Save navigation</button></div>
+</dialog>
+
+<dialog id="workDlg" style="width:min(680px, calc(100vw - 32px))">
+  <div id="workBody"></div>
+  <div class="actions" id="workActions"></div>
 </dialog>
 
 <div class="toast" id="toast"></div>
@@ -1214,6 +1233,7 @@ async function refresh() {
   refreshPending = true;
   try {
   loadAgents().catch(() => {});
+  if (view === "tasks" && typeof loadWorkBoard === "function") loadWorkBoard().catch(() => {});
   try { tasks = await api("/api/tasks"); renderList(); } catch (e) { toast("Server unreachable: " + e.message); return; }
   const cur = tasks.find(t => t.id === selected);
   if (cur && (!detail || detail.updated_at !== cur.updated_at || detail.running !== cur.running || !FINAL.has(cur.status))) await loadDetail();

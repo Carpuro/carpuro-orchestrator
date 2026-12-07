@@ -1,0 +1,53 @@
+# Working on Nexo (rules for every agent)
+
+Several agents (Claude Code, Codex, Kimi, Nexo's own workers) change this repo.
+Follow this protocol so nobody overwrites anyone.
+
+## 1. Never edit the main checkout
+
+`C:\Users\carlo\GitHub\carpuro-orchestrator` is for merging only. Start your own worktree:
+
+```powershell
+nexo work start --agent <claude|codex|kimi> "what you are about to do"
+```
+
+It prints a folder (under `~\.nexo\worktrees`) and a branch `nexo/<agent>/...`.
+Work **only** in that folder. Nexo tasks already get their own worktree automatically.
+
+## 2. Look before you edit
+
+```powershell
+nexo work ls        # who is working on what, files touched, ⚠ overlaps
+nexo work status    # your item (run inside your worktree)
+```
+
+If `⚠ overlap` shows files you need, coordinate: finish one change first, then rebase
+the other (`git rebase main` in your worktree).
+
+## 3. Check, commit, submit
+
+Run the checks from your worktree. The worktree has no venv of its own, so use the main one
+and point Python at the worktree's `src`:
+
+```powershell
+set PYTHONPATH=src&& C:\Users\carlo\GitHub\carpuro-orchestrator\.venv\Scripts\python.exe -m pytest -q
+```
+
+Commit on your branch (no `Co-Authored-By` lines), then hand off:
+
+```powershell
+nexo work submit --note "what changed · what is pending"
+```
+
+Carlos reviews and merges it from Nexo (**Tasks → Active work**). Do not merge or push `main` yourself
+unless he asks.
+
+## Code rules
+
+- English for code, comments, commits and docs.
+- Tests use the fake agent and never touch the real home folder (`conftest.py` patches it);
+  do not spend tokens in tests.
+- The dashboard is plain HTML/JS (`src/nexo/ui`): keep `tests/test_ui_script.py` passing.
+- Every subprocess uses `nexo.proc.HIDDEN` (no console pop-ups in the desktop app).
+- Never write token values to files or logs; tokens live in Windows Credential Manager.
+- Read a file before overwriting it; other agents may have changed it since you last looked.

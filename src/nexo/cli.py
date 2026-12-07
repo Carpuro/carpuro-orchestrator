@@ -100,6 +100,61 @@ def cmd_ui(args) -> None:
     server.serve(args.port, open_browser=not args.no_browser)
 
 
+def _work_id(args) -> str:
+    """The id given, or the work item whose worktree contains the current directory."""
+    from . import work
+
+    if getattr(args, "id", None):
+        return args.id
+    item = work.for_path(Path.cwd())
+    if not item:
+        sys.exit("Not inside a registered worktree: pass the work id (see `nexo work ls`)")
+    return item["id"]
+
+
+def _print_work(item: dict) -> None:
+    print(f"{item['id']}  [{item['status']}]  {item['agent']}  {item['intent']}")
+    print(f"   branch   {item['branch']}  (base {item['base']})")
+    print(f"   worktree {item['worktree']}")
+    files = item.get("files") or []
+    if files:
+        print(f"   files    {', '.join(files[:12])}{' …' if len(files) > 12 else ''}")
+    for c in item.get("conflicts") or []:
+        print(f"   ⚠ overlaps with {c['agent']} ({c['with']}: {c['intent'][:50]}) on {', '.join(c['files'][:6])}")
+
+
+def cmd_work(args) -> None:
+    from . import work
+
+    try:
+        if args.action == "start":
+            item = work.start(Path(args.repo), args.agent, args.intent, args.base)
+            print(f"Work {item['id']} started. Work ONLY in this folder:\n{item['worktree']}")
+            print(f"Branch {item['branch']}. When done and committed: nexo work submit {item['id']}")
+        elif args.action == "ls":
+            rows = work.items(None if args.all_repos else str(gitops.repo_root(Path(args.repo))), include_closed=args.all)
+            if not rows:
+                print("No active work.")
+            for item in rows:
+                _print_work(item)
+        elif args.action == "status":
+            wid = _work_id(args)
+            work.touch(wid)
+            item = next((i for i in work.items(include_closed=True) if i["id"] == work.get(wid)["id"]), None)
+            _print_work(item)
+        elif args.action == "submit":
+            item = work.submit(_work_id(args), args.note or "")
+            print(f"Submitted {item['id']} for review. The owner merges it from Nexo (Tasks → Active work).")
+        elif args.action == "merge":
+            item = work.merge(args.id)
+            print(f"Merged {item['id']} into {item['base']}.")
+        elif args.action == "abandon":
+            item = work.abandon(args.id)
+            print(f"Abandoned {item['id']}: worktree and branch removed.")
+    except (ValueError, gitops.GitError) as exc:
+        sys.exit(str(exc))
+
+
 def main(argv: list[str] | None = None) -> None:
     # Windows consoles default to cp1252; agent output often contains Unicode.
     for stream in (sys.stdout, sys.stderr):
@@ -150,6 +205,27 @@ def main(argv: list[str] | None = None) -> None:
     ui.add_argument("--port", type=int, default=8765)
     ui.add_argument("--no-browser", action="store_true")
     ui.set_defaults(func=cmd_ui)
+
+    wk = sub.add_parser("work", help="agent worktrees: start, list, status, submit, merge, abandon")
+    wsub = wk.add_subparsers(dest="action", required=True)
+    w_start = wsub.add_parser("start", help="create your own worktree and branch for a piece of work")
+    w_start.add_argument("intent", help="what you are about to do")
+    w_start.add_argument("--agent", required=True, help="who is working (claude, codex, kimi…)")
+    w_start.add_argument("--repo", default=".")
+    w_start.add_argument("--base", help="base branch (default: the repo's current branch)")
+    w_ls = wsub.add_parser("ls", help="active work in this repo, with files touched and overlaps")
+    w_ls.add_argument("--repo", default=".")
+    w_ls.add_argument("--all", action="store_true", help="include merged and abandoned work")
+    w_ls.add_argument("--all-repos", action="store_true")
+    w_status = wsub.add_parser("status", help="your work item (id optional inside its worktree)")
+    w_status.add_argument("id", nargs="?")
+    w_submit = wsub.add_parser("submit", help="mark committed work ready for the owner's review")
+    w_submit.add_argument("id", nargs="?")
+    w_submit.add_argument("--note", help="short handoff: what changed, what is pending")
+    for name, text in (("merge", "merge submitted work into its base branch"), ("abandon", "remove a worktree and its branch")):
+        sp = wsub.add_parser(name, help=text)
+        sp.add_argument("id")
+    wk.set_defaults(func=cmd_work)
 
     args = p.parse_args(argv)
     args.func(args)
