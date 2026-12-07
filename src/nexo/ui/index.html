@@ -232,6 +232,11 @@
   .ws-editbody { display: flex; flex: 1; min-height: 0; overflow: hidden; background: var(--panel); }
   .ws-lines { width: 54px; flex: none; margin: 0; padding: 12px 10px; text-align: right; font: 13px/21px var(--mono); color: var(--ink-3); background: var(--panel-2); overflow: hidden; user-select: none; }
   #wsCode { flex: 1; min-width: 0; resize: none; border: 0; border-radius: 0; margin: 0; padding: 12px; outline: none; font: 13px/21px var(--mono); background: transparent; color: var(--ink); tab-size: 4; white-space: pre; overflow: auto; }
+  #wsDiff { flex: 1; min-height: 0; overflow: auto; }
+  #wsDiff .code { max-height: none; margin: 0; }
+  #wsEditBody[hidden], #wsDiff[hidden] { display: none; }
+  .ws-changes-heading { display: block; padding: 10px 6px; }
+  .ws-explorer button.ws-change { color: var(--accent); }
   .ws-split { cursor: row-resize; background: var(--panel-2); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); touch-action: none; }
   .ws-split:hover { background: var(--accent); }
   .ws-terminal { min-height: 0; display: flex; flex-direction: column; background: #141413; color: #ecebe6; }
@@ -646,8 +651,10 @@
     <div class="ws-center" id="wsCenter">
       <div class="ws-editor">
         <div class="ws-filebar"><span class="ws-filename" id="wsFilename">No file open</span><span class="spacer"></span>
+          <button class="btn sm" id="wsDiffToggle" hidden>Diff</button><button class="btn sm" id="wsFileToggle" hidden>File</button>
           <button class="btn sm" id="wsReload">Reload</button><button class="btn primary sm" id="wsSave">Save <kbd>Ctrl S</kbd></button></div>
-        <div class="ws-editbody"><pre class="ws-lines" id="wsLines" aria-hidden="true">1</pre>
+        <div id="wsDiff" hidden aria-label="File diff"></div>
+        <div class="ws-editbody" id="wsEditBody"><pre class="ws-lines" id="wsLines" aria-hidden="true">1</pre>
           <textarea id="wsCode" spellcheck="false" aria-label="Source code editor" placeholder="Choose a file from the explorer" disabled wrap="off"></textarea></div>
       </div>
       <div class="ws-split" id="wsSplit" role="separator" aria-label="Resize terminal" aria-orientation="horizontal" tabindex="0"></div>

@@ -10,6 +10,61 @@ PAGE = Path(__file__).resolve().parents[1] / "src" / "nexo" / "ui" / "index.html
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_workspace_opens_first_change_and_handles_deleted_empty_and_plain_targets():
+    from nexo.proc import HIDDEN
+
+    prelude = r'''
+const assert = require('node:assert/strict');
+const nodes = {};
+function el(tag, cls, text) {
+  return {tag, textContent:text || '', value:'', hidden:false, style:{}, children:[],
+    classList:{add(){},toggle(){}}, setAttribute(){},
+    append(...items){this.children.push(...items);}, replaceChildren(...items){this.children=items;}};
+}
+const $ = id => nodes[id] || (nodes[id] = el('div'));
+function diffView(text) { return el('pre', null, text); }
+let files=[{file:'a.txt',status:'M',added:1,removed:1},{file:'gone.txt',status:'D',added:0,removed:1}];
+let review=true, requests=[];
+async function api(url) {
+  requests.push(url);
+  if (url.includes('/tree?')) return {root:'/worktree',entries:[{name:'a.txt',path:'a.txt',directory:false}]};
+  if (url.includes('/file?')) return {path:'a.txt',content:'editable\n',version:'1'};
+  if (url.includes('path=')) return {diff:'@@ -1 +1 @@\n-old\n+new'};
+  return {review,files};
+}
+'''
+    assertions = r'''
+(async()=>{
+  wsTarget={work_id:'work1'};
+  await wsLoadTree();
+  assert.equal($('wsExplorer').children[0].textContent,'Changes (2)');
+  assert.equal(wsSelectedPath,'a.txt');
+  assert.equal($('wsDiff').hidden,false);
+  assert.match($('wsDiff').children[0].textContent,/\+new/);
+  assert.equal($('wsFileToggle').hidden,false);
+  await wsOpenFile('a.txt');
+  assert.equal($('wsEditBody').hidden,false);
+  assert.equal($('wsCode').value,'editable\n');
+  await wsOpenDiff('gone.txt');
+  assert.equal($('wsFileToggle').hidden,true);
+  assert.equal($('wsDiff').hidden,false);
+  files=[]; wsSelectedPath=null;
+  await wsLoadTree();
+  assert.equal($('wsExplorer').children[0].textContent,'Changes (0)');
+  assert.equal($('wsDiff').children[0].textContent,'No changes in this PR yet');
+  review=false; wsTarget={repo:'/repo'}; requests=[];
+  await wsLoadTree();
+  assert.equal($('wsExplorer').children.length,1);
+  assert.equal(requests.length,2);
+  assert.deepEqual(wsParseTarget('work:work1'),{work_id:'work1'});
+})().catch(e=>{console.error(e);process.exitCode=1;});
+'''
+    script = prelude + PAGE.with_name("workspace.js").read_text(encoding="utf-8") + assertions
+    proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_ui_request_times_out_and_agents_do_not_wait_for_usage():
     html = PAGE.read_text(encoding="utf-8")
     api_function = "async function api(" + html.split("async function api(", 1)[1].split("const post", 1)[0]

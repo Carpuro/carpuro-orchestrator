@@ -2,13 +2,14 @@
 let wsTarget = null, wsFile = null, wsOriginal = "", wsEpoch = 0, wsFileRequest = 0;
 const wsSessions = new Map();
 let wsActiveTerminal = null, wsLoading = null;
+let wsChanges = [], wsReview = false, wsSelectedPath = null;
 
 function wsMessage(message) { $("wsStatus").textContent = message; }
 function wsParams(extra = {}) { return new URLSearchParams({ ...wsTarget, ...extra }).toString(); }
 function wsDirty() { return wsFile && $("wsCode").value !== wsOriginal; }
-function wsCanDiscard() { return !wsDirty() || confirm("Discard unsaved editor changes?"); }
-function wsTargetValue(target) { return target.task_id ? "task:" + target.task_id : "repo:" + target.repo; }
-function wsParseTarget(value) { return value.startsWith("task:") ? { task_id: value.slice(5) } : { repo: value.slice(5) }; }
+function wsCanDiscard() { if (!wsDirty()) return true; wsMessage("Save your changes before opening another file or workspace."); return false; }
+function wsTargetValue(target) { return target.work_id ? "work:" + target.work_id : target.task_id ? "task:" + target.task_id : "repo:" + target.repo; }
+function wsParseTarget(value) { return value.startsWith("work:") ? { work_id: value.slice(5) } : value.startsWith("task:") ? { task_id: value.slice(5) } : { repo: value.slice(5) }; }
 
 async function loadWorkspace() {
   if (wsLoading) return wsLoading;
@@ -39,6 +40,8 @@ async function loadWorkspace() {
 async function openWorkspaceTarget(target) {
   if (!wsCanDiscard()) return;
   wsTarget = target; wsEpoch++; wsFile = null; wsOriginal = "";
+  wsChanges = []; wsReview = false; wsSelectedPath = null;
+  wsShowMode(false); $("wsDiffToggle").hidden = true; $("wsFileToggle").hidden = true;
   $("wsCode").value = ""; $("wsCode").disabled = true;
   $("wsFilename").textContent = "No file open"; $("wsLines").textContent = "1";
   setView("workspace");
@@ -50,12 +53,26 @@ async function wsLoadTree() {
   const epoch = wsEpoch;
   if (!wsTarget) { wsMessage("Select a repository or task first"); return; }
   try {
-    const result = await api("/api/workspace/tree?" + wsParams());
+    const [result, changes] = await Promise.all([api("/api/workspace/tree?" + wsParams()), api("/api/workspace/changes?" + wsParams())]);
     if (epoch !== wsEpoch) return;
-    $("wsLocation").textContent = `${wsTarget.task_id ? "Task worktree" : "Repository"} · ${result.root}`;
+    wsChanges = changes.files; wsReview = changes.review;
+    $("wsLocation").textContent = `${wsReview ? "PR worktree" : "Repository"} · ${result.root}`;
     const explorer = $("wsExplorer"); explorer.replaceChildren();
+    if (wsReview) {
+      explorer.append(el("b", "ws-changes-heading", `Changes (${wsChanges.length})`));
+      if (!wsChanges.length) explorer.append(el("p", "muted", "No changes in this PR yet"));
+      for (const change of wsChanges) {
+        const button = el("button", "ws-change", `${change.status} ${change.file}  +${change.added} / -${change.removed}`);
+        button.onclick = () => wsOpenDiff(change.file).catch(e => wsMessage(e.message)); explorer.append(button);
+      }
+      explorer.append(el("hr"));
+    }
     wsRenderTree(result.entries, explorer, epoch);
     wsMessage(result.truncated ? "Showing the first 1,000 entries. Open a folder to browse further." : "Files refreshed");
+    if (wsReview && !wsSelectedPath) {
+      if (wsChanges.length) await wsOpenDiff(wsChanges[0].file);
+      else { $("wsDiff").replaceChildren(el("p", "muted", "No changes in this PR yet")); wsShowMode(true); }
+    }
   } catch (e) {
     // Never leave the previous target's files on screen next to an error.
     if (epoch === wsEpoch) { $("wsExplorer").replaceChildren(); $("wsLocation").textContent = ""; }
@@ -67,6 +84,8 @@ function wsRenderTree(entries, host, epoch) {
   for (const entry of entries) {
     const item = el("div"), button = el("button", null, `${entry.directory ? "▸" : "·"} ${entry.name}`);
     button.title = entry.path; item.append(button); host.append(item);
+    const change = wsChanges.find(f => f.file === entry.path);
+    if (change) { button.classList.add("ws-change"); button.append(el("span", null, `  ${change.status}`)); }
     if (entry.directory) {
       button.setAttribute("aria-expanded", "false");
       const children = el("div"); children.style.paddingLeft = "12px"; children.hidden = true; item.append(children);
@@ -84,8 +103,28 @@ function wsRenderTree(entries, host, epoch) {
           button.setAttribute("aria-expanded", String(!children.hidden));
         } catch (e) { wsMessage(e.message); }
       };
-    } else button.onclick = () => wsOpenFile(entry.path).catch(e => wsMessage(e.message));
+    } else button.onclick = () => (change ? wsOpenDiff(entry.path) : wsOpenFile(entry.path)).catch(e => wsMessage(e.message));
   }
+}
+
+function wsShowMode(diff) {
+  $("wsDiff").hidden = !diff; $("wsEditBody").hidden = diff;
+  $("wsDiffToggle").classList.toggle("on", diff); $("wsFileToggle").classList.toggle("on", !diff);
+  $("wsSave").hidden = diff; $("wsReload").hidden = diff;
+}
+
+async function wsOpenDiff(path) {
+  if (!wsCanDiscard()) return;
+  const epoch = wsEpoch, request = ++wsFileRequest;
+  const result = await api("/api/workspace/changes?" + wsParams({ path }));
+  if (epoch !== wsEpoch || request !== wsFileRequest) return;
+  wsSelectedPath = path; wsFile = null; wsOriginal = ""; $("wsCode").value = "";
+  $("wsFilename").textContent = path;
+  $("wsDiff").replaceChildren(diffView(result.diff || (result.binary ? "Binary file changed" : "No diff yet.")));
+  if (result.truncated) $("wsDiff").append(el("p", "muted", "Diff truncated"));
+  $("wsDiffToggle").hidden = false;
+  $("wsFileToggle").hidden = wsChanges.find(f => f.file === path)?.status === "D";
+  wsShowMode(true); wsMessage(`${path} · Diff`);
 }
 
 async function wsOpenFile(path) {
@@ -93,6 +132,8 @@ async function wsOpenFile(path) {
   const epoch = wsEpoch, request = ++wsFileRequest;
   const file = await api("/api/workspace/file?" + wsParams({ path }));
   if (epoch !== wsEpoch || request !== wsFileRequest) return;
+  wsSelectedPath = path; wsShowMode(false);
+  $("wsDiffToggle").hidden = !wsChanges.some(f => f.file === path); $("wsFileToggle").hidden = $("wsDiffToggle").hidden;
   wsFile = file; wsOriginal = file.content.replace(/\r\n/g, "\n");
   $("wsCode").value = file.content; $("wsCode").disabled = false;
   $("wsCode").scrollTop = 0; wsEditorChanged();
@@ -114,6 +155,7 @@ async function wsSaveFile() {
     const saved = await post("/api/workspace/save", { ...target, path, content, version: wsFile.version });
     if (epoch !== wsEpoch || !wsFile || wsFile.path !== path) return;
     wsFile = saved; wsOriginal = saved.content.replace(/\r\n/g, "\n"); wsEditorChanged();
+    await wsLoadTree();
     wsMessage(`Saved ${path}`);
   } catch (e) { wsMessage(e.message); }
 }
@@ -211,6 +253,8 @@ function wsRenderTerminalTabs() {
 }
 
 function initWorkspace() {
+  $("wsDiffToggle").onclick = () => { if (wsSelectedPath) wsOpenDiff(wsSelectedPath).catch(e => wsMessage(e.message)); };
+  $("wsFileToggle").onclick = () => { if (wsSelectedPath) wsOpenFile(wsSelectedPath).catch(e => wsMessage(e.message)); };
   $("wsTarget").onchange = async e => {
     if (!e.target.value) return;
     if (!wsCanDiscard()) { e.target.value = wsTarget ? wsTargetValue(wsTarget) : ""; return; }

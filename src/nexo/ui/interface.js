@@ -537,7 +537,7 @@ function renderWorkPanel(item) {
     button("Open the repository instead", "", async () => { try { await openWorkspaceTarget({ repo: item.repo }); } catch (e) { toast(e.message); } });
     box.append(el("div", "muted", "This worker's worktree no longer exists (its work was merged or removed)."));
   } else {
-    button("Open in Workspace", "", async () => { try { await openWorkspaceTarget({ repo: item.worktree }); } catch (e) { toast(e.message); } });
+    button("Open in Workspace", "", async () => { try { await openWorkspaceTarget(workspaceWorkTarget(item)); } catch (e) { toast(e.message); } });
   }
   if (item.status === "submitted") button("Send back", "", () => run("reopen"));
   button("Abandon", "bad", () => run("abandon", `Abandon this work? The worktree and branch ${item.branch} are deleted and its changes are lost.`));
@@ -638,13 +638,17 @@ async function requestSummary(item, force) {
   if (selectedWork === item.id) renderWorkPanel(workItems.find(w => w.id === item.id) || item);
 }
 
+function workspaceWorkTarget(item) {
+  return item.id.startsWith("task:") ? { task_id: item.id.slice(5) } : { work_id: item.id };
+}
+
 function fileDetail(item, file, isHot) {
   const key = `${item.id}:${file}`, wrap = el("div", "ns-detail");
   const acts = el("div", "ns-actions");
   const btn = (text, fn) => { const b = el("button", "btn sm", text); b.onclick = (e) => { e.stopPropagation(); fn(); }; acts.append(b); };
   btn("Open in Workspace", async () => {
     setView("workspace");
-    try { await openWorkspaceTarget({ repo: item.worktree }); await wsOpenFile(file); } catch (e) { toast(e.message); }
+    try { await openWorkspaceTarget(workspaceWorkTarget(item)); await wsOpenDiff(file); } catch (e) { toast(e.message); }
   });
   btn("Open in VS Code", async () => {
     try { await post("/api/workspace/vscode", { repo: item.worktree, path: file }); toast("Opened in VS Code"); } catch (e) { toast(e.message); }

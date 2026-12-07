@@ -227,10 +227,13 @@ class Handler(BaseHTTPRequestHandler):
                 _refresh_in_background()
             return self._json(200, list(snap.values()))
         query = parse_qs(urlsplit(self.path).query)
-        if path in ("/api/workspace/tree", "/api/workspace/file"):
+        if path in ("/api/workspace/tree", "/api/workspace/file", "/api/workspace/changes"):
             try:
-                root = workspace.target((query.get("repo") or [""])[0], (query.get("task_id") or [""])[0])
+                target_args = {key: (query.get(key) or [""])[0] for key in ("repo", "task_id", "work_id")}
+                root = workspace.target(**target_args)
                 relative = (query.get("path") or [""])[0]
+                if path.endswith("/changes"):
+                    return self._json(200, workspace.changes(**target_args, path=relative))
                 result = workspace.tree(root, relative) if path.endswith("/tree") else workspace.read(root, relative)
                 return self._json(200, result)
             except (ValueError, OSError, gitops.GitError) as exc:
@@ -351,7 +354,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/navigation":
                 return self._json(200, navigation.save(body))
             if path in ("/api/workspace/save", "/api/workspace/vscode", "/api/terminals"):
-                root = workspace.target(body.get("repo") or "", body.get("task_id") or "")
+                root = workspace.target(body.get("repo") or "", body.get("task_id") or "", body.get("work_id") or "")
                 if path == "/api/terminals":
                     return self._json(201, terminals.manager.create(root, body.get("profile") or "shell",
                         body.get("task_id") or "", body.get("rows", 24), body.get("cols", 100)))
