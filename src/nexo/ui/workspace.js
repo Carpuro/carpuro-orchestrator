@@ -56,7 +56,11 @@ async function wsLoadTree() {
     const explorer = $("wsExplorer"); explorer.replaceChildren();
     wsRenderTree(result.entries, explorer, epoch);
     wsMessage(result.truncated ? "Showing the first 1,000 entries. Open a folder to browse further." : "Files refreshed");
-  } catch (e) { wsMessage(e.message); }
+  } catch (e) {
+    // Never leave the previous target's files on screen next to an error.
+    if (epoch === wsEpoch) { $("wsExplorer").replaceChildren(); $("wsLocation").textContent = ""; }
+    wsMessage(e.message);
+  }
 }
 
 function wsRenderTree(entries, host, epoch) {

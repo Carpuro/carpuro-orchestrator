@@ -30,7 +30,7 @@ MAX_LOG_CHARS = 40_000
 MAX_DIFF_CHARS = 200_000
 TASK_PATH = re.compile(r"^/api/tasks/([0-9a-f]{4,32})(?:/(approve|reject|revise))?$")
 WORK_REVIEW = re.compile(r"^/api/work/([0-9a-f]{8})/(diff|summary)$")
-WORK_FLOW = re.compile(r"^/api/work/([0-9a-f]{8})/(readiness|rebase|ask)$")
+WORK_FLOW = re.compile(r"^/api/work/([0-9a-f]{8})/(readiness|rebase|ask|retarget)$")
 WORK_PATH = re.compile(r"^/api/work/([0-9a-f]{8})/(merge|abandon|reopen)$")
 CUSTOM_DELETE = re.compile(r"^/api/custom-agents/([a-z][a-z0-9-]{1,24})/delete$")
 DELETE_PATH = re.compile(r"^/api/(mcp|secrets)/([a-z0-9][a-z0-9_-]{0,40})/delete$")
@@ -392,6 +392,8 @@ class Handler(BaseHTTPRequestHandler):
             flow = WORK_FLOW.match(path)
             if flow and flow.group(2) == "rebase":
                 return self._json(200, mergeflow.rebase(flow.group(1)))
+            if flow and flow.group(2) == "retarget":
+                return self._json(200, mergeflow.retarget(flow.group(1), body.get("base") or None))
             if flow and flow.group(2) == "ask":
                 return self._json(200, mergeflow.ask_agent(flow.group(1), body.get("problem", ""), body.get("detail", "")))
             work_action = WORK_PATH.match(path)

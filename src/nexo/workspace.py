@@ -29,7 +29,13 @@ def target(repo: str = "", task_id: str = "") -> Path:
         return root.resolve()
     if not repo.strip():
         raise ValueError("Select a repository or task worktree")
-    return gitops.repo_root(Path(repo)).resolve()
+    path = Path(repo)
+    if not path.is_dir():
+        raise ValueError("This folder no longer exists. If it was an agent's worktree, its work was merged or abandoned")
+    if not (path / ".git").exists() and path.parent.name == "worktrees":
+        raise ValueError("This worktree was already merged or removed; only a leftover folder remains. "
+                         "Open the repository instead")
+    return gitops.repo_root(path).resolve()
 
 
 def child(root: Path, relative: str = "") -> Path:

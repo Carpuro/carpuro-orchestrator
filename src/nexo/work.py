@@ -190,7 +190,7 @@ def items(repo: str | None = None, include_closed: bool = False) -> list[dict]:
     result = []
     for r in rows:
         files = touched(r) if r["status"] in OPEN else []
-        entry = {**r, "files": files, "exists": Path(r["worktree"]).exists(), "kind": "work"}
+        entry = {**r, "files": files, "exists": (Path(r["worktree"]) / ".git").exists(), "kind": "work"}
         if r["status"] in OPEN:
             entry["activity"] = activity(entry)
         result.append(entry)
@@ -270,6 +270,7 @@ def merge(work_id: str) -> dict:
         gitops.merge(repo, item["branch"], f"Merge {item['agent']} work {item['id']}: {item['intent'][:60]}")
     left = gitops.cleanup_worktree(repo, Path(item["worktree"]), item["branch"])
     _set(item["id"], "merged", f"merged; {left}" if left else None)
+    _restack(item)
     _release_claims(item)
     return get(item["id"])
 
@@ -280,6 +281,7 @@ def abandon(work_id: str) -> dict:
     repo = Path(item["repo"])
     left = gitops.cleanup_worktree(repo, Path(item["worktree"]), item["branch"])
     _set(item["id"], "abandoned", f"abandoned; {left}" if left else None)
+    _restack(item)
     _release_claims(item)
     return get(item["id"])
 
@@ -297,6 +299,34 @@ def _release_claims(item: dict) -> None:
     from . import coord  # coord imports work; import lazily
 
     coord.release(item["repo"], item["agent"], work_id=item["id"])
+
+
+def retarget(work_id: str, base: str) -> dict:
+    """Point open work at a different base branch (e.g. after its base was merged)."""
+    item = _require(work_id, OPEN)
+    gitops.git("rev-parse", "--verify", base, cwd=Path(item["repo"]))
+    _exec("UPDATE work SET base = ?, updated_at = ? WHERE id = ?", (base, _now(), item["id"]))
+    return get(item["id"])
+
+
+def _restack(finished: dict) -> None:
+    """Work stacked on a finished item's branch moves to that item's own base.
+
+    Without this, stacked work keeps pointing at a branch that was just deleted:
+    its diffs come out empty and its merge fails.
+    """
+    for other in _rows("SELECT * FROM work WHERE status IN ('active', 'submitted') AND base = ? AND repo = ?",
+                       (finished["branch"], finished["repo"])):
+        _exec("UPDATE work SET base = ?, note = COALESCE(note, '') || ?, updated_at = ? WHERE id = ?",
+              (finished["base"], f" [base moved to {finished['base']} after {finished['id']} landed]", _now(), other["id"]))
+
+
+def base_missing(item: dict) -> bool:
+    try:
+        gitops.git("rev-parse", "--verify", item["base"], cwd=Path(item["repo"]))
+        return False
+    except gitops.GitError:
+        return True
 
 
 def reopen(work_id: str) -> dict:

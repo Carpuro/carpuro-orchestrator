@@ -532,7 +532,13 @@ function renderWorkPanel(item) {
     const b = button(label, "ok", () => run("merge"), blocked);
     if (blocked) b.title = "Fix the blockers in the checklist above first";
   }
-  button("Open in Workspace", "", async () => { setView("workspace"); try { await openWorkspaceTarget({ repo: item.worktree }); } catch (e) { toast(e.message); } });
+  if (item.exists === false) {
+    // Merged or removed: the worktree is gone (maybe a locked leftover folder). Offer the repo instead.
+    button("Open the repository instead", "", async () => { try { await openWorkspaceTarget({ repo: item.repo }); } catch (e) { toast(e.message); } });
+    box.append(el("div", "muted", "This worker's worktree no longer exists (its work was merged or removed)."));
+  } else {
+    button("Open in Workspace", "", async () => { try { await openWorkspaceTarget({ repo: item.worktree }); } catch (e) { toast(e.message); } });
+  }
   if (item.status === "submitted") button("Send back", "", () => run("reopen"));
   button("Abandon", "bad", () => run("abandon", `Abandon this work? The worktree and branch ${item.branch} are deleted and its changes are lost.`));
   box.append(acts, result);
@@ -708,6 +714,17 @@ function readinessCard(item) {
         delete workReadiness[item.id]; loadWorkBoard().catch(() => {});
       };
       acts.append(rb);
+    }
+    if (c.action === "retarget") {
+      const rt = el("button", "btn sm primary", `Re-target to ${data.suggested_base || "main"}`);
+      rt.onclick = async () => {
+        try {
+          const r = await post(`/api/work/${item.id}/retarget`, {});
+          note.textContent = r.message; note.className = "readiness-note ok";
+        } catch (e) { note.textContent = e.message; note.className = "readiness-note err"; }
+        delete workReadiness[item.id]; loadWorkBoard().catch(() => {});
+      };
+      acts.append(rt);
     }
     if (c.action === "rebase" || c.action === "ask_commit") {
       const ask = el("button", "btn sm ghost", `Ask ${NAMES[item.agent] || item.agent} to fix`);
