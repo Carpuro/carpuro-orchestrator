@@ -715,6 +715,17 @@ function readinessCard(item) {
       };
       acts.append(rb);
     }
+    if (c.action === "retarget") {
+      const rt = el("button", "btn sm primary", `Re-target to ${data.suggested_base || "main"}`);
+      rt.onclick = async () => {
+        try {
+          const r = await post(`/api/work/${item.id}/retarget`, {});
+          note.textContent = r.message; note.className = "readiness-note ok";
+        } catch (e) { note.textContent = e.message; note.className = "readiness-note err"; }
+        delete workReadiness[item.id]; loadWorkBoard().catch(() => {});
+      };
+      acts.append(rt);
+    }
     if (c.action === "rebase" || c.action === "ask_commit") {
       const ask = el("button", "btn sm ghost", `Ask ${NAMES[item.agent] || item.agent} to fix`);
       ask.onclick = async () => {

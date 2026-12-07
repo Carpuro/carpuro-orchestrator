@@ -139,3 +139,32 @@ def test_leftover_worktree_folder_is_reported_clearly(repo, monkeypatch):
     assert work.items(str(repo))[0]["exists"] is False
     with pytest.raises(ValueError, match="already merged or removed"):
         workspace.target(repo=str(wt))
+
+
+def test_stacked_work_moves_to_main_when_its_base_is_merged(repo):
+    first = work.start(repo, "claude", "First change")
+    _commit(Path(first["worktree"]), "first.txt")
+    stacked = work.start(repo, "claude", "Stacked change", base=first["branch"])
+    _commit(Path(stacked["worktree"]), "stacked.txt")
+    work.submit(first["id"])
+    work.merge(first["id"])                                   # deletes first's branch
+    moved = work.get(stacked["id"])
+    assert moved["base"] == "main" and "base moved to main" in moved["note"]
+    assert work.items(str(repo))[0]["activity"]["commits"][0]["subject"] == "stacked.txt"
+    work.submit(stacked["id"])
+    assert work.merge(stacked["id"])["status"] == "merged" and (repo / "stacked.txt").exists()
+
+
+def test_missing_base_is_a_blocker_and_can_be_retargeted(repo):
+    from nexo import mergeflow
+
+    first = work.start(repo, "codex", "Base work")
+    _commit(Path(first["worktree"]), "base.txt")
+    stacked = work.start(repo, "codex", "On top", base=first["branch"])
+    _commit(Path(stacked["worktree"]), "top.txt")
+    work.submit(stacked["id"])
+    gitops.cleanup_worktree(repo, Path(first["worktree"]), first["branch"])   # base vanished outside Nexo
+    r = mergeflow.readiness(stacked["id"])
+    assert not r["ready"] and r["checks"][0]["key"] == "base_missing" and r["suggested_base"] == "main"
+    mergeflow.retarget(stacked["id"])
+    assert work.get(stacked["id"])["base"] == "main"

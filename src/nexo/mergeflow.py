@@ -66,6 +66,14 @@ def readiness(work_id: str) -> dict:
         return {"id": item["id"], "status": item["status"], "ready": False, "already_merged": item["status"] == "merged",
                 "checks": [], "summary": f"Work is {item['status']}"}
 
+    if work.base_missing(item):
+        # Stacked work whose base branch was merged and deleted: point it back at the repo's branch.
+        target = gitops.current_branch(repo)
+        add("base_missing", "fail", f"Base branch {item['base']} no longer exists",
+            f"It was probably merged and deleted. Re-target this work to {target}.", "retarget")
+        return {"id": item["id"], "status": item["status"], "ready": False, "already_merged": False, "checks": checks,
+                "summary": "Base branch missing", "suggested_base": target}
+
     merged = work._already_merged(repo, item["branch"], item["base"]) if hasattr(work, "_already_merged") else False
     if merged:
         add("merged", "ok", f"Already in {item['base']}", "Merge only closes this item and cleans up.")
@@ -154,6 +162,16 @@ ASK_TEMPLATES = {
     "rebase": "Your work '{intent}' conflicts with {base} ({detail}). Please rebase onto {base} in your worktree, resolve the conflicts, run the checks and submit again.",
     "ask_commit": "Your work '{intent}' has uncommitted changes. Please commit (or discard) them in your worktree and submit again.",
 }
+
+
+def retarget(work_id: str, base: str | None = None) -> dict:
+    item = work.get(work_id)
+    if not item:
+        raise ValueError(f"No work item matching '{work_id}'")
+    target = base or gitops.current_branch(Path(item["repo"]))
+    work.retarget(item["id"], target)
+    _cache.pop(item["id"], None)
+    return {"ok": True, "message": f"Base is now {target}"}
 
 
 def ask_agent(work_id: str, problem: str, detail: str = "") -> dict:
