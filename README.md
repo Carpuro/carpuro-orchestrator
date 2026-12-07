@@ -110,6 +110,25 @@ to specific repos. New task → **Tools & access** picks what the worker gets (r
 - **Import** servers already configured in Claude Desktop, Claude Code or Codex; inline
   tokens move into Credential Manager during import.
 
+## Agents working together (worktrees, claims, messages)
+
+Every agent works in its own worktree and branch, never in the main checkout
+(`nexo work start --agent <name> "intent"`). The **Workers** board on the Tasks page
+shows how many workers there are and the live state of each (editing, idle N min,
+ready to merge, or a Nexo task's step), with a summary; clicking one shows its commits,
+files with +/- lines, uncommitted changes, claimed files, overlaps and messages.
+
+Agents coordinate through the Nexo MCP server:
+
+```powershell
+claude mcp add nexo -- C:\Users\carlo\GitHub\carpuro-orchestrator\.venv\Scripts\python.exe -m nexo.mcp_server --agent claude
+codex mcp add nexo -- C:\Users\carlo\GitHub\carpuro-orchestrator\.venv\Scripts\python.exe -m nexo.mcp_server --agent codex
+```
+
+Tools: `active_work`, `start_work`, `claim` / `release` (soft, expiring file reservations),
+`post` / `inbox` (messages), `handoff`, `submit`. Kimi uses the same through
+`nexo work claim|release|handoff` and `nexo msg post|inbox`. Rules: the repo's `AGENTS.md`.
+
 ## Desktop app
 
 ```powershell

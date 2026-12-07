@@ -24,7 +24,22 @@ nexo work status    # your item (run inside your worktree)
 If `⚠ overlap` shows files you need, coordinate: finish one change first, then rebase
 the other (`git rebase main` in your worktree).
 
-## 3. Check, commit, submit
+## 3. Claim files, read your inbox
+
+Agents with MCP (Claude Code, Codex) get these as tools from the Nexo MCP server:
+`active_work`, `start_work`, `claim`, `release`, `post`, `inbox`, `handoff`, `submit`.
+Without MCP (Kimi), use the CLI:
+
+```powershell
+nexo work claim src/nexo/ui/interface.js --reason "copy button"   # refused if another agent holds it
+nexo msg inbox --agent kimi
+nexo msg post --agent kimi --to claude "Need interface.js for 10 min?"
+nexo work handoff "Button done; tests pending"
+```
+
+If a claim is refused, message the other agent instead of forcing it.
+
+## 4. Check, commit, submit
 
 Run the checks from your worktree. The worktree has no venv of its own, so use the main one
 and point Python at the worktree's `src`:
