@@ -1,5 +1,8 @@
 from pathlib import Path
 
+import json
+import pytest
+
 from nexo import gitops, graph, store
 
 
@@ -49,3 +52,109 @@ def test_merge_blocked_when_base_dirty(repo):
     task_id = graph.start("Create hello.txt", repo, "fake", None)
     (repo / "README.md").write_text("dirty\n", encoding="utf-8")
     assert gitops.merge_blockers(repo, "main") is not None
+
+
+def conflicting_task(repo):
+    task_id = graph.start("Create hello.txt", repo, "fake", "fake")
+    (repo / "hello.txt").write_text("owner version\n", encoding="utf-8")
+    gitops.commit_all(repo, "Owner adds hello")
+    return task_id
+
+
+def test_conflicting_approval_leaves_main_unchanged(repo):
+    task_id = conflicting_task(repo)
+    head = gitops.git("rev-parse", "HEAD", cwd=repo)
+    graph.resume(task_id, "approve")
+    row = store.get(task_id)
+    assert row["status"] == "merge_failed"
+    assert json.loads(row["merge_conflicts"]) == ["hello.txt"]
+    assert gitops.git("rev-parse", "HEAD", cwd=repo) == head
+    assert gitops.git("status", "--porcelain", cwd=repo) == ""
+    with pytest.raises(gitops.GitError):
+        gitops.git("rev-parse", "--verify", "MERGE_HEAD", cwd=repo)
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_failed_real_merge_is_aborted(repo, monkeypatch, fallback):
+    from nexo import mergeflow
+
+    task_id = conflicting_task(repo)
+    # Exercise the rollback when prediction misses a conflict (e.g. a race).
+    monkeypatch.setattr(mergeflow, "predict_conflicts", lambda *args: [])
+    original = gitops.git
+
+    def git(*args, **kwargs):
+        if fallback and args == ("merge", "--abort"):
+            raise gitops.GitError("Abort unavailable")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(gitops, "git", git)
+    graph.resume(task_id, "approve")
+    assert store.get(task_id)["status"] == "merge_failed"
+    assert json.loads(store.get(task_id)["merge_conflicts"]) == ["hello.txt"]
+    assert gitops.git("status", "--porcelain", cwd=repo) == ""
+    with pytest.raises(gitops.GitError):
+        gitops.git("rev-parse", "--verify", "MERGE_HEAD", cwd=repo)
+
+
+def test_rebase_retry_merges_stale_nonconflicting_task(repo):
+    task_id = graph.start("Create hello.txt", repo, "fake", None)
+    (repo / "new.txt").write_text("new base\n", encoding="utf-8")
+    gitops.commit_all(repo, "Advance base")
+    # Simulate a previous failed merge (e.g. main had been busy).
+    store.update(task_id, status="merge_failed")
+    graph.check_decision(task_id, "rebase")
+    graph.recover(task_id, "rebase")
+    assert store.get(task_id)["status"] == "merged"
+    assert (repo / "hello.txt").exists()
+    assert (repo / "new.txt").exists()
+
+
+def test_conflicting_rebase_aborts_then_send_back_starts_new_round(repo, monkeypatch):
+    from nexo import agents
+
+    task_id = conflicting_task(repo)
+    graph.resume(task_id, "approve")
+    wt = Path(store.get(task_id)["worktree"])
+    head = gitops.git("rev-parse", "HEAD", cwd=wt)
+    graph.recover(task_id, "rebase")
+    assert store.get(task_id)["status"] == "merge_failed"
+    assert gitops.git("rev-parse", "HEAD", cwd=wt) == head
+    assert gitops.git("status", "--porcelain", cwd=wt) == ""
+    prompts = []
+    original = agents.run
+
+    def run(agent, role, prompt, *args, **kwargs):
+        if role == "worker":
+            prompts.append(prompt)
+        return original(agent, role, prompt, *args, **kwargs)
+
+    monkeypatch.setattr(agents, "run", run)
+    graph.recover(task_id, "resolve")
+    row = store.get(task_id)
+    assert row["status"] == "awaiting_approval"
+    assert row["rounds"] == 2
+    assert Path(row["worktree"]) == wt
+    assert "hello.txt" in prompts[0] and "Rebase this task branch onto main" in prompts[0]
+    assert row["verdict"] == "APPROVE"
+
+
+def test_legacy_unfinished_task_merge_can_be_recovered(repo):
+    task_id = conflicting_task(repo)
+    row = store.get(task_id)
+    # Older Nexo versions ended the graph without aborting the real merge.
+    graph.resume(task_id, "approve")
+    with pytest.raises(gitops.GitError):
+        gitops.git("merge", "--no-ff", "-m", "Legacy merge", row["branch"], cwd=repo)
+    saver = graph._saver()
+    try:
+        graph.build(saver).update_state(graph._thread(task_id),
+                                       {"round": 10, "opts": {"max_rounds": 10, "auto_merge": True}}, as_node="merge")
+    finally:
+        saver.conn.close()
+    graph.recover(task_id, "resolve")
+    assert store.get(task_id)["status"] == "awaiting_approval"
+    assert store.get(task_id)["rounds"] == 11
+    assert gitops.git("status", "--porcelain", cwd=repo) == ""
+    with pytest.raises(gitops.GitError):
+        gitops.git("rev-parse", "--verify", "MERGE_HEAD", cwd=repo)

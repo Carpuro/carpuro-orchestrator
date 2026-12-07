@@ -808,20 +808,21 @@ const READY_ICON = { ok: "✓", warn: "⚠", fail: "✕" };
 
 function readinessCard(item) {
   const card = el("div", "readiness");
+  const task = !!item.task;
   const entry = workReadiness[item.id];
-  if (!entry || (Date.now() - entry.at > 10000 && !entry.loading)) {
+  if (!task && (!entry || (Date.now() - entry.at > 10000 && !entry.loading))) {
     workReadiness[item.id] = { ...(entry || {}), at: Date.now(), loading: true };
     api(`/api/work/${item.id}/readiness`)
       .then(data => { workReadiness[item.id] = { at: Date.now(), data }; if (selectedWork === item.id) renderWorkPanel(workItems.find(w => w.id === item.id) || item); })
       .catch(e => { workReadiness[item.id] = { at: Date.now(), data: { ready: false, summary: e.message, checks: [] } }; });
   }
-  const data = (workReadiness[item.id] || {}).data;
+  const data = task ? item.readiness : (workReadiness[item.id] || {}).data;
   const head = el("div", "readiness-head");
   head.append(el("b", null, "Merge readiness"));
   if (!data) { head.append(el("span", "muted pulse", "checking…")); card.append(head); return card; }
   head.append(el("span", "pill " + (data.ready ? "s-ok" : data.checks.some(c => c.state === "fail") ? "s-bad" : "s-wait"), data.summary));
   const recheck = el("button", "btn sm ghost", "Re-check");
-  recheck.onclick = () => { delete workReadiness[item.id]; renderWorkPanel(item); };
+  recheck.onclick = () => { if (task) { loadDetail(); return; } delete workReadiness[item.id]; renderWorkPanel(item); };
   head.append(recheck);
   card.append(head);
   const note = el("div", "readiness-note");
@@ -830,7 +831,7 @@ function readinessCard(item) {
     row.append(el("span", "ri", READY_ICON[c.state] || "·"), el("span", "rl", c.label));
     if (c.detail) row.append(el("span", "rd", c.detail));
     const acts = el("span", "ra");
-    if (c.action === "rebase") {
+    if (!task && c.action === "rebase") {
       const rb = el("button", "btn sm", `Rebase onto ${item.base}`);
       rb.onclick = async () => {
         rb.disabled = true; note.textContent = "Rebasing…";
@@ -843,7 +844,7 @@ function readinessCard(item) {
       };
       acts.append(rb);
     }
-    if (c.action === "retarget") {
+    if (!task && c.action === "retarget") {
       const rt = el("button", "btn sm primary", `Re-target to ${data.suggested_base || "main"}`);
       rt.onclick = async () => {
         try {
@@ -854,7 +855,7 @@ function readinessCard(item) {
       };
       acts.append(rt);
     }
-    if (c.action === "rebase" || c.action === "ask_commit") {
+    if (!task && (c.action === "rebase" || c.action === "ask_commit")) {
       const ask = el("button", "btn sm ghost", `Ask ${NAMES[item.agent] || item.agent} to fix`);
       ask.onclick = async () => {
         try {

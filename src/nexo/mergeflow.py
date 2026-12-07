@@ -56,13 +56,18 @@ def readiness(work_id: str) -> dict:
     item = work.get(work_id)
     if not item:
         raise ValueError(f"No work item matching '{work_id}'")
+    return item_readiness(item)
+
+
+def item_readiness(item: dict, *, task: bool = False) -> dict:
+    """Use the same live Git checklist for agent work and Nexo tasks."""
     repo, wt = Path(item["repo"]), Path(item["worktree"])
     checks: list[dict] = []
 
     def add(key, state, label, detail="", action=None):
         checks.append({"key": key, "state": state, "label": label, "detail": detail, "action": action})
 
-    if item["status"] not in ("active", "submitted"):
+    if item["status"] not in (("awaiting_approval", "merge_failed") if task else ("active", "submitted")):
         return {"id": item["id"], "status": item["status"], "ready": False, "already_merged": item["status"] == "merged",
                 "checks": [], "summary": f"Work is {item['status']}"}
 
@@ -73,6 +78,9 @@ def readiness(work_id: str) -> dict:
             f"It was probably merged and deleted. Re-target this work to {target}.", "retarget")
         return {"id": item["id"], "status": item["status"], "ready": False, "already_merged": False, "checks": checks,
                 "summary": "Base branch missing", "suggested_base": target}
+
+    if task:
+        add("base_exists", "ok", f"Base branch {item['base']} exists")
 
     merged = work._already_merged(repo, item["branch"], item["base"]) if hasattr(work, "_already_merged") else False
     if merged:
@@ -112,13 +120,15 @@ def readiness(work_id: str) -> dict:
     if behind:
         add("behind", "warn" if not conflicts else "fail", f"Behind {item['base']} by {behind} commit{'s' if behind != 1 else ''}",
             "Rebase to test it against the latest code.", "rebase")
+    elif task:
+        add("behind", "ok", f"Up to date with {item['base']}")
 
-    if item["status"] != "submitted":
+    if not task and item["status"] != "submitted":
         add("submitted", "warn", "Not submitted yet", "The agent is still working; merge when it submits.")
 
     fails = [c for c in checks if c["state"] == "fail"]
     warns = [c for c in checks if c["state"] == "warn"]
-    ready = not fails and item["status"] == "submitted"
+    ready = not fails and (task or item["status"] == "submitted")
     summary = ("Ready to merge" if ready and not warns else "Ready (with warnings)" if ready
                else f"{len(fails)} blocker{'s' if len(fails) != 1 else ''}" if fails else "Waiting for submit")
     return {"id": item["id"], "status": item["status"], "ready": ready, "already_merged": False, "checks": checks,

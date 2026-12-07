@@ -10,6 +10,46 @@ PAGE = Path(__file__).resolve().parents[1] / "src" / "nexo" / "ui" / "index.html
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_task_readiness_and_recovery_controls():
+    from nexo.proc import HIDDEN
+
+    html = PAGE.read_text(encoding="utf-8")
+    interface = PAGE.with_name("interface.js").read_text(encoding="utf-8")
+    readiness = interface.split("function readinessCard(item)", 1)[1].split('// ---------------------------------------------------------------- "Nexo was updated"', 1)[0]
+    recovery = html.split("function mergeRecoveryBox(d)", 1)[1].split("function decisionBox(d)", 1)[0]
+    script = r'''
+const assert = require('node:assert/strict');
+function el(tag, cls, text) {
+  return {tag, textContent:text || '', children:[], append(...items){this.children.push(...items);}};
+}
+const workReadiness={}, READY_ICON={ok:'ok',fail:'fail'};
+let loads=0, posts=[];
+async function loadDetail(){loads++;}
+async function refresh(){}
+async function api(){throw Error('Task must not fetch agent work readiness');}
+async function post(url){posts.push(url);}
+''' + "function readinessCard(item)" + readiness + "function mergeRecoveryBox(d)" + recovery + r'''
+(async()=>{
+  const task={id:'deadbeef', task:'Fix conflicts', readiness:{ready:false,summary:'1 blocker',
+    checks:[{state:'fail',label:'Conflicts',detail:'hello.txt',action:'rebase'}]}};
+  const card=readinessCard(task);
+  assert.equal(card.children[0].children[1].textContent,'1 blocker');
+  assert.equal(card.children[1].children.length,3); // task fixes use recovery controls
+  await card.children[0].children[2].onclick();
+  assert.equal(loads,1);
+  const controls=mergeRecoveryBox(task);
+  assert.equal(controls.children[0].textContent,'Rebase & retry merge');
+  assert.equal(controls.children[1].textContent,'Send back to resolve conflicts');
+  await controls.children[0].onclick();
+  await controls.children[1].onclick();
+  assert.deepEqual(posts,['/api/tasks/deadbeef/rebase','/api/tasks/deadbeef/resolve']);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+'''
+    proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_workspace_opens_first_change_and_handles_deleted_empty_and_plain_targets():
     from nexo.proc import HIDDEN
 

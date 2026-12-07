@@ -77,6 +77,30 @@ def test_create_review_and_approve_through_api(base_url, repo):
     assert call(f"{base_url}/api/tasks/{task_id}/approve", "POST", {})[0] == 400
 
 
+@pytest.mark.parametrize("action", ["rebase", "resolve"])
+def test_task_merge_readiness_and_recovery_api(base_url, repo, action):
+    from nexo import gitops, graph
+
+    task_id = graph.start("Create hello.txt", repo, "fake", "fake")
+    url = f"{base_url}/api/tasks/{task_id}"
+    data = call(url)[1]
+    assert data["readiness"]["ready"]
+    assert {"committed", "base_exists", "conflicts", "behind"} <= {c["key"] for c in data["readiness"]["checks"]}
+    assert call(url + "/" + action, "POST", {})[0] == 400
+    (repo / "hello.txt").write_text("owner\n", encoding="utf-8")
+    gitops.commit_all(repo, "Owner version")
+    assert call(url + "/approve", "POST", {})[0] == 202
+    wait_for(task_id, "merge_failed")
+    data = call(url)[1]
+    assert not data["readiness"]["ready"]
+    assert data["merge_conflicts"] == ["hello.txt"]
+    assert call(url + "/" + action, "POST", {})[0] == 202
+    wait_for(task_id, "merge_failed" if action == "rebase" else "awaiting_approval")
+    if action == "resolve":
+        assert store.get(task_id)["rounds"] == 2
+    assert gitops.git("status", "--porcelain", cwd=repo) == ""
+
+
 def test_logos_are_public_svg(base_url):
     req = urllib.request.Request(base_url + "/logos/claude-color.svg")
     with urllib.request.urlopen(req) as res:

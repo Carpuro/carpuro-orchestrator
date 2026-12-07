@@ -13,6 +13,12 @@ class GitError(RuntimeError):
     pass
 
 
+class MergeError(GitError):
+    def __init__(self, message: str, conflicts: list[str]):
+        super().__init__(message)
+        self.conflicts = conflicts
+
+
 def git(*args: str, cwd: Path) -> str:
     proc = subprocess.run(
         ["git", *args],
@@ -147,11 +153,48 @@ def merge_blockers(repo: Path, base: str) -> str | None:
     branch = current_branch(repo)
     if branch != base:
         return f"base repo is on '{branch}', expected '{base}'"
+    merge_head = Path(git("rev-parse", "--git-path", "MERGE_HEAD", cwd=repo).strip())
+    if (repo / merge_head).exists():
+        return "base repo has an unfinished merge"
     if git("status", "--porcelain", "--untracked-files=no", cwd=repo).strip():
         return "base repo has uncommitted changes to tracked files"
     return None
 
 
-def merge(repo: Path, branch: str, message: str) -> None:
+def abort_merge(repo: Path) -> None:
+    try:
+        git("merge", "--abort", cwd=repo)
+    except GitError:
+        git("reset", "--merge", cwd=repo)
+
+
+def recover_task_merge(repo: Path, branch: str) -> None:
+    """Undo a legacy failed merge only when it belongs to this task."""
     with _repo_lock(repo):
-        git("merge", "--no-ff", "-m", message, branch, cwd=repo)
+        try:
+            head = git("rev-parse", "--verify", "MERGE_HEAD", cwd=repo).strip()
+        except GitError:
+            return
+        if head != git("rev-parse", branch, cwd=repo).strip():
+            raise GitError("Main checkout has an unfinished merge from another branch")
+        abort_merge(repo)
+
+
+def merge(repo: Path, branch: str, message: str, base: str | None = None) -> None:
+    from .mergeflow import predict_conflicts
+
+    with _repo_lock(repo):
+        blocker = merge_blockers(repo, base or current_branch(repo))
+        if blocker:
+            raise MergeError(blocker, [])
+        conflicts = predict_conflicts(repo, "HEAD", branch)
+        if conflicts:
+            raise MergeError("Merge conflicts must be resolved before approval", conflicts)
+        try:
+            git("merge", "--no-ff", "-m", message, branch, cwd=repo)
+        except GitError as exc:
+            try:
+                conflicts = git("diff", "--name-only", "--diff-filter=U", cwd=repo).splitlines()
+            finally:
+                abort_merge(repo)
+            raise MergeError("Merge failed: " + str(exc), conflicts) from exc

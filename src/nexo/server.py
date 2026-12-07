@@ -28,7 +28,7 @@ from . import __version__
 TOKEN = secrets.token_urlsafe(24)
 MAX_LOG_CHARS = 40_000
 MAX_DIFF_CHARS = 200_000
-TASK_PATH = re.compile(r"^/api/tasks/([0-9a-f]{4,32})(?:/(approve|reject|revise))?$")
+TASK_PATH = re.compile(r"^/api/tasks/([0-9a-f]{4,32})(?:/(approve|reject|revise|rebase|resolve))?$")
 WORK_REVIEW = re.compile(r"^/api/work/([0-9a-f]{8})/(diff|summary)$")
 WORK_FLOW = re.compile(r"^/api/work/([0-9a-f]{8})/(readiness|rebase|ask|retarget)$")
 WORK_PATH = re.compile(r"^/api/work/([0-9a-f]{8})/(merge|abandon|reopen)$")
@@ -136,6 +136,15 @@ def _detail(task_id: str) -> dict | None:
         return None
     data = _row(row)
     data["options"] = store.options(row)
+    data["merge_conflicts"] = json.loads(row["merge_conflicts"] or "[]")
+    if row["status"] in ("awaiting_approval", "merge_failed"):
+        try:
+            data["readiness"] = mergeflow.item_readiness(dict(row), task=True)
+            live_conflicts = data["readiness"].get("conflicts", [])
+            data["merge_conflicts"] = (live_conflicts if row["status"] == "awaiting_approval"
+                                       else live_conflicts or data["merge_conflicts"])
+        except (gitops.GitError, OSError) as exc:
+            data["readiness"] = {"ready": False, "summary": str(exc), "checks": []}
     wt = Path(row["worktree"])
     data["diff_stat"] = data["diff"] = ""
     if wt.exists():
@@ -464,7 +473,10 @@ class Handler(BaseHTTPRequestHandler):
                 if action == "revise" and not feedback:
                     raise ValueError("Revise needs feedback for the worker")
                 store.update(row["id"], status=f"{action}…")
-                _in_background(row["id"], graph.resume, row["id"], action, feedback)
+                if action in ("rebase", "resolve"):
+                    _in_background(row["id"], graph.recover, row["id"], action)
+                else:
+                    _in_background(row["id"], graph.resume, row["id"], action, feedback)
                 return self._json(202, {"id": row["id"], "action": action})
         except (ValueError, gitops.GitError, OSError, EOFError) as exc:
             return self._error(400, str(exc))
