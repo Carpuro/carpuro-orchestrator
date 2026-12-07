@@ -59,6 +59,32 @@ def remove_worktree(repo: Path, worktree: Path) -> None:
         git("worktree", "prune", cwd=repo)
 
 
+def cleanup_worktree(repo: Path, worktree: Path, branch: str) -> str | None:
+    """Remove a finished worktree and its branch without ever failing the caller.
+
+    On Windows a folder can be locked by a process still running inside it (a
+    terminal, an editor, a dev server). The merge or discard has already happened
+    by then, so a leftover folder is reported, not raised. Returns a note when
+    something had to be left behind.
+    """
+    left = []
+    try:
+        remove_worktree(repo, worktree)
+    except GitError:
+        try:
+            git("worktree", "prune", cwd=repo)
+        except GitError:
+            pass
+        if worktree.exists():
+            left.append(f"folder {worktree} is in use; delete it later")
+    try:
+        delete_branch(repo, branch)
+    except GitError:
+        if branch in git("branch", "--list", branch, cwd=repo):
+            left.append(f"branch {branch} could not be deleted yet")
+    return "; ".join(left) or None
+
+
 def delete_branch(repo: Path, branch: str) -> None:
     with _repo_lock(repo):
         git("branch", "-D", branch, cwd=repo)

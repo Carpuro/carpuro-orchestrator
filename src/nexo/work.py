@@ -263,13 +263,13 @@ def merge(work_id: str) -> dict:
     """Merge submitted work into its base branch (owner action from the dashboard/CLI)."""
     item = _require(work_id, ("submitted",))
     repo = Path(item["repo"])
-    blocker = gitops.merge_blockers(repo, item["base"])
-    if blocker:
-        raise ValueError(f"Cannot merge yet: {blocker}")
-    gitops.merge(repo, item["branch"], f"Merge {item['agent']} work {item['id']}: {item['intent'][:60]}")
-    gitops.remove_worktree(repo, Path(item["worktree"]))
-    gitops.delete_branch(repo, item["branch"])
-    _set(item["id"], "merged")
+    if not _already_merged(repo, item["branch"], item["base"]):
+        blocker = gitops.merge_blockers(repo, item["base"])
+        if blocker:
+            raise ValueError(f"Cannot merge yet: {blocker}")
+        gitops.merge(repo, item["branch"], f"Merge {item['agent']} work {item['id']}: {item['intent'][:60]}")
+    left = gitops.cleanup_worktree(repo, Path(item["worktree"]), item["branch"])
+    _set(item["id"], "merged", f"merged; {left}" if left else None)
     _release_claims(item)
     return get(item["id"])
 
@@ -278,14 +278,19 @@ def abandon(work_id: str) -> dict:
     """Drop the worktree and branch (their changes are discarded)."""
     item = _require(work_id, OPEN)
     repo = Path(item["repo"])
-    gitops.remove_worktree(repo, Path(item["worktree"]))
-    try:
-        gitops.delete_branch(repo, item["branch"])
-    except gitops.GitError:
-        pass
-    _set(item["id"], "abandoned")
+    left = gitops.cleanup_worktree(repo, Path(item["worktree"]), item["branch"])
+    _set(item["id"], "abandoned", f"abandoned; {left}" if left else None)
     _release_claims(item)
     return get(item["id"])
+
+
+def _already_merged(repo: Path, branch: str, base: str) -> bool:
+    """True when the branch is already part of base (e.g. a merge whose cleanup was interrupted)."""
+    try:
+        gitops.git("merge-base", "--is-ancestor", branch, base, cwd=repo)
+        return True
+    except gitops.GitError:
+        return False
 
 
 def _release_claims(item: dict) -> None:

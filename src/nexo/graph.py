@@ -336,8 +336,7 @@ def merge(state: TaskState) -> TaskState:
     except gitops.GitError as exc:
         _finish(state, "merge_failed", note=str(exc))
         return {}
-    gitops.remove_worktree(repo, Path(state["worktree"]))
-    gitops.delete_branch(repo, state["branch"])
+    gitops.cleanup_worktree(repo, Path(state["worktree"]), state["branch"])
     auto = state.get("decision", {}).get("auto")
     _finish(state, "merged", **({"note": "auto-merged (review approved, checks passed)"} if auto else {}))
     return {}
@@ -346,16 +345,14 @@ def merge(state: TaskState) -> TaskState:
 def discard(state: TaskState) -> TaskState:
     repo = Path(state["repo"])
     _archive_diff(state)
-    gitops.remove_worktree(repo, Path(state["worktree"]))
-    gitops.delete_branch(repo, state["branch"])
+    gitops.cleanup_worktree(repo, Path(state["worktree"]), state["branch"])
     _finish(state, "rejected")
     return {}
 
 
 def finish_empty(state: TaskState) -> TaskState:
     repo = Path(state["repo"])
-    gitops.remove_worktree(repo, Path(state["worktree"]))
-    gitops.delete_branch(repo, state["branch"])
+    gitops.cleanup_worktree(repo, Path(state["worktree"]), state["branch"])
     status = "no_changes" if state.get("worker_exit", 0) == 0 else "failed"
     note = f"worker exit {state.get('worker_exit')}"
     if state.get("login_error"):
