@@ -103,3 +103,26 @@ def test_cli_start_status_and_submit(repo, capsys, monkeypatch):
     _commit(Path(item["worktree"]), "cli.txt")
     cli.main(["work", "submit", "--note", "done"])
     assert work.get(item["id"])["status"] == "submitted"
+
+
+def test_locked_worktree_folder_does_not_fail_the_merge(repo, monkeypatch):
+    item = work.start(repo, "claude", "Locked folder")
+    _commit(Path(item["worktree"]), "locked.txt")
+    work.submit(item["id"])
+
+    def locked(repo_, worktree):
+        raise gitops.GitError("failed to delete: Permission denied")
+    monkeypatch.setattr(gitops, "remove_worktree", locked)
+    merged = work.merge(item["id"])
+    assert merged["status"] == "merged" and "in use" in merged["note"]
+    assert (repo / "locked.txt").exists()
+
+
+def test_merge_finishes_bookkeeping_when_branch_already_merged(repo):
+    item = work.start(repo, "codex", "Interrupted cleanup")
+    _commit(Path(item["worktree"]), "done.txt")
+    work.submit(item["id"])
+    gitops.merge(repo, item["branch"], "merged by hand")      # merge happened, bookkeeping did not
+    merged = work.merge(item["id"])
+    assert merged["status"] == "merged"
+    assert gitops.git("log", "--oneline", cwd=repo).count("merged by hand") == 1   # no second merge
