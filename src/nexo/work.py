@@ -419,10 +419,13 @@ def reassign(work_id: str, agent: str, note: str = "") -> dict:
                f"in {item['worktree']}.\n{item['intent']}\n{item.get('note') or ''}\n{note}")
     with store.connect() as conn:
         conn.executescript(SCHEMA)
-        conn.execute("UPDATE work SET status = 'reassigned', updated_at = ? WHERE id = ?", (now, item["id"]))
-        conn.execute("INSERT INTO work (id, agent, repo, base, branch, worktree, intent, status, note, created_at, updated_at) "
-                     "VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)",
-                     (new_id, agent, item["repo"], item["base"], item["branch"], item["worktree"], item["intent"], handoff, now, now))
+        # Transfer the objective link so the retired attempt cannot dilute progress.
+        conn.execute("UPDATE work SET status = 'reassigned', objective_id = NULL, updated_at = ? WHERE id = ?",
+                     (now, item["id"]))
+        conn.execute("INSERT INTO work (id, agent, repo, base, branch, worktree, intent, status, note, created_at, updated_at, objective_id) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)",
+                     (new_id, agent, item["repo"], item["base"], item["branch"], item["worktree"], item["intent"], handoff, now, now,
+                      item["objective_id"]))
     _release_claims(item)
     coord.post(item["repo"], "owner", handoff, agent, "handoff", new_id)
     return get(new_id)

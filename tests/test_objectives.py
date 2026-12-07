@@ -122,6 +122,32 @@ def test_link_existing_task_via_api(base_url, tmp_path):
     assert call(url)[1]["progress"]["done"] == 1
 
 
+@pytest.mark.parametrize("linked", [False, True])
+def test_reassign_transfers_objective_and_preserves_progress(base_url, tmp_path, linked):
+    wid = work_item(tmp_path)
+    project = projects.all_projects()[0]
+    obj = objectives.save({"project_id": project["id"], "title": "Finish work",
+                           "link_work": [wid] if linked else []})
+    url = base_url + "/api/objectives/" + obj["id"]
+
+    status, replacement = call(base_url + f"/api/work/{wid}/reassign", "POST",
+                               {"agent": "fake", "note": "Finish the remaining work"})
+    assert status == 200
+    assert replacement["objective_id"] == (obj["id"] if linked else None)
+    original = work.get(wid)
+    assert original["status"] == "reassigned" and original["objective_id"] is None
+    current = call(url)[1]
+    assert [w["id"] for w in current["work"]] == ([replacement["id"]] if linked else [])
+    assert current["progress"]["total"] == int(linked)
+    assert current["progress"]["done"] == 0
+
+    work._set(replacement["id"], "merged")
+    progress = call(url)[1]["progress"]
+    assert progress["total"] == int(linked)
+    assert progress["done"] == int(linked)
+    assert progress["ratio"] == int(linked)
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_composer_project_defaults_and_objective_filter():
     from nexo.proc import HIDDEN
