@@ -421,71 +421,136 @@ function renderLibraryDetail() {
   }
 }
 
-// ---------------------------------------------------------------- active work board
-// Agent worktrees registered with `nexo work start` (interactive Claude/Codex/Kimi
-// sessions). Shown above the task list so the owner sees who is doing what, which
-// files overlap, and merges submitted work in one place.
-let workItems = [];
-const WORK_STATUS = { active: ["working", "s-run"], submitted: ["ready to merge", "s-wait"] };
+// ---------------------------------------------------------------- workers board
+// Every worker in one place: agent worktrees (`nexo work start`, interactive
+// Claude/Codex/Kimi sessions) and running Nexo tasks. The board shows how many
+// there are and the live state of each; clicking one opens its full panel.
+let workItems = [], workSummary = null, workCoord = { claims: [], messages: [] }, selectedWork = null;
+const WORK_STATE_CLASS = (s) => s === "editing" || s === "starting" || /^working|reviewing|checking|queued/.test(s) ? "s-run pulse"
+  : s === "ready to merge" || s === "awaiting approval" ? "s-wait" : /^idle/.test(s) ? "s-idle" : s === "missing" ? "s-bad" : "s-idle";
 
 async function loadWorkBoard() {
-  workItems = await api("/api/work");
+  const [data, coordData] = await Promise.all([api("/api/workers"), api("/api/coord").catch(() => workCoord)]);
+  workItems = data.workers; workSummary = data.summary; workCoord = coordData;
   const box = $("workBoard"); box.replaceChildren();
-  if (!workItems.length) return;
+  if (!workItems.length) { selectedWork = null; return; }
+  const sm = workSummary;
   const head = el("div", "list-head");
-  head.append(el("span", null, "Active work"), el("span", null, `${workItems.length} worktree${workItems.length > 1 ? "s" : ""}`));
-  box.append(head);
+  head.append(el("span", null, "Workers"), el("span", null, `${sm.total} total`));
+  const chips = el("div", "work-summary");
+  const chip = (n, text, cls) => { if (n) chips.append(el("span", "pill " + cls, `${n} ${text}`)); };
+  chip(sm.working, "working", "s-run"); chip(sm.idle, "idle", "s-idle"); chip(sm.ready, "ready", "s-wait"); chip(sm.overlaps, "⚠ overlap", "s-bad");
+  box.append(head, chips);
   for (const item of workItems) {
-    const row = el("button", "work-row");
-    const [label, cls] = WORK_STATUS[item.status] || [item.status, "s-idle"];
-    row.append(logo(item.agent, "sm"), el("span", "work-intent", item.intent), el("span", "pill " + cls, label));
-    const meta = el("span", "work-meta", `${item.files.length} file${item.files.length === 1 ? "" : "s"}`);
+    const st = item.activity.state;
+    const row = el("button", "work-row" + (selectedWork === item.id ? " sel" : ""));
+    const text = el("span", "work-text");
+    text.append(el("span", "work-intent", item.intent));
+    const meta = el("span", "work-meta");
+    const act = item.activity;
+    const bits = [item.kind === "task" ? "Nexo task" : `${act.commits.length} commit${act.commits.length === 1 ? "" : "s"}`,
+                  `${item.files.length} file${item.files.length === 1 ? "" : "s"}`];
+    if (act.uncommitted) bits.push(`${act.uncommitted} uncommitted`);
+    if (act.last_change) bits.push(ago(act.last_change));
+    meta.append(bits.join(" · "));
     if (item.conflicts.length) meta.append(" ", el("span", "work-warn", "⚠ overlap"));
-    row.append(meta);
+    text.append(meta);
+    row.append(logo(item.agent, "sm"), text, el("span", "pill " + WORK_STATE_CLASS(st), st));
     row.title = `${NAMES[item.agent] || item.agent} · ${item.branch}`;
-    row.onclick = () => openWorkItem(item.id);
+    row.onclick = () => item.kind === "task" ? (selectedWork = null, select(item.id.replace("task:", ""))) : openWorkItem(item.id);
     box.append(row);
+  }
+  if (selectedWork && view === "tasks") {
+    const cur = workItems.find(w => w.id === selectedWork);
+    if (cur && !(document.activeElement && document.activeElement.closest("#detail"))) renderWorkPanel(cur);
   }
 }
 
 function openWorkItem(id) {
-  const item = workItems.find(w => w.id === id); if (!item) return;
-  const body = $("workBody"); body.replaceChildren();
-  const head = el("div", "ag-head");
-  const t = el("div"); const [label, cls] = WORK_STATUS[item.status] || [item.status, "s-idle"];
-  t.append(el("h3", null, item.intent), el("span", "pill " + cls, label));
-  head.append(logo(item.agent, "lg"), t); body.append(head);
-  const facts = el("dl", "facts");
-  const row = (k, v) => facts.append(el("dt", null, k), el("dd", null, v));
-  row("Agent", NAMES[item.agent] || item.agent); row("Branch", `${item.branch} (from ${item.base})`);
-  row("Worktree", item.worktree); row("Started", fmtTime(item.created_at)); row("Last activity", fmtTime(item.updated_at));
-  if (item.note) row("Handoff", item.note);
-  body.append(facts);
-  for (const c of item.conflicts) {
-    body.append(el("div", "work-conflict",
-      `⚠ Also being changed by ${NAMES[c.agent] || c.agent} (“${c.intent}”): ${c.files.join(", ")}. Merge one, then have the other rebase.`));
-  }
-  body.append(el("h5", "sec", `Files touched (${item.files.length})`));
-  const hot = new Set(item.conflicts.flatMap(c => c.files));
-  const files = el("div", "work-files");
-  for (const f of item.files) files.append(el("code", hot.has(f) ? "hot" : "", f));
-  if (!item.files.length) files.append(el("span", "muted", "No changes yet."));
-  body.append(files);
+  selectedWork = id; selected = null; detail = null;
+  renderList();
+  const item = workItems.find(w => w.id === id);
+  if (item) renderWorkPanel(item);
+  loadWorkBoard().catch(() => {});
+}
 
-  const acts = $("workActions"); acts.replaceChildren();
-  const btn = (text, cls, fn) => { const b = el("button", "btn " + cls, text); b.onclick = fn; acts.append(b); return b; };
-  const act = async (action, confirmText) => {
+function renderWorkPanel(item) {
+  const box = $("detail"); box.replaceChildren();
+  const act = item.activity, st = act.state;
+  const head = el("div", "d-head");
+  head.append(logo(item.agent, "md"), el("h2", null, item.intent), el("span", "id", item.id), el("span", "pill " + WORK_STATE_CLASS(st), st));
+  box.append(head);
+
+  const meta = el("div", "meta");
+  meta.append(el("b", null, NAMES[item.agent] || item.agent), el("span", "mono", `${item.base} ← ${item.branch}`));
+  box.append(meta);
+  const chips = el("div", "chips");
+  const chip = (t) => chips.append(el("span", "chip", t));
+  chip(`started ${ago(item.created_at)}`);
+  chip(act.last_change ? `last change ${ago(act.last_change)}` : "no changes yet");
+  chip(`${act.commits.length} commit${act.commits.length === 1 ? "" : "s"}`);
+  const added = act.numstat.reduce((n, f) => n + f.added, 0), removed = act.numstat.reduce((n, f) => n + f.removed, 0);
+  chip(`+${added} −${removed} lines`);
+  if (act.uncommitted) chip(`${act.uncommitted} uncommitted file${act.uncommitted === 1 ? "" : "s"}`);
+  box.append(chips);
+  box.append(el("div", "path", item.worktree));
+
+  if (item.note) { box.append(el("h5", "sec", "Handoff")); box.append(el("div", "tasktext", item.note)); }
+  for (const c of item.conflicts) {
+    box.append(el("div", "work-conflict",
+      `⚠ Also being changed by ${NAMES[c.agent] || c.agent} ("${c.intent}"): ${c.files.join(", ")}. Merge one first, then have the other rebase.`));
+  }
+
+  const acts = el("div", "library-actions");
+  const button = (text, cls, fn) => { const b = el("button", "btn " + cls, text); b.onclick = fn; acts.append(b); };
+  const run = async (action, confirmText) => {
     if (confirmText && !confirm(confirmText)) return;
-    try { await post(`/api/work/${item.id}/${action}`); toast(`${action} done`); $("workDlg").close(); loadWorkBoard(); }
-    catch (e) { toast(e.message); }
+    try {
+      await post(`/api/work/${item.id}/${action}`); toast(`${action} done`);
+      if (action !== "reopen") selectedWork = null;
+      await loadWorkBoard();
+      if (!selectedWork) renderDetail();
+    } catch (e) { toast(e.message); }
   };
-  btn("Open in Workspace", "", async () => {
-    $("workDlg").close(); setView("workspace");
-    try { await openWorkspaceTarget({ repo: item.worktree }); } catch (e) { toast(e.message); }
-  });
-  if (item.status === "submitted") btn("Send back", "", () => act("reopen"));
-  btn("Abandon", "bad", () => act("abandon", `Abandon this work? The worktree and branch ${item.branch} are deleted and its changes are lost.`));
-  if (item.status === "submitted") btn("Merge into " + item.base, "ok", () => act("merge"));
-  btn("Close", "", () => $("workDlg").close());
-  $("workDlg").showModal();
+  if (item.status === "submitted") button(`Merge into ${item.base}`, "ok", () => run("merge"));
+  button("Open in Workspace", "", async () => { setView("workspace"); try { await openWorkspaceTarget({ repo: item.worktree }); } catch (e) { toast(e.message); } });
+  if (item.status === "submitted") button("Send back", "", () => run("reopen"));
+  button("Abandon", "bad", () => run("abandon", `Abandon this work? The worktree and branch ${item.branch} are deleted and its changes are lost.`));
+  box.append(acts);
+
+  const hot = new Set(item.conflicts.flatMap(c => c.files));
+  box.append(el("h5", "sec", `Files changed (${act.numstat.length || item.files.length})`));
+  const table = el("div", "work-numstat");
+  const rows = act.numstat.length ? act.numstat : item.files.map(f => ({ file: f, added: null, removed: null }));
+  for (const f of rows) {
+    const r = el("div", "ns-row" + (hot.has(f.file) ? " hot" : ""));
+    r.append(el("code", null, f.file));
+    if (f.added !== null) r.append(el("span", "ns-add", `+${f.added}`), el("span", "ns-del", `−${f.removed}`));
+    table.append(r);
+  }
+  if (!rows.length) table.append(el("span", "muted", "No changes yet."));
+  box.append(table);
+
+  box.append(el("h5", "sec", `Commits (${act.commits.length})`));
+  if (!act.commits.length) box.append(el("div", "muted", "No commits yet on this branch."));
+  for (const c of act.commits) {
+    const line = el("div", "work-commit");
+    line.append(el("code", null, c.hash), el("span", null, c.subject), el("span", "muted", ago(c.at)));
+    box.append(line);
+  }
+
+  const claims = workCoord.claims.filter(c => c.work_id === item.id || (c.agent === item.agent && c.repo === item.repo));
+  box.append(el("h5", "sec", `Claimed files (${claims.length})`));
+  if (!claims.length) box.append(el("div", "muted", "No claims. Agents claim files before editing them (MCP claim or nexo work claim)."));
+  for (const c of claims) box.append(el("div", "work-commit", `🔒 ${c.path}${c.reason ? " · " + c.reason : ""} · until ${new Date(c.expires_at).toLocaleTimeString()}`));
+
+  const msgs = workCoord.messages.filter(m => m.sender === item.agent || m.recipient === item.agent || m.work_id === item.id);
+  box.append(el("h5", "sec", `Messages (${msgs.length})`));
+  if (!msgs.length) box.append(el("div", "muted", "No messages from or to this worker yet."));
+  for (const m of msgs) {
+    const line = el("div", "work-msg");
+    line.append(el("b", null, `${NAMES[m.sender] || m.sender} → ${m.recipient === "*" ? "everyone" : NAMES[m.recipient] || m.recipient}`),
+                el("span", "pill s-idle", m.kind), el("span", "muted", ago(m.created_at)), el("div", null, m.body));
+    box.append(line);
+  }
 }

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nexo"
-version = "0.10.0"
+version = "0.11.0"
 description = "Nexo: a local orchestrator that runs Claude Code, Codex and Kimi in isolated git worktrees with review and human approval."
 requires-python = ">=3.11"
 dependencies = [
@@ -12,6 +12,7 @@ dependencies = [
     "langgraph-checkpoint-sqlite>=3.0",
     "pywebview>=5.0",
     "keyring>=25",
+    "mcp>=2.3",
     "pywinpty>=2.0.15; sys_platform == 'win32'",
 ]
 

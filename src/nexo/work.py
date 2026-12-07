@@ -111,6 +111,62 @@ def touched(item: dict) -> list[str]:
     return sorted(f for f in files if "__pycache__" not in f and not f.endswith(".pyc"))
 
 
+IDLE_AFTER_SECONDS = 300
+
+
+def activity(item: dict) -> dict:
+    """What a worker is doing right now, read from its worktree.
+
+    Commits on its branch, per-file +/- lines (committed and uncommitted), the
+    number of uncommitted files, and when it last changed something, which gives
+    a live state: editing (changed in the last 5 min), idle N min, or ready.
+    """
+    wt = Path(item["worktree"])
+    out = {"commits": [], "numstat": [], "uncommitted": 0, "last_change": None, "state": item["status"]}
+    if not wt.exists():
+        out["state"] = "missing"
+        return out
+    try:
+        log = gitops.git("log", f"{item['base']}..HEAD", "--format=%h%x09%cI%x09%s", "-n", "15", cwd=wt)
+        out["commits"] = [dict(zip(("hash", "at", "subject"), line.split("\t", 2))) for line in log.splitlines() if line]
+        stats: dict[str, list[int]] = {}
+        for rev in (f"{item['base']}...HEAD", None):
+            args = ["diff", "--numstat"] + ([rev] if rev else [])
+            for line in gitops.git(*args, cwd=wt).splitlines():
+                parts = line.split("\t")
+                if len(parts) == 3 and "__pycache__" not in parts[2]:
+                    added = int(parts[0]) if parts[0].isdigit() else 0
+                    removed = int(parts[1]) if parts[1].isdigit() else 0
+                    total = stats.setdefault(parts[2], [0, 0])
+                    total[0] += added
+                    total[1] += removed
+        out["numstat"] = [{"file": f, "added": a, "removed": r} for f, (a, r) in sorted(stats.items())]
+        status = gitops.git("status", "--porcelain", "--untracked-files=all", cwd=wt).splitlines()
+        out["uncommitted"] = len([l for l in status if "__pycache__" not in l])
+    except gitops.GitError:
+        pass
+    # Last change: newest of the last commit and any modified file in the worktree.
+    stamps = []
+    if out["commits"]:
+        stamps.append(datetime.fromisoformat(out["commits"][0]["at"]).astimezone(timezone.utc))
+    for f in item.get("files") or []:
+        try:
+            stamps.append(datetime.fromtimestamp((wt / f).stat().st_mtime, timezone.utc))
+        except OSError:
+            pass
+    if stamps:
+        last = max(stamps)
+        out["last_change"] = last.isoformat(timespec="seconds")
+        if item["status"] == "active":
+            idle = (datetime.now(timezone.utc) - last).total_seconds()
+            out["state"] = "editing" if idle < IDLE_AFTER_SECONDS else f"idle {int(idle // 60)} min"
+    elif item["status"] == "active":
+        out["state"] = "starting"
+    if item["status"] == "submitted":
+        out["state"] = "ready to merge"
+    return out
+
+
 def _task_items(repo: str | None) -> list[dict]:
     """Running Nexo tasks also hold worktrees; include them in conflict checks."""
     rows = store.all_tasks(200)
@@ -134,9 +190,33 @@ def items(repo: str | None = None, include_closed: bool = False) -> list[dict]:
     result = []
     for r in rows:
         files = touched(r) if r["status"] in OPEN else []
-        result.append({**r, "files": files, "exists": Path(r["worktree"]).exists()})
+        entry = {**r, "files": files, "exists": Path(r["worktree"]).exists(), "kind": "work"}
+        if r["status"] in OPEN:
+            entry["activity"] = activity(entry)
+        result.append(entry)
     _attach_conflicts(result, repo)
     return result
+
+
+def workers(repo: str | None = None) -> dict:
+    """Every worker in one list: agent worktrees plus running Nexo tasks, with a summary."""
+    rows = items(repo)
+    for t in _task_items(repo):
+        t["files"] = touched(t)
+        t["kind"] = "task"
+        t["activity"] = {"state": t["status"].replace("task:", "").replace("_", " "), "commits": [], "numstat": [],
+                         "uncommitted": 0, "last_change": None}
+        rows.append(t)
+    _attach_conflicts(rows, repo)
+    states = [r["activity"]["state"] for r in rows]
+    summary = {
+        "total": len(rows),
+        "working": sum(1 for s in states if s in ("editing", "starting") or s.startswith("working") or s in ("reviewing", "checking", "queued")),
+        "idle": sum(1 for s in states if s.startswith("idle")),
+        "ready": sum(1 for s in states if s in ("ready to merge", "awaiting approval")),
+        "overlaps": sum(1 for r in rows if r["conflicts"]),
+    }
+    return {"summary": summary, "workers": rows}
 
 
 def _attach_conflicts(rows: list[dict], repo: str | None) -> None:
@@ -190,6 +270,7 @@ def merge(work_id: str) -> dict:
     gitops.remove_worktree(repo, Path(item["worktree"]))
     gitops.delete_branch(repo, item["branch"])
     _set(item["id"], "merged")
+    _release_claims(item)
     return get(item["id"])
 
 
@@ -203,7 +284,14 @@ def abandon(work_id: str) -> dict:
     except gitops.GitError:
         pass
     _set(item["id"], "abandoned")
+    _release_claims(item)
     return get(item["id"])
+
+
+def _release_claims(item: dict) -> None:
+    from . import coord  # coord imports work; import lazily
+
+    coord.release(item["repo"], item["agent"], work_id=item["id"])
 
 
 def reopen(work_id: str) -> dict:
