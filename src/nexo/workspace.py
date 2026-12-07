@@ -10,7 +10,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-from . import gitops, store
+from . import gitops, review, store, work
 from .proc import HIDDEN
 
 MAX_FILE = 1_000_000
@@ -18,7 +18,12 @@ HIDDEN_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".pytest_cache", 
 _edit_lock = threading.Lock()
 
 
-def target(repo: str = "", task_id: str = "") -> Path:
+def target(repo: str = "", task_id: str = "", work_id: str = "") -> Path:
+    if work_id:
+        item = work.get(work_id)
+        if item is None:
+            raise ValueError("Work item not found")
+        return target(repo=item["worktree"])
     if task_id:
         task = store.get(task_id)
         if task is None:
@@ -36,6 +41,24 @@ def target(repo: str = "", task_id: str = "") -> Path:
         raise ValueError("This worktree was already merged or removed; only a leftover folder remains. "
                          "Open the repository instead")
     return gitops.repo_root(path).resolve()
+
+
+def changes(repo: str = "", task_id: str = "", work_id: str = "", path: str = "") -> dict:
+    root = target(repo, task_id, work_id)
+    item = work.get(work_id) if work_id else store.get(task_id) if task_id else None
+    if item is None:
+        return {"review": False, "files": []}
+    if path:
+        child(root, path)
+        return review.item_file_diff(item, path)
+    files = []
+    for entry in review.changed_files(item):
+        try:
+            child(root, entry["file"])
+        except ValueError:
+            continue
+        files.append(entry)
+    return {"review": True, "files": files}
 
 
 def child(root: Path, relative: str = "") -> Path:

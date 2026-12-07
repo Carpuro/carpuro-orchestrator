@@ -6,6 +6,66 @@ from nexo import store, workspace
 from test_server import base_url, call
 
 
+def test_workspace_changes_endpoint_includes_committed_staged_deleted_and_untracked(base_url, repo):
+    from urllib.parse import urlencode
+    from nexo import gitops, work
+
+    (repo / "deleted.txt").write_text("gone\n", encoding="utf-8")
+    gitops.git("add", "-A", cwd=repo)
+    gitops.git("commit", "-qm", "Base files", cwd=repo)
+    item = work.start(repo, "codex", "Workspace review")
+    wt = Path(item["worktree"])
+    (wt / "added file.txt").write_text("one\ntwo\n", encoding="utf-8")
+    (wt / "README.md").write_text("changed\n", encoding="utf-8")
+    gitops.git("add", "-A", cwd=wt)
+    gitops.git("commit", "-qm", "PR edits", cwd=wt)
+    work.submit(item["id"], "Ready")
+    (wt / "README.md").write_text("changed\nstaged\n", encoding="utf-8")
+    gitops.git("add", "README.md", cwd=wt)
+    (wt / "README.md").write_text("changed\nstaged\nunstaged\n", encoding="utf-8")
+    (wt / "deleted.txt").unlink()
+    (wt / "untracked file.txt").write_text("new\n", encoding="utf-8")
+    # Advancing the base must not add unrelated files to this PR.
+    (repo / "base-only.txt").write_text("unrelated\n", encoding="utf-8")
+    gitops.git("add", "-A", cwd=repo)
+    gitops.git("commit", "-qm", "Advance base", cwd=repo)
+    url = base_url + "/api/workspace/changes?" + urlencode({"work_id": item["id"]})
+    assert call(url, token=None)[0] == 401
+    status, data = call(url)
+    assert status == 200 and data["review"] is True
+    assert data["files"] == [
+        {"file": "README.md", "status": "M", "added": 3, "removed": 1},
+        {"file": "added file.txt", "status": "A", "added": 2, "removed": 0},
+        {"file": "deleted.txt", "status": "D", "added": 0, "removed": 1},
+        {"file": "untracked file.txt", "status": "A", "added": 1, "removed": 0},
+    ]
+    assert "+unstaged" in call(url + "&path=README.md")[1]["diff"]
+    assert "-gone" in call(url + "&path=deleted.txt")[1]["diff"]
+    assert "+new" in call(url + "&path=untracked%20file.txt")[1]["diff"]
+    assert call(url + "&path=../outside")[0] == 400
+    assert call(url + "&path=base-only.txt")[0] == 400
+    assert call(base_url + "/api/workspace/tree?" + urlencode({"work_id": item["id"]}))[0] == 200
+
+
+def test_workspace_changes_empty_task_plain_repo_and_rename(base_url, repo):
+    from urllib.parse import urlencode
+    from nexo import gitops, graph
+
+    task_id = graph.create("Review task", repo, "fake", None)
+    task = store.get(task_id)
+    wt = Path(task["worktree"])
+    gitops.create_worktree(repo, wt, task["branch"], task["base"])
+    url = base_url + "/api/workspace/changes?" + urlencode({"task_id": task_id})
+    assert call(url)[1] == {"review": True, "files": []}
+    gitops.git("mv", "README.md", "renamed file.md", cwd=wt)
+    status, data = call(url)
+    assert status == 200
+    assert data["files"] == [{"file": "renamed file.md", "old_path": "README.md", "status": "R", "added": 0, "removed": 0}]
+    assert "rename to renamed file.md" in call(url + "&path=renamed%20file.md")[1]["diff"]
+    assert call(base_url + "/api/workspace/changes?" + urlencode({"repo": str(repo)}))[1] == {"review": False, "files": []}
+    assert call(base_url + "/api/workspace/changes?work_id=missing")[0] == 400
+
+
 def test_editor_preserves_crlf_and_detects_external_changes(repo):
     file = repo / "source.py"
     file.write_bytes(b"print('old')\r\n")

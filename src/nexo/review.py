@@ -50,19 +50,70 @@ def file_diff(work_id: str, path: str) -> dict:
     item = work.get(work_id)
     if not item:
         raise ValueError(f"No work item matching '{work_id}'")
+    return item_file_diff(item, path)
+
+
+def changed_files(item: dict) -> list[dict]:
+    """Net changes from the branch point to disk, including staged and new files."""
+    wt = Path(item["worktree"])
+    base = _merge_base(item)
+    stats = {}
+    parts = iter(gitops.git("diff", "--numstat", "-z", "--find-renames", base, cwd=wt).split("\0"))
+    for part in parts:
+        if not part:
+            continue
+        added, removed, path = part.split("\t", 2)
+        if not path:
+            next(parts)  # old rename path
+            path = next(parts)
+        stats[path] = {"added": int(added) if added.isdigit() else 0,
+                       "removed": int(removed) if removed.isdigit() else 0}
+    files = {}
+    parts = iter(gitops.git("diff", "--name-status", "-z", "--find-renames", base, cwd=wt).split("\0"))
+    for status in parts:
+        if not status:
+            continue
+        path = next(parts)
+        old_path = None
+        if status.startswith("R"):
+            old_path, path = path, next(parts)
+        files[path] = {"file": path, "status": status[0], **stats.get(path, {"added": 0, "removed": 0})}
+        if old_path:
+            files[path]["old_path"] = old_path
+    for path in gitops.git("ls-files", "--others", "--exclude-standard", "-z", cwd=wt).split("\0"):
+        if path:
+            try:
+                target = wt / path
+                if target.is_symlink() or not target.resolve().is_relative_to(wt.resolve()):
+                    continue
+                raw = target.read_bytes()
+                added = len(raw.splitlines()) if b"\0" not in raw else 0
+            except OSError:
+                added = 0
+            files[path] = {"file": path, "status": "A", "added": added, "removed": 0}
+    return [files[path] for path in sorted(files)]
+
+
+def item_file_diff(item: dict, path: str) -> dict:
+    """Shared diff implementation for registry work and orchestrated tasks."""
     wt = Path(item["worktree"])
     if not wt.exists():
         raise ValueError("This worktree no longer exists (merged or abandoned)")
-    touched = work.touched(item)
-    if path not in touched:
+    if not (wt / path).resolve().is_relative_to(wt.resolve()):
+        raise ValueError("That file is not part of this work")
+    changed = next((f for f in changed_files(item) if f["file"] == path), None)
+    if changed is None:
         raise ValueError("That file is not part of this work")
     base = _merge_base(item)
-    diff = gitops.git("diff", base, "--", path, cwd=wt)
+    paths = [changed["old_path"], path] if changed.get("old_path") else [path]
+    diff = gitops.git("diff", base, "--", *paths, cwd=wt)
     if not diff.strip():
         # New, untracked file: show it as fully added.
         target = (wt / path)
         try:
             text = target.read_text(encoding="utf-8")
+            if "\0" in text:
+                return {"file": path, "diff": "", "binary": True}
             lines = text.splitlines()
             diff = f"new file {path}\n@@ -0,0 +1,{len(lines)} @@\n" + "\n".join("+" + l for l in lines)
         except UnicodeDecodeError:
