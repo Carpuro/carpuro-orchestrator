@@ -70,20 +70,9 @@
     font-size: 0; color: var(--ink-3); }
   .menu-panel .menu-customize::before { content: "⚙"; font-size: 15px; }
   .menu-panel .menu-customize:hover { color: var(--accent); }
-  /* compact agent chips */
-  header .agents { order: 0; flex-basis: auto; flex-wrap: nowrap; gap: 6px; padding: 0; overflow-x: auto; scrollbar-width: none; }
-  .agent-chip { display: inline-flex; align-items: center; gap: 7px; padding: 4px 10px 4px 5px; border-radius: 999px;
-    border: 1px solid var(--line); background: var(--panel-2); cursor: pointer; white-space: nowrap; font-size: 12.5px; color: var(--ink); }
-  .agent-chip:hover { border-color: var(--ink-3); }
-  .agent-chip .logo { width: 22px; height: 22px; border-radius: 999px; }
-  .agent-chip .logo img { width: 14px; height: 14px; }
-  .agent-chip .logo .dot { width: 8px; height: 8px; right: -2px; bottom: -2px; }
-  .agent-chip .pct { font-variant-numeric: tabular-nums; color: var(--ink-2); font-size: 11.5px; }
-  .agent-chip .pct.conserve { color: var(--warn); }
-  .agent-chip .pct.reserve, .agent-chip .pct.limited { color: var(--bad); font-weight: 600; }
-  .agent-chip.add { padding: 4px 11px; color: var(--ink-2); border-style: dashed; background: transparent; font-weight: 600; }
-  .agent-chip.add:hover { color: var(--accent); border-color: var(--accent); }
-  @media (max-width: 1100px) { .agent-chip .nm { display: none; } }
+  /* agent cards keep their own row under the tabs */
+  header { flex-wrap: wrap; }
+  header .agents { padding-bottom: 12px; }
   @media (max-width: 760px) {
     header { flex-wrap: wrap; padding: 8px 12px; row-gap: 4px; }
     nav { order: 5; flex-basis: 100%; }
@@ -904,15 +893,22 @@ function renderAgents() {
   const box = $("agents"); box.replaceChildren();
   for (const name of AGENTS) {
     const a = agentInfo[name];
-    const b = el("button", "agent-chip");
-    const short = usageShort(name);
-    b.append(logo(name, "sm", true), el("span", "nm", NAMES[name]));
-    if (short.text) b.append(el("span", "pct " + short.level, short.text));
-    b.title = [NAMES[name], STATE_TEXT[agentState(a)], short.detail, a && a.auth_detail].filter(Boolean).join(" · ");
+    const b = el("button", "agent");
+    if (LOGOS[name]) {
+      const mark = el("img", "agent-watermark"); mark.src = name === "codex" ? "/logos/codex-watermark.svg" : LOGOS[name]; mark.alt = "";
+      mark.setAttribute("aria-hidden", "true"); b.append(mark);
+    }
+    const top = el("span", "agent-top"), txt = el("span");
+    const status = el("span", "st"); status.append(el("span", "dot a-" + agentState(a)), STATE_TEXT[agentState(a)]);
+    txt.append(el("span", "nm", NAMES[name]), status);
+    const arrow = el("span", "agent-chevron", "›"); arrow.setAttribute("aria-hidden", "true");
+    top.append(logo(name, "md"), txt, arrow);
+    b.append(top, usageBars(name));
+    b.title = a && a.auth_detail ? a.auth_detail : "";
     b.onclick = () => { openAgent = name; renderAgentDialog(); $("agentDlg").showModal(); };
     box.append(b);
   }
-  const add = el("button", "agent-chip add", "+");
+  const add = el("button", "agent add"); add.append(el("span", "agent-add-icon", "+"), el("span", "agent-add-label", "Add agent"));
   add.title = "Add another coding agent (Gemini, Copilot, Qwen, opencode…)";
   add.onclick = openAddAgent; box.append(add);
   if (openAgent && $("agentDlg").open) renderAgentDialog();
