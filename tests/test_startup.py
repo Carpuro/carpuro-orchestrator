@@ -35,7 +35,8 @@ def test_launcher_does_not_attach_to_a_hung_backend(monkeypatch):
 
 def test_health_has_no_credentials_and_needs_no_token(base_url):
     status, health = call(base_url + "/api/health", token=None)
-    assert status == 200 and health == {"app": "nexo", "version": __version__}
+    # Only identity and version strings: no credentials, paths or tokens.
+    assert status == 200 and health == {"app": "nexo", "version": __version__, "installed": __version__}
 
 
 def test_running_server_keeps_matching_frontend_when_source_changes(monkeypatch):

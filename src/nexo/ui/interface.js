@@ -427,7 +427,7 @@ function renderLibraryDetail() {
 // there are and the live state of each; clicking one opens its full panel.
 let workItems = [], workSummary = null, workCoord = { claims: [], messages: [] }, selectedWork = null;
 const WORK_STATE_CLASS = (s) => s === "editing" || s === "starting" || /^working|reviewing|checking|queued/.test(s) ? "s-run pulse"
-  : s === "ready to merge" || s === "awaiting approval" ? "s-wait" : /^idle/.test(s) ? "s-idle" : s === "missing" ? "s-bad" : "s-idle";
+  : s === "ready to merge" || s === "awaiting approval" ? "s-ok" : s === "in review" ? "s-wait" : /^idle/.test(s) ? "s-idle" : s === "missing" ? "s-bad" : "s-idle";
 
 async function loadWorkBoard() {
   const [data, coordData] = await Promise.all([api("/api/workers"), api("/api/coord").catch(() => workCoord)]);
@@ -439,7 +439,7 @@ async function loadWorkBoard() {
   head.append(el("span", null, "Workers"), el("span", null, `${sm.total} total`));
   const chips = el("div", "work-summary");
   const chip = (n, text, cls) => { if (n) chips.append(el("span", "pill " + cls, `${n} ${text}`)); };
-  chip(sm.working, "working", "s-run"); chip(sm.idle, "idle", "s-idle"); chip(sm.ready, "ready", "s-wait"); chip(sm.overlaps, "⚠ overlap", "s-bad");
+  chip(sm.working, "working", "s-run"); chip(sm.idle, "idle", "s-idle"); chip(sm.review, "in review", "s-wait"); chip(sm.ready, "ready", "s-ok"); chip(sm.overlaps, "⚠ overlap", "s-bad");
   box.append(head, chips);
   for (const item of workItems) {
     const st = item.activity.state;
@@ -456,6 +456,11 @@ async function loadWorkBoard() {
     if (item.conflicts.length) meta.append(" ", el("span", "work-warn", "⚠ overlap"));
     text.append(meta);
     row.append(logo(item.agent, "sm"), text, el("span", "pill " + WORK_STATE_CLASS(st), st));
+    if (item.readiness) {
+      const r = item.readiness;
+      const pill = el("span", "pill " + (r.ready ? "s-ok" : "s-bad"), r.already_merged ? "merged ✓" : r.ready ? "ready ✓" : "blocked");
+      pill.title = r.summary; row.append(pill);
+    }
     row.title = `${NAMES[item.agent] || item.agent} · ${item.branch}`;
     row.onclick = () => item.kind === "task" ? (selectedWork = null, select(item.id.replace("task:", ""))) : openWorkItem(item.id);
     box.append(row);
@@ -502,22 +507,35 @@ function renderWorkPanel(item) {
       `⚠ Also being changed by ${NAMES[c.agent] || c.agent} ("${c.intent}"): ${c.files.join(", ")}. Merge one first, then have the other rebase.`));
   }
 
+  box.append(readinessCard(item));
   const acts = el("div", "library-actions");
-  const button = (text, cls, fn) => { const b = el("button", "btn " + cls, text); b.onclick = fn; acts.append(b); };
+  const button = (text, cls, fn, disabled) => { const b = el("button", "btn " + cls, text); b.onclick = fn; b.disabled = !!disabled; acts.append(b); return b; };
+  const result = el("div", "merge-result");
   const run = async (action, confirmText) => {
     if (confirmText && !confirm(confirmText)) return;
+    result.className = "merge-result busy"; result.textContent = { merge: "Merging…", reopen: "Sending back…", abandon: "Removing…" }[action] || "Working…";
     try {
       await post(`/api/work/${item.id}/${action}`); toast(`${action} done`);
       if (action !== "reopen") selectedWork = null;
+      delete workReadiness[item.id];
       await loadWorkBoard();
       if (!selectedWork) renderDetail();
-    } catch (e) { toast(e.message); }
+    } catch (e) {
+      // Keep the error in the panel (not only a toast) and re-check readiness.
+      result.className = "merge-result err"; result.textContent = e.message; delete workReadiness[item.id];
+    }
   };
-  if (item.status === "submitted") button(`Merge into ${item.base}`, "ok", () => run("merge"));
+  const rd = workReadiness[item.id];
+  if (item.status === "submitted") {
+    const label = rd && rd.data && rd.data.already_merged ? "Close (already merged)" : `Merge into ${item.base}`;
+    const blocked = rd && rd.data && !rd.data.ready;
+    const b = button(label, "ok", () => run("merge"), blocked);
+    if (blocked) b.title = "Fix the blockers in the checklist above first";
+  }
   button("Open in Workspace", "", async () => { setView("workspace"); try { await openWorkspaceTarget({ repo: item.worktree }); } catch (e) { toast(e.message); } });
   if (item.status === "submitted") button("Send back", "", () => run("reopen"));
   button("Abandon", "bad", () => run("abandon", `Abandon this work? The worktree and branch ${item.branch} are deleted and its changes are lost.`));
-  box.append(acts);
+  box.append(acts, result);
 
   const hot = new Set(item.conflicts.flatMap(c => c.files));
   box.append(el("h5", "sec", `Files changed (${act.numstat.length || item.files.length}) · click a file for its diff`));
@@ -645,4 +663,87 @@ function fileDetail(item, file, isHot) {
     if (d.truncated) wrap.append(el("div", "muted", "Diff truncated: open the file to see all of it."));
   }
   return wrap;
+}
+
+// ---------------------------------------------------------------- merge readiness (live checklist)
+// Like Conductor's Checks tab: before merging, show what is ready and what blocks,
+// with one-click fixes (rebase onto main, ask the agent to fix). Rechecked every 10 s
+// while the panel is open, and immediately after any action.
+const workReadiness = {};   // work id -> { at, data } | { at, loading }
+const READY_ICON = { ok: "✓", warn: "⚠", fail: "✕" };
+
+function readinessCard(item) {
+  const card = el("div", "readiness");
+  const entry = workReadiness[item.id];
+  if (!entry || (Date.now() - entry.at > 10000 && !entry.loading)) {
+    workReadiness[item.id] = { ...(entry || {}), at: Date.now(), loading: true };
+    api(`/api/work/${item.id}/readiness`)
+      .then(data => { workReadiness[item.id] = { at: Date.now(), data }; if (selectedWork === item.id) renderWorkPanel(workItems.find(w => w.id === item.id) || item); })
+      .catch(e => { workReadiness[item.id] = { at: Date.now(), data: { ready: false, summary: e.message, checks: [] } }; });
+  }
+  const data = (workReadiness[item.id] || {}).data;
+  const head = el("div", "readiness-head");
+  head.append(el("b", null, "Merge readiness"));
+  if (!data) { head.append(el("span", "muted pulse", "checking…")); card.append(head); return card; }
+  head.append(el("span", "pill " + (data.ready ? "s-ok" : data.checks.some(c => c.state === "fail") ? "s-bad" : "s-wait"), data.summary));
+  const recheck = el("button", "btn sm ghost", "Re-check");
+  recheck.onclick = () => { delete workReadiness[item.id]; renderWorkPanel(item); };
+  head.append(recheck);
+  card.append(head);
+  const note = el("div", "readiness-note");
+  for (const c of data.checks) {
+    const row = el("div", "readiness-row " + c.state);
+    row.append(el("span", "ri", READY_ICON[c.state] || "·"), el("span", "rl", c.label));
+    if (c.detail) row.append(el("span", "rd", c.detail));
+    const acts = el("span", "ra");
+    if (c.action === "rebase") {
+      const rb = el("button", "btn sm", `Rebase onto ${item.base}`);
+      rb.onclick = async () => {
+        rb.disabled = true; note.textContent = "Rebasing…";
+        try {
+          const r = await post(`/api/work/${item.id}/rebase`, {});
+          note.textContent = r.message + (r.conflicts && r.conflicts.length ? ` Conflicting: ${r.conflicts.join(", ")}` : "");
+          note.className = "readiness-note " + (r.ok ? "ok" : "err");
+        } catch (e) { note.textContent = e.message; note.className = "readiness-note err"; }
+        delete workReadiness[item.id]; loadWorkBoard().catch(() => {});
+      };
+      acts.append(rb);
+    }
+    if (c.action === "rebase" || c.action === "ask_commit") {
+      const ask = el("button", "btn sm ghost", `Ask ${NAMES[item.agent] || item.agent} to fix`);
+      ask.onclick = async () => {
+        try {
+          await post(`/api/work/${item.id}/ask`, { problem: c.action, detail: c.detail });
+          note.textContent = `Message sent to ${NAMES[item.agent] || item.agent}; the work goes back to "working" until it resubmits.`;
+          note.className = "readiness-note ok"; delete workReadiness[item.id]; loadWorkBoard().catch(() => {});
+        } catch (e) { note.textContent = e.message; note.className = "readiness-note err"; }
+      };
+      acts.append(ask);
+    }
+    if (acts.children.length) row.append(acts);
+    card.append(row);
+  }
+  card.append(note);
+  return card;
+}
+
+// ---------------------------------------------------------------- "Nexo was updated" banner
+// After a merge changes Nexo's own code, the running app still has the old code in
+// memory until it restarts. Compare the running version with the one on disk.
+async function checkForUpdate() {
+  try {
+    const h = await api("/api/health");
+    let bar = document.getElementById("updateBanner");
+    if (h.installed && h.installed !== h.version) {
+      if (!bar) {
+        bar = el("div", "update-banner"); bar.id = "updateBanner";
+        document.body.insertBefore(bar, document.body.firstChild);
+      }
+      bar.textContent = `Nexo was updated to ${h.installed} (this window runs ${h.version}). Close and reopen Nexo to load the new version.`;
+    } else if (bar) bar.remove();
+  } catch (e) { /* server restarting */ }
+}
+// Only in a real page: tests load this file in Node, where a timer would keep the process alive.
+if (typeof window !== "undefined" && typeof document !== "undefined" && document.body) {
+  setTimeout(() => { checkForUpdate(); setInterval(checkForUpdate, 30000); }, 4000);
 }

@@ -22,7 +22,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import advisor, agents, availability, bench, config, connections, context, gitops, graph, insights, navigation, planner, roles, store, terminals, usage, work, workspace
-from . import coord, review
+from . import coord, mergeflow, review
 from . import __version__
 
 TOKEN = secrets.token_urlsafe(24)
@@ -30,6 +30,7 @@ MAX_LOG_CHARS = 40_000
 MAX_DIFF_CHARS = 200_000
 TASK_PATH = re.compile(r"^/api/tasks/([0-9a-f]{4,32})(?:/(approve|reject|revise))?$")
 WORK_REVIEW = re.compile(r"^/api/work/([0-9a-f]{8})/(diff|summary)$")
+WORK_FLOW = re.compile(r"^/api/work/([0-9a-f]{8})/(readiness|rebase|ask)$")
 WORK_PATH = re.compile(r"^/api/work/([0-9a-f]{8})/(merge|abandon|reopen)$")
 CUSTOM_DELETE = re.compile(r"^/api/custom-agents/([a-z][a-z0-9-]{1,24})/delete$")
 DELETE_PATH = re.compile(r"^/api/(mcp|secrets)/([a-z0-9][a-z0-9_-]{0,40})/delete$")
@@ -201,7 +202,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(HTTPStatus.FORBIDDEN, "Host not allowed")
         path = self.path.split("?", 1)[0]
         if path == "/api/health":
-            return self._json(200, {"app": "nexo", "version": __version__})
+            return self._json(200, {"app": "nexo", "version": __version__, "installed": _installed_version()})
         if path == "/":
             html = self._asset("ui/index.html").decode("utf-8")
             return self._send(200, html.replace("__NEXO_TOKEN__", TOKEN).encode("utf-8"), "text/html; charset=utf-8")
@@ -270,8 +271,27 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, review.cached_summary(work_review.group(1)) or {})
             except (ValueError, gitops.GitError) as exc:
                 return self._error(400, str(exc))
+        flow = WORK_FLOW.match(path)
+        if flow and flow.group(2) == "readiness":
+            try:
+                return self._json(200, mergeflow.readiness(flow.group(1)))
+            except (ValueError, gitops.GitError) as exc:
+                return self._error(400, str(exc))
         if path == "/api/workers":
-            return self._json(200, work.workers((query.get("repo") or [None])[0]))
+            data = work.workers((query.get("repo") or [None])[0])
+            for item in data["workers"]:
+                if item.get("kind") == "work" and item["status"] == "submitted":
+                    try:
+                        r = mergeflow.cached_readiness(item)
+                        item["readiness"] = {"ready": r["ready"], "summary": r["summary"], "already_merged": r.get("already_merged")}
+                        # "ready to merge" only when the checklist passes; otherwise it is in review.
+                        item["activity"]["state"] = "ready to merge" if r["ready"] else "in review"
+                    except (ValueError, gitops.GitError):
+                        item["activity"]["state"] = "in review"
+            states = [w["activity"]["state"] for w in data["workers"]]
+            data["summary"]["ready"] = sum(1 for st in states if st in ("ready to merge", "awaiting approval"))
+            data["summary"]["review"] = sum(1 for st in states if st == "in review")
+            return self._json(200, data)
         if path == "/api/coord":
             return self._json(200, coord.overview())
         if path == "/api/work":
@@ -369,6 +389,11 @@ class Handler(BaseHTTPRequestHandler):
             summary = WORK_REVIEW.match(path)
             if summary and summary.group(2) == "summary":
                 return self._json(200, review.summarize(summary.group(1)))
+            flow = WORK_FLOW.match(path)
+            if flow and flow.group(2) == "rebase":
+                return self._json(200, mergeflow.rebase(flow.group(1)))
+            if flow and flow.group(2) == "ask":
+                return self._json(200, mergeflow.ask_agent(flow.group(1), body.get("problem", ""), body.get("detail", "")))
             work_action = WORK_PATH.match(path)
             if work_action:
                 fn = {"merge": work.merge, "abandon": work.abandon, "reopen": work.reopen}[work_action.group(2)]
@@ -439,6 +464,15 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, gitops.GitError, OSError, EOFError) as exc:
             return self._error(400, str(exc))
         return self._error(404, "Not found")
+
+
+def _installed_version() -> str:
+    """Version of the code on disk. Differs from __version__ after an update until Nexo restarts."""
+    try:
+        text = (Path(__file__).with_name("__init__.py")).read_text(encoding="utf-8")
+        return re.search(r'__version__\s*=\s*"([^"]+)"', text).group(1)
+    except (OSError, AttributeError):
+        return __version__
 
 
 class Server(ThreadingHTTPServer):
