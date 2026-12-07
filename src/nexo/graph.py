@@ -564,6 +564,7 @@ def create(
     group_id: str | None = None,
     advice: dict | None = None,
     plan: dict | None = None,
+    objective_id: str | None = None,
 ) -> str:
     """Validate inputs and register a queued task. Returns its id.
 
@@ -579,6 +580,9 @@ def create(
     if options.get("permission") and options["permission"] not in agents.PERMISSIONS:
         raise ValueError(f"Unknown permission '{options['permission']}'")
     repo = gitops.repo_root(Path(repo))
+    if objective_id:
+        from . import objectives
+        objectives.validate_repo(objective_id, str(repo))
     base = base or gitops.current_branch(repo)
     gitops.git("rev-parse", "--verify", base, cwd=repo)  # fail early on a bad branch
     task_id = store.new_id()
@@ -587,7 +591,7 @@ def create(
         worktree=str(config.worktrees_dir() / f"{repo.name}-{task_id}"),
         agent=agent, reviewer=reviewer, title=(title or "").strip() or None,
         model=model or None, reviewer_model=reviewer_model or None,
-        options=json.dumps(options), group_id=group_id,
+        options=json.dumps(options), group_id=group_id, objective_id=objective_id,
     )
     _record_creation(task_id, task, agent, reviewer, model, options, advice, plan)
     return task_id

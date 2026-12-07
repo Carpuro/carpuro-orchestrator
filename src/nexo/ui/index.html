@@ -778,6 +778,8 @@
           </div>
         </div>
         <input id="cRepoCustom" placeholder="Or paste a path: C:\…\repo" style="margin-top:6px" hidden>
+        <label for="cObjective">Objective <small>(optional)</small></label>
+        <select id="cObjective"><option value="">Unplanned</option></select>
 
         <div class="lbl">Workers <small>· pick several to run the same task in parallel and compare</small></div>
         <div class="cards" id="cWorkers"></div>
@@ -1225,6 +1227,7 @@ function renderDetail() {
   const chips = el("div", "chips");
   const chip = (t) => chips.append(el("span", "chip", t));
   chip(`repo ${d.repo.split(/[\\/]/).pop()}`);
+  if (d.objective) chip(`objective: ${d.objective.title}`);
   if (d.rounds) chip(`round ${d.rounds} of ${o.max_rounds || 3}`);
   if (d.worker_seconds) chip(`worker time ${dur(d.worker_seconds)}`);
   if (o.effort) chip(`effort ${o.effort}`);
@@ -1406,7 +1409,7 @@ async function refresh() {
   try {
   loadAgents().catch(() => {});
   if (view === "tasks" && typeof loadWorkBoard === "function") loadWorkBoard().catch(() => {});
-  try { tasks = await api("/api/tasks"); renderList(); } catch (e) { toast("Server unreachable: " + e.message); return; }
+  try { tasks = await api("/api/tasks"); await loadObjectiveData(); renderList(); } catch (e) { toast("Server unreachable: " + e.message); return; }
   const cur = tasks.find(t => t.id === selected);
   if (cur && (!detail || detail.updated_at !== cur.updated_at || detail.running !== cur.running || !FINAL.has(cur.status) || cur.status === "merge_failed")) await loadDetail();
   if (view === "models") pollBoard();
@@ -1592,6 +1595,7 @@ async function openComposer() {
     [models, rolesCfg] = await Promise.all([api("/api/models"), api("/api/roles")]);
     board = board || await api("/api/scoreboard").catch(() => null);
     const repos = await api("/api/repos");
+    await loadObjectiveData();
     const sel = $("cRepo"); const prev = sel.value; sel.replaceChildren();
     if (repos.recent.length) {
       const g = document.createElement("optgroup"); g.label = "Recent";
@@ -1606,6 +1610,7 @@ async function openComposer() {
     sel.value = prev && [...sel.options].some(o => o.value === prev) ? prev : "";
     $("cRepoCustom").hidden = sel.value !== "__custom";
     await loadBranches();
+    prefillProject();
   } catch (e) { $("cErr").textContent = e.message; }
 
   if (!Object.keys(composer.workers).length && rolesCfg) {
@@ -1634,8 +1639,8 @@ function initComposer() {
   for (const b of $("cPerm").querySelectorAll("button")) {
     b.onclick = () => { composer.perm = b.dataset.v; for (const x of $("cPerm").children) x.classList.toggle("on", x === b); scheduleAdvice(); };
   }
-  $("cRepo").onchange = async () => { $("cRepoCustom").hidden = $("cRepo").value !== "__custom"; await loadBranches(); scheduleAdvice({ ai: true }); };
-  $("cRepoCustom").onchange = async () => { await loadBranches(); scheduleAdvice({ ai: true }); };
+  $("cRepo").onchange = async () => { $("cRepoCustom").hidden = $("cRepo").value !== "__custom"; prefillProject(); await loadBranches(); scheduleAdvice({ ai: true }); };
+  $("cRepoCustom").onchange = async () => { prefillProject(); await loadBranches(); scheduleAdvice({ ai: true }); };
   $("cBase").onchange = () => scheduleAdvice();
   for (const id of ["cCheck", "cAutoMerge"]) $(id).oninput = updateSummary;
   for (const id of ["cRounds", "cTimeout", "cAutoFix"]) $(id).oninput = () => scheduleAdvice();
@@ -1673,6 +1678,7 @@ function initComposer() {
       const res = await post("/api/tasks", {
         title: $("cTitle").value.trim(), task: $("cTask").value, repo: repoValue(), base: $("cBase").value,
         workers, reviewer: composer.reviewer, reviewer_model: composer.reviewerOpts.model,
+        objective_id: $("cObjective").value || null,
         advice: adviceSnapshot(),
         plan: composer.planUndo == null ? null : { original: composer.planUndo, planner: composer.planner, task: $("cTask").value },
         options: {
