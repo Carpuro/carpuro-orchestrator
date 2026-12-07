@@ -41,15 +41,6 @@
   }
   .brand { font-family: var(--mono); font-weight: 600; letter-spacing: .02em; }
   .brand span { color: var(--ink-3); font-weight: 400; }
-  /* ---------- sidebar navigation ---------- */
-  .app-shell { flex: 1; min-height: 0; display: flex; }
-  .app-views { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-  .sidebar { width: 232px; flex: none; display: flex; flex-direction: column; gap: 6px; overflow: auto;
-    padding: 10px 10px 16px; background: var(--panel); border-right: 1px solid var(--line); transition: width .15s; }
-  .side-toggle { align-self: flex-end; border: 0; background: transparent; color: var(--ink-3); cursor: pointer;
-    border-radius: 6px; padding: 2px 8px; font-size: 14px; }
-  .side-toggle:hover { background: var(--panel-2); color: var(--ink); }
-  nav { display: block; }
   nav button { border: 0; background: transparent; padding: 4px 12px; border-radius: 7px; cursor: pointer; color: var(--ink-2); }
   nav button.on { background: var(--panel); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
   .app-menu { position: relative; }
@@ -58,19 +49,46 @@
   .app-menu summary:focus-visible { outline: 2px solid var(--accent); }
   .menu-panel { position: static; width: auto; padding: 0; background: transparent; border: 0; box-shadow: none; }
   .menu-panel input { width: 100%; margin-bottom: 8px; }
-  .menu-panel button { display: block; text-align: left; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px;
-    background: transparent; color: var(--ink-2); cursor: pointer; margin-bottom: 1px; }
-  .menu-panel button.on { background: var(--accent-bg); color: var(--accent); font-weight: 600; }
-  .menu-panel button.on .nav-icon { color: var(--accent); }
-  .sidebar .menu-panel button small { display: none; }
-  #workspaceShortcut { display: none !important; }  /* the sidebar lists Workspace already */
-  .sidebar.collapsed { width: 58px; padding: 10px 6px; }
-  .sidebar.collapsed .side-toggle { align-self: center; }
-  .sidebar.collapsed #menuSearch, .sidebar.collapsed .menu-group, .sidebar.collapsed .menu-customize { display: none; }
-  .sidebar.collapsed .menu-panel button { font-size: 0; padding: 9px 0; display: flex; justify-content: center; }
-  .sidebar.collapsed .menu-panel button .nav-icon { width: 19px; height: 19px; }
   .menu-panel button:hover { background: var(--panel-2); }
   .menu-panel button small { display: block; color: var(--ink-2); font-size: 11px; margin-top: 2px; font-weight: 400; }
+  /* ---------- top bar with horizontal tabs (GitHub / Vercel style) ---------- */
+  header { flex-wrap: nowrap; padding: 0 16px; gap: 18px; min-height: 52px; }
+  .brand { font-size: 15px; padding-right: 4px; }
+  nav { display: flex; align-self: stretch; min-width: 0; }
+  .app-menu { display: flex; align-items: stretch; }
+  .menu-panel { position: static; display: flex; align-items: stretch; width: auto; padding: 0; background: transparent; border: 0; box-shadow: none; }
+  #menuLinks { display: flex; align-items: stretch; gap: 2px; overflow-x: auto; scrollbar-width: none; }
+  #menuSearch, .menu-group, #menuNewTask, #menuTerminal, #menuAddAgent, #workspaceShortcut { display: none !important; }
+  .menu-panel button { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; width: auto; padding: 0 11px;
+    border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--ink-2);
+    cursor: pointer; font-size: 13.5px; margin: 0; }
+  .menu-panel button small { display: none; }
+  .menu-panel button:hover { color: var(--ink); background: transparent; }
+  .menu-panel button.on { color: var(--ink); font-weight: 600; border-bottom-color: var(--accent); }
+  .menu-panel button.on .nav-icon { color: var(--accent); }
+  .menu-panel .menu-customize { border: 0 !important; border-bottom: 2px solid transparent !important; margin: 0; padding: 0 8px;
+    font-size: 0; color: var(--ink-3); }
+  .menu-panel .menu-customize::before { content: "⚙"; font-size: 15px; }
+  .menu-panel .menu-customize:hover { color: var(--accent); }
+  /* compact agent chips */
+  header .agents { order: 0; flex-basis: auto; flex-wrap: nowrap; gap: 6px; padding: 0; overflow-x: auto; scrollbar-width: none; }
+  .agent-chip { display: inline-flex; align-items: center; gap: 7px; padding: 4px 10px 4px 5px; border-radius: 999px;
+    border: 1px solid var(--line); background: var(--panel-2); cursor: pointer; white-space: nowrap; font-size: 12.5px; color: var(--ink); }
+  .agent-chip:hover { border-color: var(--ink-3); }
+  .agent-chip .logo { width: 22px; height: 22px; border-radius: 999px; }
+  .agent-chip .logo img { width: 14px; height: 14px; }
+  .agent-chip .logo .dot { width: 8px; height: 8px; right: -2px; bottom: -2px; }
+  .agent-chip .pct { font-variant-numeric: tabular-nums; color: var(--ink-2); font-size: 11.5px; }
+  .agent-chip .pct.conserve { color: var(--warn); }
+  .agent-chip .pct.reserve, .agent-chip .pct.limited { color: var(--bad); font-weight: 600; }
+  .agent-chip.add { padding: 4px 11px; color: var(--ink-2); border-style: dashed; background: transparent; font-weight: 600; }
+  .agent-chip.add:hover { color: var(--accent); border-color: var(--accent); }
+  @media (max-width: 1100px) { .agent-chip .nm { display: none; } }
+  @media (max-width: 760px) {
+    header { flex-wrap: wrap; padding: 8px 12px; row-gap: 4px; }
+    nav { order: 5; flex-basis: 100%; }
+    .menu-panel button { padding: 8px 10px; }
+  }
   .nav-entry, #menuCurrent { display: inline-flex; align-items: center; gap: 8px; }
   .nav-icon { display: inline-flex; align-items: center; flex: none; width: 17px; height: 17px; color: var(--ink-2); vertical-align: middle; }
   .nav-icon svg { width: 100%; height: 100%; }
@@ -482,13 +500,6 @@
   .toast.show { opacity: .95; }
   kbd { font: 11px var(--mono); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; }
 
-  @media (max-width: 760px) {
-    .app-shell { flex-direction: column; }
-    .sidebar, .sidebar.collapsed { width: auto; flex-direction: row; align-items: center; overflow-x: auto; padding: 6px 8px;
-      border-right: 0; border-bottom: 1px solid var(--line); }
-    .side-toggle, #menuSearch, .menu-group, .menu-customize { display: none !important; }
-    #menuLinks { display: flex; gap: 2px; }
-    .menu-panel button, .sidebar.collapsed .menu-panel button { white-space: nowrap; width: auto; font-size: 13px; padding: 6px 10px; }
   }
   @media (max-width: 860px) {
     main { grid-template-columns: 1fr; height: auto; }
@@ -505,14 +516,7 @@
 </head>
 <body>
 <header>
-  <div class="brand">Nexo <span>/ agent orchestrator</span></div>
-  <div class="agents" id="agents"></div>
-  <div class="spacer"></div>
-  <button class="btn primary" id="newBtn" title="New task (N)">+ New task</button>
-</header>
-<div class="app-shell">
-<aside class="sidebar" id="sideNav" aria-label="Sidebar">
-  <button class="side-toggle" id="sideToggle" title="Collapse sidebar" aria-label="Collapse sidebar">«</button>
+  <div class="brand">Nexo</div>
   <nav aria-label="Main navigation">
     <div class="app-menu" id="appMenu">
       <span id="menuCurrent" hidden>Tasks</span>
@@ -535,8 +539,10 @@
     </div>
     <button id="workspaceShortcut" title="Open editor and terminals">&lt;/&gt; Workspace</button>
   </nav>
-</aside>
-<div class="app-views">
+  <div class="agents" id="agents"></div>
+  <div class="spacer"></div>
+  <button class="btn primary" id="newBtn" title="New task (N)">+ New task</button>
+</header>
 
 <section id="workspaceView" class="workbench" hidden aria-label="Code workspace">
   <div class="ws-toolbar">
@@ -745,8 +751,6 @@
     <button class="btn" id="navCancel">Cancel</button><button class="btn primary" id="navSave">Save navigation</button></div>
 </dialog>
 
-</div>
-</div>
 <div class="toast" id="toast"></div>
 
 <script src="/vendor/xterm.js"></script>
@@ -843,26 +847,31 @@ function recommended(role) {
 }
 
 /* ---------------- header agents ---------------- */
+// Short usage label for an agent chip: highest window %, or "limit" while rate-limited.
+function usageShort(name) {
+  const st = typeof usageData !== "undefined" && usageData && usageData.agents ? usageData.agents[name] : null;
+  if (!st) return { text: "", level: "", detail: "" };
+  if (st.level === "limited") return { text: "limit", level: "limited", detail: "usage limit reached" };
+  const windows = (st.windows || []).filter(w => typeof w.used === "number");
+  if (!windows.length) return { text: "", level: "", detail: "usage not reported" };
+  const top = windows.reduce((m, w) => (w.used > m.used ? w : m));
+  return { text: `${Math.round(top.used)}%`, level: st.level || "",
+           detail: windows.map(w => `${w.name} ${Math.round(w.used)}%`).join(", ") };
+}
+
 function renderAgents() {
   const box = $("agents"); box.replaceChildren();
   for (const name of AGENTS) {
     const a = agentInfo[name];
-    const b = el("button", "agent");
-    if (LOGOS[name]) {
-      const mark = el("img", "agent-watermark"); mark.src = name === "codex" ? "/logos/codex-watermark.svg" : LOGOS[name]; mark.alt = "";
-      mark.setAttribute("aria-hidden", "true"); b.append(mark);
-    }
-    const top = el("span", "agent-top"), txt = el("span");
-    const status = el("span", "st"); status.append(el("span", "dot a-" + agentState(a)), STATE_TEXT[agentState(a)]);
-    txt.append(el("span", "nm", NAMES[name]), status);
-    const arrow = el("span", "agent-chevron", "›"); arrow.setAttribute("aria-hidden", "true");
-    top.append(logo(name, "md"), txt, arrow);
-    b.append(top, usageBars(name));
-    b.title = a && a.auth_detail ? a.auth_detail : "";
+    const b = el("button", "agent-chip");
+    const short = usageShort(name);
+    b.append(logo(name, "sm", true), el("span", "nm", NAMES[name]));
+    if (short.text) b.append(el("span", "pct " + short.level, short.text));
+    b.title = [NAMES[name], STATE_TEXT[agentState(a)], short.detail, a && a.auth_detail].filter(Boolean).join(" · ");
     b.onclick = () => { openAgent = name; renderAgentDialog(); $("agentDlg").showModal(); };
     box.append(b);
   }
-  const add = el("button", "agent add"); add.append(el("span", "agent-add-icon", "+"), el("span", "agent-add-label", "Add agent"));
+  const add = el("button", "agent-chip add", "+");
   add.title = "Add another coding agent (Gemini, Copilot, Qwen, opencode…)";
   add.onclick = openAddAgent; box.append(add);
   if (openAgent && $("agentDlg").open) renderAgentDialog();
@@ -2322,22 +2331,6 @@ $("navModels").onclick = () => setView("models");
 $("navContext").onclick = () => setView("context");
 $("navConn").onclick = () => setView("connections");
 $("navWorkspace").onclick = $("workspaceShortcut").onclick = () => setView("workspace");
-(function sidebarCollapse() {
-  const side = $("sideNav"), btn = $("sideToggle");
-  const apply = (collapsed) => {
-    side.classList.toggle("collapsed", collapsed);
-    btn.textContent = collapsed ? "»" : "«";
-    btn.title = btn.ariaLabel = collapsed ? "Expand sidebar" : "Collapse sidebar";
-    for (const b of side.querySelectorAll(".menu-panel button")) {
-      const desc = b.querySelector("small");
-      b.title = collapsed ? (b.textContent || "").replace(desc ? desc.textContent : "", "").trim() : "";
-    }
-  };
-  let collapsed = false;
-  try { collapsed = localStorage.getItem("nexo.sidebar") === "collapsed"; } catch (e) {}
-  apply(collapsed);
-  btn.onclick = () => { collapsed = !collapsed; apply(collapsed); try { localStorage.setItem("nexo.sidebar", collapsed ? "collapsed" : "open"); } catch (e) {} };
-})();
 $("menuNewTask").onclick = () => { $("appMenu").open = false; openComposer(); };
 $("menuAddAgent").onclick = () => { $("appMenu").open = false; openAddAgent(); };
 $("menuTerminal").onclick = () => { setView("workspace"); newWorkspaceTerminal().catch(e => toast(e.message)); };
