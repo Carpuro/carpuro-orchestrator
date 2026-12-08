@@ -606,7 +606,7 @@ function objectiveItems(objective) {
   const tasksById = new Map(tasks.map(t => [t.id, t]));
   const liveById = new Map(workItems.map(w => [w.id, w]));
   const worksById = new Map([...historyWork, ...workItems.filter(w => w.kind !== "task")].map(w => [w.id, w]));
-  return [...objective.tasks.map(t => ({...liveById.get(t.id), ...t, ...tasksById.get(t.id), status:t.status, criterion_index:t.criterion_index, kind:"task", objective_id:objective.id})),
+  return [...objective.tasks.map(t => ({...liveById.get("task:" + t.id), ...t, ...tasksById.get(t.id), status:t.status, criterion_index:t.criterion_index, kind:"task", objective_id:objective.id})),
     ...objective.work.map(w => ({...w, ...worksById.get(w.id), status:w.status, kind:"work", objective_id:objective.id}))];
 }
 
@@ -988,7 +988,7 @@ function openWorkItem(id) {
 
 function renderWorkPanel(item) {
   const box = detailTarget(); box.replaceChildren();
-  const act = item.activity, st = act.state;
+  const act = item.activity || {state: item.status, commits: [], numstat: [], uncommitted: 0, last_change: null}, st = act.state;
   const head = el("div", "d-head");
   head.append(logo(item.agent, "md"), el("h2", null, item.intent), el("span", "id", item.id), el("span", "pill " + WORK_STATE_CLASS(st), st));
   box.append(head);
@@ -1010,7 +1010,7 @@ function renderWorkPanel(item) {
   if (act.reason) box.append(el("p", "muted", act.reason));
   box.append(workerControls(item));
   box.append(el("div", "path", item.worktree));
-  box.append(summaryBox(item));
+  box.append(summaryBox({...item, activity:act}));
 
   if (item.note) { box.append(el("h5", "sec", "Handoff")); box.append(el("div", "tasktext", item.note)); }
   for (const c of item.conflicts) {

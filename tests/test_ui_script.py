@@ -46,6 +46,8 @@ def test_objective_board_keeps_task_detail_inline_and_drafts_unstarted():
     interface = PAGE.with_name("interface.js").read_text(encoding="utf-8")
     workspace = "let selectedObjective" + interface.split("let selectedObjective", 1)[1].split("const repoName", 1)[0]
     header = "function stepState(task)" + html.split("function stepState(task)", 1)[1].split("function renderDetail()", 1)[0]
+    work_panel = "function renderWorkPanel(item)" + interface.split("function renderWorkPanel(item)", 1)[1].split("// ---------------------------------------------------------------- worker review", 1)[0]
+    work_summary = "function briefSummary(item)" + interface.split("function briefSummary(item)", 1)[1].split("async function requestSummary", 1)[0]
     script = r'''
 const assert=require('node:assert/strict');
 function el(tag, cls, text) { return {tag,cls,text:text || '',children:[],style:{},dataset:{},value:'',scrollTop:0,
@@ -63,10 +65,12 @@ const projectData=[{id:'p',name:'Project',repos:['/repo'],queue_enabled:false}];
 const objectiveData=[{id:'o',project_id:'p',title:'Objective',why:'Purpose',criteria:[{text:'Works',met:false}],
  tasks:[{id:'a',title:'First',task:'Spec',status:'backlog',criterion_index:0},{id:'b',title:'Second',task:'Other',status:'ready'}],work:[]}];
 const tasks=[],workItems=[],historyWork=[];
+const workReadiness={},workExpanded={},workSummaries={},workCoord={claims:[],messages:[]};
+const ago=()=> 'just now', workerControls=()=>el('div'), readinessCard=()=>el('div');
 async function loadDetail(){loads++;} function toast(){} async function refresh(){}
 async function post(url,body){posts.push({url,body});return {};}
 async function api(){return {drafts:[{criterion_index:0,title:'Draft',task:'CONTEXT MANIFEST\n- exact.js',estimate:'S',acceptance:'Works'}]};}
-''' + workspace + header + r'''
+''' + workspace + header + work_panel + work_summary + r'''
 (async()=>{
  selectedObjective='o'; renderObjectivePage();
  assert.ok($('objectiveMain')); assert.ok($('objectiveDetail'));
@@ -88,6 +92,26 @@ async function api(){return {drafts:[{criterion_index:0,title:'Draft',task:'CONT
  const text=walk(head).map(n=>n.text).join(' ');
  assert.match(text,/round 2\/3/); assert.match(text,/Fake is fixing it in round 2/);
  assert.match(text,/FAILED test_feature/); assert.match(text,/Details/);
+ // Worker snapshots use prefixed ids; preserve the task id and linked criterion.
+ workItems.push({id:'task:a',files:['feature.js'],activity:{state:'working',numstat:[{file:'feature.js',added:3,removed:1}]}});
+ const live=objectiveItems(objectiveData[0])[0];
+ assert.equal(live.id,'a'); assert.equal(live.criterion_index,0);
+ assert.deepEqual(live.files,['feature.js']); assert.equal(live.activity.numstat[0].added,3);
+ renderObjectivePage();
+ assert.match(walk(root).map(n=>n.text).join(' '),/1 files/);
+ // Historical work has no activity snapshot. Open both closed card columns,
+ // including the real summary renderer so its activity reads are covered too.
+ for (const status of ['merged','abandoned']) {
+   const closed={id:'closed-'+status,intent:'Historical work',status,agent:'fake',
+     files:[],conflicts:[],exists:false,repo:'/repo',base:'main',branch:'old'};
+   historyWork.push(closed); objectiveData[0].work.push({id:closed.id,status});
+   renderObjectivePage();
+   walk(root).find(n=>n.cls==='objective-card' && n.dataset.id===closed.id).onclick();
+   const panelText=walk($('objectiveDetail')).map(n=>n.text).join(' ');
+   assert.match(panelText,/Historical work/); assert.match(panelText,/0 commits/);
+   assert.match(panelText,new RegExp(status));
+   assert.equal(closed.activity,undefined);
+ }
 })().catch(e=>{console.error(e);process.exitCode=1;});
 '''
     proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
