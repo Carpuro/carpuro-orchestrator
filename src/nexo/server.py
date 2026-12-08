@@ -25,7 +25,7 @@ from . import advisor, agents, availability, bench, config, connections, context
 from . import coord, mergeflow, review
 from . import __version__
 from . import runtime, settings
-from . import projects, objectives
+from . import chat, projects, objectives
 
 TOKEN = secrets.token_urlsafe(24)
 MAX_LOG_CHARS = 40_000
@@ -40,8 +40,10 @@ FACT_PATH = re.compile(r"^/api/context/facts/([0-9a-f]{8})$")
 AGENT_PATH = re.compile(r"^/api/agents/([a-z0-9-]{1,32})/verify$")
 LOGO_PATH = re.compile(r"^/logos/([a-z0-9-]{1,40})\.svg$")
 TERMINAL_PATH = re.compile(r"^/api/terminals/([0-9a-f]{12})(?:/(input|resize|close))?$")
+CHAT_THREAD_PATH = re.compile(r"^/api/chat/threads/([0-9a-f]{4,32})(?:/(delete))?$")
 ASSETS = {"/workspace.js": ("ui/workspace.js", "text/javascript"),
           "/interface.js": ("ui/interface.js", "text/javascript"),
+          "/chat.js": ("ui/chat.js", "text/javascript"),
           "/vendor/xterm.js": ("ui/vendor/xterm.js", "text/javascript"),
           "/vendor/xterm.css": ("ui/vendor/xterm.css", "text/css")}
 STALE_SECONDS = 600
@@ -299,6 +301,12 @@ class Handler(BaseHTTPRequestHandler):
             })
         if path == "/api/roles":
             return self._json(200, roles.load())
+        if path == "/api/chat/threads":
+            return self._json(200, chat.list_threads())
+        chat_thread = CHAT_THREAD_PATH.match(path)
+        if chat_thread and not chat_thread.group(2):
+            result = chat.get_thread(chat_thread.group(1))
+            return self._json(200, result) if result else self._error(404, "Thread not found")
         if path == "/api/settings":
             return self._json(200, settings.load())
         if path == "/api/navigation":
@@ -532,6 +540,19 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/roles":
                 return self._json(200, roles.save(body.get("role"), body.get("agent"),
                                                   body.get("model", ""), body.get("effort", "")))
+            if path == "/api/chat/send":
+                return self._json(200, chat.send(
+                    body.get("thread_id") or None,
+                    body.get("text") or "",
+                    body.get("agent") or "auto",
+                    body.get("model") or "",
+                    body.get("effort") or "",
+                ))
+            chat_thread = CHAT_THREAD_PATH.match(path)
+            if chat_thread and chat_thread.group(2) == "delete":
+                if not chat.delete_thread(chat_thread.group(1)):
+                    return self._error(404, "Thread not found")
+                return self._json(200, {"deleted": chat_thread.group(1)})
             if path == "/api/bench":
                 candidates = body.get("candidates") or []
                 _ensure_available([c.get("agent") for c in candidates])
