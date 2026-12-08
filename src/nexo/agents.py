@@ -19,7 +19,7 @@ from .proc import HIDDEN
 CommandBuilder = Callable[..., tuple[list[str], str | None]]
 
 PERMISSIONS = ("edit", "auto")
-DISPLAY_NAMES = {"claude": "Claude Code", "codex": "Codex", "kimi": "Kimi"}
+DISPLAY_NAMES = {"claude": "Claude Code", "codex": "Codex", "kimi": "Kimi", "antigravity": "Antigravity"}
 
 
 @dataclass(frozen=True)
@@ -106,6 +106,29 @@ def _kimi_models() -> list[str]:
     return _toml_values(Path.home() / ".kimi-code" / "config.toml", r'^\[models\."([^"]+)"\]')
 
 
+def _antigravity_opts(opts: dict | None) -> list[str]:
+    opts = opts or {}
+    args = []
+    if opts.get("model"):
+        args += ["--model", opts["model"]]
+    if opts.get("effort"):
+        args += ["--effort", opts["effort"]]
+    return args
+
+
+def _antigravity_worker(prompt: str, cwd: Path, opts: dict | None = None):
+    if (opts or {}).get("permission") == "auto":
+        mode_args = ["--mode", "auto", "--sandbox"]
+    else:
+        mode_args = ["--mode", "accept-edits"]
+    return ["agy", *mode_args, *_antigravity_opts(opts), "-p", prompt], None
+
+
+def _antigravity_reviewer(prompt: str, cwd: Path, opts: dict | None = None):
+    review_opts = {k: v for k, v in (opts or {}).items() if k != "permission"}
+    return ["agy", "--mode", "plan", *_antigravity_opts(review_opts), "-p", prompt], None
+
+
 def _toml_values(path: Path, pattern: str) -> list[str]:
     """Read model names from a CLI's own config (no TOML dependency needed)."""
     import re
@@ -125,11 +148,21 @@ AGENTS: dict[str, Agent] = {
                    efforts=("minimal", "low", "medium", "high", "xhigh"),
                    models=_codex_models),
     "kimi": Agent("kimi", "kimi", _kimi_worker, _kimi_reviewer, models=_kimi_models),
+    "antigravity": Agent(
+        "antigravity", "agy", _antigravity_worker, _antigravity_reviewer,
+        efforts=("low", "medium", "high", "xhigh", "max"),
+        models=lambda: [
+            "gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-neon-low",
+            "gemini-4-hydrogen-high", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-low",
+            "gemini-4-carbon-high", "gemini-4-carbon-medium",
+            "claude-opus-5-5-high", "claude-sonnet-5-5-high",
+        ],
+    ),
 }
 
 
-BUILTIN = ("claude", "codex", "kimi")
-LOGOS = {"claude": "claude-color", "codex": "codex-color", "kimi": "kimi-color"}
+BUILTIN = ("claude", "codex", "kimi", "antigravity")
+LOGOS = {"claude": "claude-color", "codex": "codex-color", "kimi": "kimi-color", "antigravity": "antigravity-color"}
 
 # ------------------------------------------------------------------ custom agents
 # Any headless coding CLI can be added from the dashboard. A spec is a command
@@ -390,6 +423,7 @@ def harness_info(name: str) -> dict:
         "claude": "Worker: acceptEdits; reviewer: plan mode. Shell execution needs the task's command permission.",
         "codex": "Worker: workspace-write sandbox; reviewer: read-only sandbox.",
         "kimi": "Prompt-mode CLI has no permission flags; reviewer restrictions are instructions only.",
+        "antigravity": "Worker: accept-edits (or auto + OS sandbox); reviewer: plan mode.",
     }
     return {"agent": name, "executable": agent.executable, "worker": worker, "reviewer": reviewer,
             "prompt_via": "stdin" if stdin is not None else "argument or file",

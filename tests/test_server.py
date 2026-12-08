@@ -128,7 +128,7 @@ def test_logos_are_public_svg(base_url):
 def test_agents_endpoint_reports_states(base_url):
     status, agents_list = call(base_url + "/api/agents")
     assert status == 200
-    assert {a["name"] for a in agents_list} == {"claude", "codex", "kimi"}
+    assert {a["name"] for a in agents_list} == {"claude", "codex", "kimi", "antigravity"}
     assert all("state" in a and "login_hint" in a for a in agents_list)
 
 
