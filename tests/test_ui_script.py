@@ -15,7 +15,8 @@ def test_update_banner_retry_discard_and_worker_actions():
     from nexo.proc import HIDDEN
     html = PAGE.read_text(encoding="utf-8")
     interface = PAGE.with_name("interface.js").read_text(encoding="utf-8")
-    assert not re.search(r"\b(?:alert|confirm|prompt)\(", html + interface)
+    chat_js = PAGE.with_name("chat.js").read_text(encoding="utf-8")
+    assert not re.search(r"\b(?:alert|confirm|prompt)\(", html + interface + chat_js)
     banner = "async function checkForUpdate()" + interface.split("async function checkForUpdate()", 1)[1].split("// Only in a real page:", 1)[0]
     recovery = "function taskRecoveryBox(d)" + html.split("function taskRecoveryBox(d)", 1)[1].split("function decisionBox(d)", 1)[0]
     workers = "function workerControls(item)" + interface.split("function workerControls(item)", 1)[1]
@@ -190,7 +191,7 @@ def test_page_script_parses():
     check = "const src = require('fs').readFileSync(0, 'utf8'); new Function(src);"
     proc = subprocess.run(["node", "-e", check], input=script, capture_output=True, text=True, encoding="utf-8")
     assert proc.returncode == 0, proc.stderr
-    for file in [PAGE.with_name("workspace.js"), PAGE.with_name("interface.js"), PAGE.parent / "vendor" / "xterm.js"]:
+    for file in [PAGE.with_name("workspace.js"), PAGE.with_name("interface.js"), PAGE.with_name("chat.js"), PAGE.parent / "vendor" / "xterm.js"]:
         proc = subprocess.run(["node", "-e", check], input=file.read_text(encoding="utf-8"), capture_output=True, text=True, encoding="utf-8")
         assert proc.returncode == 0, proc.stderr
 
@@ -380,6 +381,126 @@ assert.deepEqual(orderAgents(['claude', 'codex'], ['gone', 'codex', 'also-gone',
 assert.deepEqual(orderAgents(['claude', 'codex'], []), ['claude', 'codex']);
 assert.deepEqual(orderAgents(['claude', 'codex'], null), ['claude', 'codex']);
 '''
+    proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_chat_panel_picker_threads_and_plain_text():
+    from nexo.proc import HIDDEN
+
+    prelude = r'''
+const assert = require('node:assert/strict');
+const nodes = {}, storage = {};
+function el(tag, cls, text) {
+  return {tag, cls:cls || '', textContent:text || '', value:'', label:'', hidden:false, disabled:false,
+    scrollTop:0, scrollHeight:0, children:[], attrs:{},
+    classList:{classes:new Set(), toggle(c, on){if(on)this.classes.add(c);else this.classes.delete(c);}},
+    setAttribute(k, v){this.attrs[k]=v;}, focus(){},
+    append(...items){this.children.push(...items);},
+    replaceChildren(...items){this.children=items;}};
+}
+const $ = id => nodes[id] || (nodes[id] = el('div'));
+const localStorage = {getItem: k => storage[k] ?? null, setItem: (k, v) => { storage[k] = String(v); }};
+const AGENTS = ['claude', 'codex', 'kimi'];
+const NAMES = {claude:'Claude Code', codex:'Codex', kimi:'Kimi'};
+const modelLabel = m => m ? m.replace(/^kimi-code\//, '') : 'default';
+let models = {
+  claude: {models:['claude-sonnet-4-6', 'claude-haiku-4-5'], efforts:['low', 'medium', 'high']},
+  codex: {models:['o3'], efforts:['low', 'high']},
+  kimi: {models:['kimi-code/kimi-for-coding'], efforts:[]},
+};
+let rolesCfg = {advisor: {agent:'claude', model:'claude-haiku-4-5', effort:''}};
+let agentInfo = {claude:{state:'signed_out'}, codex:{state:'ready'}, kimi:{state:'ready'}};
+let usageData = {agents: {kimi:{level:'limited'}}};
+let threads = [], threadDetails = {}, sentBodies = [], deletedIds = [], gate = null;
+async function api(url, opts = {}) {
+  if (url === '/api/models') return models;
+  if (url === '/api/roles') return rolesCfg;
+  if (url === '/api/chat/threads') return threads;
+  if (url.startsWith('/api/chat/threads/')) return threadDetails[url.split('/').pop()];
+  if (url === '/api/chat/send') {
+    const body = JSON.parse(opts.body);
+    sentBodies.push(body);
+    if (gate) await gate;
+    const tid = body.thread_id || 'abcd1234';
+    const detail = {
+      id: tid, title: body.text.slice(0, 60), agent: body.agent, model: body.model, effort: body.effort,
+      messages: [
+        {id:'m1', role:'user', text:body.text},
+        {id:'m2', role:'assistant', text:'<b>safe plain text</b>\nline 2', agent:'codex', model:body.model || 'o3', seconds:1.2},
+      ],
+    };
+    threadDetails[tid] = detail;
+    threads = [{id:tid, title:detail.title, agent:detail.agent, model:detail.model, effort:detail.effort}];
+    return {thread_id:tid, reply:detail.messages[1].text};
+  }
+  throw new Error('Unexpected ' + url);
+}
+async function post(url, body) {
+  if (url.endsWith('/delete')) {
+    const id = url.split('/')[4];
+    deletedIds.push(id);
+    threads = threads.filter(t => t.id !== id);
+    delete threadDetails[id];
+    return {deleted:id};
+  }
+  return api(url, {method:'POST', body:JSON.stringify(body || {})});
+}
+'''
+    assertions = r'''
+(async()=>{
+  storage['nexo.chatOpen'] = '1';
+  $('chatPanel').hidden = true;
+  initChat();
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal($('chatPanel').hidden, false);
+  assert.equal($('chatToggle').attrs['aria-expanded'], 'true');
+
+  const picker = $('chatModel');
+  assert.equal(picker.children[0].value, 'auto');
+  assert.equal(picker.children[0].textContent, 'Auto (advisor: claude claude-haiku-4-5)');
+  assert.equal(picker.children[1].disabled, true);
+  assert.match(picker.children[1].children[0].textContent, /signed out/);
+  assert.equal(picker.children[2].disabled, false);
+  assert.equal(picker.children[2].children[0].value, 'codex::o3');
+  assert.equal(picker.children[3].disabled, true);
+  assert.match(picker.children[3].children[0].textContent, /limited/);
+  assert.equal($('chatEffort').hidden, true);
+
+  picker.value = 'codex::o3'; picker.onchange();
+  assert.equal($('chatEffort').hidden, false);
+  $('chatEffort').value = 'high'; $('chatEffort').onchange();
+
+  let release; gate = new Promise(r => { release = r; });
+  $('chatInput').value = 'Hello advisor';
+  const inflight = chatSendMessage();
+  const pendingBubble = $('chatMessages').children.at(-1).children[0];
+  assert.match(pendingBubble.textContent, /thinking\.\.\. \(codex o3 · \d+s\)/);
+  release();
+  await inflight;
+
+  assert.deepEqual(sentBodies[0], {thread_id:null, text:'Hello advisor', agent:'codex', model:'o3', effort:'high'});
+  assert.equal($('chatMessages').children[1].children[0].textContent, '<b>safe plain text</b>\nline 2');
+
+  $('chatNew').onclick();
+  picker.value = 'auto'; picker.onchange();
+  assert.equal($('chatEffort').hidden, true);
+  await chatSelectThread('abcd1234');
+  assert.equal(picker.value, 'codex::o3');
+  assert.equal($('chatEffort').hidden, false);
+  assert.equal($('chatEffort').value, 'high');
+
+  await chatDeleteCurrent();
+  assert.deepEqual(deletedIds, ['abcd1234']);
+  assert.equal($('chatDelete').hidden, true);
+
+  $('chatClose').onclick();
+  assert.equal($('chatPanel').hidden, true);
+  assert.equal(storage['nexo.chatOpen'], '0');
+})().catch(e=>{console.error(e);process.exitCode=1;});
+'''
+    script = prelude + PAGE.with_name("chat.js").read_text(encoding="utf-8") + assertions
     proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
     assert proc.returncode == 0, proc.stderr
 

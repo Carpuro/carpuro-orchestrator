@@ -658,6 +658,30 @@
 .trail-summary { flex: 1; min-width: 150px; }
 .trail-icon { width: 24px; text-align: center; }
 .trail-body { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.6; padding: 12px; }
+.app-shell { flex: 1; min-height: 0; display: flex; }
+.app-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+#chatToggle.on { border-color: var(--accent); background: var(--accent-bg); color: var(--accent); font-weight: 600; }
+.chat-panel { width: 380px; max-width: 100vw; flex: none; border-left: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+.chat-head { display: flex; align-items: center; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--line); flex: none; }
+.chat-head select { flex: 1; min-width: 0; padding: 4px 8px; font-size: 13px; }
+.chat-messages { flex: 1; min-height: 0; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; background: var(--bg); }
+.chat-empty { margin: auto; text-align: center; padding: 20px; }
+.chat-msg { display: flex; flex-direction: column; max-width: 88%; gap: 3px; }
+.chat-msg.user { align-self: flex-end; align-items: flex-end; }
+.chat-msg.assistant { align-self: flex-start; align-items: flex-start; }
+.chat-bubble { padding: 8px 11px; border-radius: 10px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.45; border: 1px solid var(--line); background: var(--panel); }
+.chat-msg.user .chat-bubble { background: var(--accent-bg); border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
+.chat-msg.pending .chat-bubble { color: var(--ink-2); font-style: italic; }
+.chat-meta { font-size: 11px; padding: 0 2px; }
+.chat-composer { padding: 10px 12px 12px; border-top: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; gap: 8px; flex: none; }
+.chat-composer .err:empty { display: none; }
+.chat-composer textarea { min-height: 62px; max-height: 180px; font-size: 13px; line-height: 1.45; }
+.chat-controls { display: flex; align-items: center; gap: 6px; }
+#chatModel { flex: 1; min-width: 0; padding: 5px 8px; font-size: 12.5px; }
+#chatEffort { width: auto; max-width: 115px; padding: 5px 8px; font-size: 12.5px; }
+@media (max-width: 860px) {
+  .chat-panel { position: fixed; top: 52px; right: 0; bottom: 0; z-index: 8; box-shadow: -4px 0 18px rgb(0 0 0 / .16); }
+}
 </style>
 </head>
 <body>
@@ -688,8 +712,11 @@
   <div class="agents" id="agents"></div>
   <div class="spacer"></div>
   <button class="btn primary" id="newBtn" title="New task (N)">+ New task</button>
+  <button class="btn" id="chatToggle" type="button" aria-expanded="false" aria-controls="chatPanel" title="Toggle Advisor chat">Chat</button>
 </header>
 
+<div class="app-shell">
+<div class="app-main">
 <section id="workspaceView" class="workbench" hidden aria-label="Code workspace">
   <div class="ws-toolbar">
     <b>Workspace</b>
@@ -753,6 +780,27 @@
     <aside class="ctx-side" id="ctxSide"><div class="empty">Click a node. Projects show the exact context agents receive.</div></aside>
   </div>
 </section>
+</div>
+
+<aside id="chatPanel" class="chat-panel" hidden aria-label="Advisor chat">
+  <div class="chat-head">
+    <select id="chatThreads" aria-label="Chat threads"><option value="">New chat</option></select>
+    <button type="button" class="btn sm" id="chatNew">New chat</button>
+    <button type="button" class="btn sm ghost" id="chatDelete" title="Delete thread" hidden>Delete</button>
+    <button type="button" class="btn sm ghost" id="chatClose" aria-label="Close chat" title="Close chat">✕</button>
+  </div>
+  <div id="chatMessages" class="chat-messages" role="log" aria-live="polite"></div>
+  <div class="chat-composer">
+    <div id="chatErr" class="err" role="status"></div>
+    <textarea id="chatInput" rows="3" placeholder="Ask Nexo's advisor… (Enter to send, Shift+Enter for new line)" aria-label="Message to advisor"></textarea>
+    <div class="chat-controls">
+      <select id="chatModel" aria-label="Chat model"></select>
+      <select id="chatEffort" aria-label="Model effort" hidden></select>
+      <button type="button" class="btn primary sm" id="chatSend">Send</button>
+    </div>
+  </div>
+</aside>
+</div>
 
 <!-- ======================= composer ======================= -->
 <dialog id="composer">
@@ -909,6 +957,7 @@
 <script src="/vendor/xterm.js"></script>
 <script src="/workspace.js"></script>
 <script src="/interface.js"></script>
+<script src="/chat.js"></script>
 <script>
 const TOKEN = "__NEXO_TOKEN__";
 const AGENTS = ["claude", "codex", "kimi", "antigravity"];  // replaced by /api/catalog at startup (custom agents included)
@@ -1172,6 +1221,7 @@ function renderAgents(focusName) {
   const sig = AGENTS.map(n => agentState(agentInfo[n])).join();
   if ($("composer").open && sig !== renderAgents.sig) { renderWorkerCards(); renderReviewerCards(); }
   renderAgents.sig = sig;
+  if (typeof refreshChatPicker === "function" && typeof chatOpen !== "undefined" && chatOpen) refreshChatPicker();
 }
 
 function fmtTime(iso) { return iso ? `${new Date(iso).toLocaleString()} (${ago(iso)})` : "never"; }
@@ -3017,6 +3067,7 @@ document.addEventListener("keydown", (e) => {
 initComposer();
 initWorkspace();
 initInterface();
+if (typeof initChat === "function") initChat();
 initContextCanvas();
 loadCatalog();
 // Direct links: #agents, #workspace … and #agents/<name> to open one agent.
