@@ -4,6 +4,8 @@
   the 5-hour session window and the weekly window, with reset times.
 - Codex records rate limits in its session logs (~/.codex/sessions/**/rollout-*.jsonl):
   primary (5-hour) and secondary (weekly) windows with used_percent and resets_at.
+- Antigravity reports quota with `agy usage` (an account query, no model call): Gemini and
+  "Claude and GPT" pools, each with 5-hour and weekly windows. Read at most every 5 minutes.
 - Kimi and custom agents expose nothing: Nexo shows its own run count and relies on
   detecting "limit reached" errors in their output.
 
@@ -15,6 +17,9 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -128,7 +133,50 @@ def _find(obj, key):
     return None
 
 
-READERS = {"claude": read_claude, "codex": read_codex}
+AGY_TTL_SECONDS = 300
+_agy_cache: dict = {"at": 0.0, "data": None}
+
+
+def parse_agy_usage(text: str) -> list[dict]:
+    """Lines like 'Gemini Models<TAB>Five Hour Limit Remaining<TAB>79%<TAB>2026-12-09T01:31:02Z'."""
+    windows = []
+    for line in text.splitlines():
+        parts = [p.strip() for p in line.split("\t")]
+        if len(parts) < 4 or not parts[2].endswith("%"):
+            continue
+        pool = "Gemini" if parts[0].lower().startswith("gemini") else "Claude/GPT"
+        span = "5-hour" if "five" in parts[1].lower() else "weekly" if "week" in parts[1].lower() else parts[1]
+        if parts[3].startswith("1970"):
+            continue  # pool not used yet: no window running
+        try:
+            used = 100.0 - float(parts[2].rstrip("%"))
+        except ValueError:
+            continue
+        windows.append({"name": f"{pool} {span}", "used": used, "resets_at": parts[3].replace("Z", "+00:00")})
+    return windows
+
+
+def read_antigravity() -> dict | None:
+    now = time.monotonic()
+    if _agy_cache["data"] is not None and now - _agy_cache["at"] < AGY_TTL_SECONDS:
+        return _agy_cache["data"]
+    exe = shutil.which("agy")
+    if not exe:
+        return None
+    from .proc import HIDDEN
+
+    try:
+        out = subprocess.run([exe, "usage"], capture_output=True, text=True, encoding="utf-8",
+                             errors="replace", timeout=10, **HIDDEN).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return _agy_cache["data"]
+    windows = parse_agy_usage(out)
+    data = {"source": "agy usage", "windows": windows, "as_of": _iso(_now())} if windows else None
+    _agy_cache.update(at=now, data=data)
+    return data
+
+
+READERS = {"claude": read_claude, "codex": read_codex, "antigravity": read_antigravity}
 
 
 # ------------------------------------------------------------------ limit errors
