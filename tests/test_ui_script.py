@@ -323,3 +323,21 @@ assert.equal(trailView(events).children.filter(n=>n.tag==='details')[1].open,tru
 '''
     proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
     assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_order_agents_keeps_saved_appends_new_and_drops_unknown():
+    from nexo.proc import HIDDEN
+
+    html = PAGE.read_text(encoding="utf-8")
+    fn = "function orderAgents(" + html.split("function orderAgents(", 1)[1].split("function loadAgentOrder(", 1)[0]
+    script = r'''
+const assert = require('node:assert/strict');
+''' + fn + r'''
+assert.deepEqual(orderAgents(['claude', 'codex', 'kimi'], ['kimi', 'claude']), ['kimi', 'claude', 'codex']);
+assert.deepEqual(orderAgents(['claude', 'codex'], ['gone', 'codex', 'also-gone', 'codex']), ['codex', 'claude']);
+assert.deepEqual(orderAgents(['claude', 'codex'], []), ['claude', 'codex']);
+assert.deepEqual(orderAgents(['claude', 'codex'], null), ['claude', 'codex']);
+'''
+    proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
+    assert proc.returncode == 0, proc.stderr

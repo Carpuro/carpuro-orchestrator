@@ -258,6 +258,13 @@
   }
   .agent:hover { border-color: var(--ink-3); box-shadow: 0 4px 16px rgb(0 0 0 / .07); }
   .agent:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .agent.dragging { opacity: .45; }
+  .agent.drop-before::after, .agent.drop-after::after {
+    content: ""; position: absolute; top: 8px; bottom: 8px; width: 2px;
+    border-radius: 2px; background: var(--accent); pointer-events: none;
+  }
+  .agent.drop-before::after { left: 0; }
+  .agent.drop-after::after { right: 0; }
   .agent-watermark { position: absolute; z-index: -1; pointer-events: none; user-select: none;
     width: 112px; height: 112px; object-fit: contain; right: -13px; bottom: -16px; opacity: .055; filter: grayscale(1); transform: rotate(-12deg); }
   @media (prefers-color-scheme: dark) { .agent-watermark { opacity: .065; filter: brightness(0) invert(1); } }
@@ -977,11 +984,43 @@ function usageShort(name) {
            detail: windows.map(w => `${w.name} ${Math.round(w.used)}%`).join(", ") };
 }
 
-function renderAgents() {
+const AGENT_ORDER_KEY = "nexo.agentOrder";
+let draggingAgent = null, suppressAgentClick = false;
+
+function orderAgents(names, saved) {
+  const list = Array.isArray(names) ? [...names] : [];
+  if (!Array.isArray(saved) || !saved.length) return list;
+  const known = new Set(list), seen = new Set(), ordered = [];
+  for (const name of saved) {
+    if (known.has(name) && !seen.has(name)) { ordered.push(name); seen.add(name); }
+  }
+  for (const name of list) {
+    if (!seen.has(name)) ordered.push(name);
+  }
+  return ordered;
+}
+
+function loadAgentOrder() {
+  try {
+    const raw = localStorage.getItem(AGENT_ORDER_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return Array.isArray(parsed) ? parsed : [];
+  } catch { return []; }
+}
+
+function saveAgentOrder(order) {
+  try { localStorage.setItem(AGENT_ORDER_KEY, JSON.stringify(order)); } catch {}
+}
+
+function renderAgents(focusName) {
   const box = $("agents"); box.replaceChildren();
-  for (const name of AGENTS) {
+  const ordered = orderAgents(AGENTS, loadAgentOrder());
+  const clearDrop = () => { for (const c of box.children) c.classList.remove("drop-before", "drop-after"); };
+  for (const name of ordered) {
     const a = agentInfo[name];
     const b = el("button", "agent");
+    b.draggable = true;
+    b.dataset.agent = name;
     if (LOGOS[name]) {
       const mark = el("img", "agent-watermark"); mark.src = name === "codex" ? "/logos/codex-watermark.svg" : LOGOS[name]; mark.alt = "";
       mark.setAttribute("aria-hidden", "true"); b.append(mark);
@@ -993,8 +1032,66 @@ function renderAgents() {
     top.append(logo(name, "md"), txt, arrow);
     b.append(top, usageBars(name));
     b.title = a && a.auth_detail ? a.auth_detail : "";
-    b.onclick = () => { openAgent = name; renderAgentDialog(); $("agentDlg").showModal(); };
+    b.onclick = () => {
+      if (suppressAgentClick) return;
+      openAgent = name; renderAgentDialog(); $("agentDlg").showModal();
+    };
+    b.ondragstart = (e) => {
+      draggingAgent = name;
+      suppressAgentClick = true;
+      b.classList.add("dragging");
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", name);
+      }
+    };
+    b.ondragend = () => {
+      draggingAgent = null;
+      b.classList.remove("dragging");
+      clearDrop();
+      setTimeout(() => { suppressAgentClick = false; }, 0);
+    };
+    b.ondragover = (e) => {
+      if (!draggingAgent || draggingAgent === name) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      const rect = b.getBoundingClientRect();
+      const after = e.clientX >= rect.left + rect.width / 2;
+      clearDrop();
+      b.classList.add(after ? "drop-after" : "drop-before");
+    };
+    b.ondragleave = (e) => {
+      if (!b.contains(e.relatedTarget)) b.classList.remove("drop-before", "drop-after");
+    };
+    b.ondrop = (e) => {
+      e.preventDefault();
+      const from = draggingAgent || (e.dataTransfer && e.dataTransfer.getData("text/plain"));
+      draggingAgent = null;
+      clearDrop();
+      setTimeout(() => { suppressAgentClick = false; }, 0);
+      if (!from || from === name) return;
+      const rect = b.getBoundingClientRect();
+      const after = e.clientX >= rect.left + rect.width / 2;
+      const next = ordered.filter(n => n !== from);
+      let idx = next.indexOf(name);
+      if (idx < 0) return;
+      if (after) idx += 1;
+      next.splice(idx, 0, from);
+      saveAgentOrder(next);
+      renderAgents();
+    };
+    b.onkeydown = (e) => {
+      if (!e.altKey || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
+      e.preventDefault();
+      const i = ordered.indexOf(name), j = i + (e.key === "ArrowLeft" ? -1 : 1);
+      if (i < 0 || j < 0 || j >= ordered.length) return;
+      const next = [...ordered];
+      [next[i], next[j]] = [next[j], next[i]];
+      saveAgentOrder(next);
+      renderAgents(name);
+    };
     box.append(b);
+    if (typeof focusName === "string" && name === focusName) b.focus();
   }
   const add = el("button", "agent add"); add.append(el("span", "agent-add-icon", "+"), el("span", "agent-add-label", "Add agent"));
   add.title = "Add another coding agent (Gemini, Copilot, Qwen, opencode…)";
