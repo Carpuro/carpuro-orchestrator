@@ -33,12 +33,18 @@ def test_antigravity_worker_and_reviewer_commands():
     assert stdin_auto is None
 
     argv_rev, stdin_rev = agent.reviewer("Review diff", Path("."), {"permission": "auto", "model": "gemini-4-hydrogen-medium"})
-    assert argv_rev == ["agy", "--mode", "plan", "--model", "gemini-4-hydrogen-medium", "-p", "Review diff"]
+    assert argv_rev == [
+        "agy", "--mode", "plan", "--sandbox", "--settings", agents.AGY_ALLOW_COMMANDS,
+        "--model", "gemini-4-hydrogen-medium", "-p", "Review diff",
+    ]
+    assert argv_rev[1:4] == ["--mode", "plan", "--sandbox"]
     assert stdin_rev is None
 
     at_limit = "a" * agents.AGY_INLINE_LIMIT
     argv_limit, stdin_limit = agent.reviewer(at_limit, Path("."), {})
-    assert argv_limit == ["agy", "--mode", "plan", "-p", at_limit]
+    assert argv_limit == [
+        "agy", "--mode", "plan", "--sandbox", "--settings", agents.AGY_ALLOW_COMMANDS, "-p", at_limit,
+    ]
     assert stdin_limit is None
 
 

@@ -157,7 +157,10 @@ def _antigravity_worker(prompt: str, cwd: Path, opts: dict | None = None):
 
 def _antigravity_reviewer(prompt: str, cwd: Path, opts: dict | None = None):
     review_opts = {k: v for k, v in (opts or {}).items() if k != "permission"}
-    return ["agy", "--mode", "plan", *_antigravity_opts(review_opts), *_antigravity_prompt_args(prompt)], None
+    return [
+        "agy", "--mode", "plan", "--sandbox", "--settings", AGY_ALLOW_COMMANDS,
+        *_antigravity_opts(review_opts), *_antigravity_prompt_args(prompt),
+    ], None
 
 
 def _toml_values(path: Path, pattern: str) -> list[str]:

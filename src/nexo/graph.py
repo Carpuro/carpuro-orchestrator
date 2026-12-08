@@ -57,7 +57,9 @@ Diff against {base}:
 {checks}
 Check correctness, scope (only what the task asked), obvious bugs and missing
 pieces. Judge the diff above: untracked caches or build/test artifacts in the
-working tree are not part of the change. Be concise. End your answer with exactly one line:
+working tree are not part of the change. Everything you need is in the diff
+above; do not run commands unless a fact cannot be checked from the diff, and
+never modify files. Be concise. End your answer with exactly one line:
 VERDICT: APPROVE
 or
 VERDICT: CHANGES
