@@ -382,3 +382,33 @@ assert.deepEqual(orderAgents(['claude', 'codex'], null), ['claude', 'codex']);
 '''
     proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
     assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_reset_countdown_and_agent_activity():
+    from nexo.proc import HIDDEN
+
+    html = PAGE.read_text(encoding="utf-8")
+    code = "function resetCountdown" + html.split("function resetCountdown", 1)[1].split("let agTab", 1)[0]
+    script = code + r'''
+const assert = require('node:assert/strict');
+const now = Date.parse('2026-01-10T12:00:00Z');
+assert.equal(resetCountdown('2026-01-10T15:12:30Z', now), 'resets in 3h 12m');
+assert.equal(resetCountdown('2026-01-10T12:20:00Z', now), 'resets in 20m');
+assert.equal(resetCountdown('2026-01-12T16:00:00Z', now), 'resets in 2d 4h');
+assert.equal(resetCountdown('2026-01-10T11:00:00Z', now), 'reset due');
+assert.equal(resetCountdown('', now), '');
+const mk = (i, agent, status, secs, day) => ({id: 't' + i, agent, status, worker_seconds: secs, rounds: 1,
+  created_at: `2026-01-${day}T10:00:00`, reviewer: 'codex'});
+const list = [mk(1, 'claude', 'merged', 100, '10'), mk(2, 'claude', 'failed', 200, '09'),
+  mk(3, 'claude', 'working', 0, '10'), mk(4, 'kimi', 'merged', 50, '10')];
+for (let i = 5; i < 17; i++) list.push(mk(i, 'claude', 'merged', 0, '01'));
+const a = agentActivity('claude', list, Date.parse('2026-01-10T18:00:00'));
+assert.equal(a.total, 15); assert.equal(a.running.length, 1); assert.equal(a.today, 2);
+assert.equal(a.avgSeconds, 150); assert.equal(a.last.length, 10);
+assert.equal(a.successRate, 13 / 14); assert.equal(a.last[0].id, 't1');
+const none = agentActivity('x', [], now);
+assert.equal(none.successRate, null); assert.equal(none.avgSeconds, null); assert.equal(none.total, 0);
+'''
+    proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
+    assert proc.returncode == 0, proc.stderr

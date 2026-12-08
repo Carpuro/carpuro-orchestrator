@@ -258,16 +258,37 @@
   }
   .agent:hover { border-color: var(--ink-3); box-shadow: 0 4px 16px rgb(0 0 0 / .07); }
   .agent:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-  .agent.dragging { opacity: .45; }
-  .agent.drop-before::after, .agent.drop-after::after {
-    content: ""; position: absolute; top: 8px; bottom: 8px; width: 2px;
-    border-radius: 2px; background: var(--accent); pointer-events: none;
+  .agent { touch-action: none; user-select: none; -webkit-user-select: none; }
+  .agent img { -webkit-user-drag: none; }
+  .agent.placeholder { border: 1px dashed var(--accent); background: var(--accent-bg); box-shadow: none; }
+  .agent.placeholder > * { opacity: .3; }
+  .agent-clone {
+    position: fixed; left: 0; top: 0; z-index: 9999; margin: 0; pointer-events: none; cursor: grabbing;
+    box-shadow: 0 18px 40px rgb(0 0 0 / .28), 0 4px 10px rgb(0 0 0 / .16); border-color: var(--accent);
+    will-change: transform;
   }
-  .agent.drop-before::after { left: 0; }
-  .agent.drop-after::after { right: 0; }
+  body.agent-dragging, body.agent-dragging * { cursor: grabbing !important; }
+  :root { --wm-opacity: .11; }
+  @media (prefers-color-scheme: dark) { :root { --wm-opacity: .15; } }
   .agent-watermark { position: absolute; z-index: -1; pointer-events: none; user-select: none;
-    width: 112px; height: 112px; object-fit: contain; right: -13px; bottom: -16px; opacity: .055; filter: grayscale(1); transform: rotate(-12deg); }
-  @media (prefers-color-scheme: dark) { .agent-watermark { opacity: .065; filter: brightness(0) invert(1); } }
+    width: 88px; height: 88px; object-fit: contain; right: 10px; bottom: 10px; opacity: var(--wm-opacity); }
+  @media (prefers-reduced-motion: reduce) { .agent, .agent-clone { transition: none !important; } }
+  #agentDlg { width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; }
+  #agentDlg .tabs { margin: 12px 0 14px; }
+  .ag-sec { margin: 0 0 14px; }
+  .ag-sec h4 { margin: 0 0 6px; font-size: 12px; color: var(--ink-3); text-transform: uppercase; letter-spacing: .04em; }
+  .ag-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin-bottom: 14px; }
+  .ag-stat { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: var(--panel-2); }
+  .ag-stat b { display: block; font-size: 18px; }
+  .ag-stat span { font-size: 11px; color: var(--ink-3); }
+  .ag-win { margin-bottom: 10px; }
+  .ag-win .progress { height: 6px; margin: 4px 0 2px; background: var(--line); }
+  .ag-win small, .ag-list small { color: var(--ink-3); }
+  .ag-list { display: flex; flex-direction: column; gap: 4px; }
+  .ag-list > div { display: flex; gap: 8px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--line); min-width: 0; }
+  .ag-list .ttl { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ag-role { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+  .ag-role select { max-width: 220px; }
   .agent-top { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; }
   .agent-top > span:nth-child(2) { min-width: 0; flex: 1; }
   .agent .nm { display: block; font-weight: 650; font-size: 14px; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -827,9 +848,11 @@
 </dialog>
 
 <!-- ======================= agent dialog ======================= -->
-<dialog id="agentDlg">
+<dialog id="agentDlg" aria-labelledby="agTitle">
   <div class="ag-head" id="agHead"></div>
-  <dl class="facts" id="agFacts"></dl>
+  <div class="tabs" id="agTabs" role="tablist"></div>
+  <div id="agBody"></div>
+  <dl class="facts" id="agFacts" hidden></dl>
   <div id="agHint"></div>
   <p class="small">“Test” sends a tiny live prompt (a few tokens). It is the only check that catches an expired login.</p>
   <div class="actions">
@@ -1013,17 +1036,102 @@ function saveAgentOrder(order) {
   try { localStorage.setItem(AGENT_ORDER_KEY, JSON.stringify(order)); } catch {}
 }
 
+const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+let agentDrag = null;
+
+// FLIP: run mutate() (a DOM reorder) and animate every card from its old spot to its new one.
+function flipCards(box, mutate) {
+  const cards = [...box.children];
+  const before = new Map(cards.map(c => [c, c.getBoundingClientRect()]));
+  mutate();
+  if (reducedMotion()) return;
+  const moved = [];
+  for (const c of cards) {
+    const a = before.get(c), r = c.getBoundingClientRect();
+    const dx = a.left - r.left, dy = a.top - r.top;
+    if (!dx && !dy) continue;
+    c.style.transition = "none"; c.style.transform = `translate(${dx}px, ${dy}px)`; moved.push(c);
+  }
+  if (!moved.length) return;
+  box.offsetWidth; // force reflow so the start position is committed
+  for (const c of moved) { c.style.transition = "transform 150ms ease"; c.style.transform = ""; }
+  setTimeout(() => { for (const c of moved) { c.style.transition = ""; c.style.transform = ""; } }, 190);
+}
+
+function startAgentPointer(e, b, box, name) {
+  if (e.button !== 0 || e.target.closest("a")) return;
+  const rect = b.getBoundingClientRect();
+  const st = agentDrag = { name, b, box, x0: e.clientX, y0: e.clientY, id: e.pointerId, active: false, clone: null,
+    offX: e.clientX - rect.left, offY: e.clientY - rect.top, w: rect.width, h: rect.height };
+  const place = (x, y, tilt) => {
+    st.clone.style.transform = `translate(${x - st.offX}px, ${y - st.offY}px)` + (tilt && !reducedMotion() ? " rotate(3deg) scale(1.03)" : "");
+  };
+  const begin = (ev) => {
+    st.active = true; suppressAgentClick = true;
+    st.clone = b.cloneNode(true); st.clone.classList.add("agent-clone"); st.clone.removeAttribute("title");
+    st.clone.style.width = st.w + "px"; st.clone.style.height = st.h + "px";
+    st.clone.setAttribute("aria-hidden", "true");
+    document.body.append(st.clone); document.body.classList.add("agent-dragging");
+    b.classList.add("placeholder"); place(ev.clientX, ev.clientY, true);
+  };
+  const move = (ev) => {
+    if (ev.pointerId !== st.id) return;
+    if (!st.active) {
+      if (Math.hypot(ev.clientX - st.x0, ev.clientY - st.y0) < 5) return;
+      begin(ev);
+    }
+    ev.preventDefault();
+    place(ev.clientX, ev.clientY, true);
+    const over = [...box.querySelectorAll(".agent[data-agent]")].find(c => {
+      if (c === b) return false;
+      const r = c.getBoundingClientRect();
+      return ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom;
+    });
+    if (!over) return;
+    const kids = [...box.children];
+    const after = kids.indexOf(b) < kids.indexOf(over);
+    flipCards(box, () => box.insertBefore(b, after ? over.nextSibling : over));
+  };
+  const finish = (ev, cancel) => {
+    if (ev && ev.pointerId !== st.id) return;
+    document.removeEventListener("pointermove", move);
+    document.removeEventListener("pointerup", up);
+    document.removeEventListener("pointercancel", cancelUp);
+    document.removeEventListener("keydown", esc);
+    agentDrag = null;
+    setTimeout(() => { suppressAgentClick = false; }, 0);
+    if (!st.active) return;
+    document.body.classList.remove("agent-dragging");
+    if (!cancel) saveAgentOrder([...box.querySelectorAll(".agent[data-agent]")].map(c => c.dataset.agent));
+    const done = () => { st.clone.remove(); b.classList.remove("placeholder"); if (cancel || renderAgents.pending) { renderAgents.pending = false; renderAgents(); } };
+    if (reducedMotion() || cancel) { done(); return; }
+    const r = b.getBoundingClientRect();
+    st.clone.style.transition = "transform 150ms ease, box-shadow 150ms ease";
+    st.clone.style.transform = `translate(${r.left}px, ${r.top}px)`;
+    st.clone.style.boxShadow = "none";
+    setTimeout(done, 170);
+  };
+  const up = (ev) => finish(ev, false);
+  const cancelUp = (ev) => finish(ev, true);
+  const esc = (ev) => { if (ev.key === "Escape" && st.active) finish(null, true); };
+  document.addEventListener("pointermove", move, { passive: false });
+  document.addEventListener("pointerup", up);
+  document.addEventListener("pointercancel", cancelUp);
+  document.addEventListener("keydown", esc);
+}
+
 function renderAgents(focusName) {
+  if (agentDrag && agentDrag.active) { renderAgents.pending = true; return; }
   const box = $("agents"); box.replaceChildren();
   const ordered = orderAgents(AGENTS, loadAgentOrder());
-  const clearDrop = () => { for (const c of box.children) c.classList.remove("drop-before", "drop-after"); };
   for (const name of ordered) {
     const a = agentInfo[name];
     const b = el("button", "agent");
-    b.draggable = true;
     b.dataset.agent = name;
+    b.draggable = false;
+    b.ondragstart = (e) => e.preventDefault();
     if (LOGOS[name]) {
-      const mark = el("img", "agent-watermark"); mark.src = LOGOS[name]; mark.alt = "";
+      const mark = el("img", "agent-watermark"); mark.src = LOGOS[name]; mark.alt = ""; mark.draggable = false;
       mark.setAttribute("aria-hidden", "true"); b.append(mark);
     }
     const top = el("span", "agent-top"), txt = el("span");
@@ -1035,52 +1143,9 @@ function renderAgents(focusName) {
     b.title = a && a.auth_detail ? a.auth_detail : "";
     b.onclick = () => {
       if (suppressAgentClick) return;
-      openAgent = name; renderAgentDialog(); $("agentDlg").showModal();
+      openAgent = name; agTab = "overview"; agDraft = {}; agNote = {}; openAgentDialog();
     };
-    b.ondragstart = (e) => {
-      draggingAgent = name;
-      suppressAgentClick = true;
-      b.classList.add("dragging");
-      if (e.dataTransfer) {
-        e.dataTransfer.effectAllowed = "move";
-        e.dataTransfer.setData("text/plain", name);
-      }
-    };
-    b.ondragend = () => {
-      draggingAgent = null;
-      b.classList.remove("dragging");
-      clearDrop();
-      setTimeout(() => { suppressAgentClick = false; }, 0);
-    };
-    b.ondragover = (e) => {
-      if (!draggingAgent || draggingAgent === name) return;
-      e.preventDefault();
-      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-      const rect = b.getBoundingClientRect();
-      const after = e.clientX >= rect.left + rect.width / 2;
-      clearDrop();
-      b.classList.add(after ? "drop-after" : "drop-before");
-    };
-    b.ondragleave = (e) => {
-      if (!b.contains(e.relatedTarget)) b.classList.remove("drop-before", "drop-after");
-    };
-    b.ondrop = (e) => {
-      e.preventDefault();
-      const from = draggingAgent || (e.dataTransfer && e.dataTransfer.getData("text/plain"));
-      draggingAgent = null;
-      clearDrop();
-      setTimeout(() => { suppressAgentClick = false; }, 0);
-      if (!from || from === name) return;
-      const rect = b.getBoundingClientRect();
-      const after = e.clientX >= rect.left + rect.width / 2;
-      const next = ordered.filter(n => n !== from);
-      let idx = next.indexOf(name);
-      if (idx < 0) return;
-      if (after) idx += 1;
-      next.splice(idx, 0, from);
-      saveAgentOrder(next);
-      renderAgents();
-    };
+    b.onpointerdown = (e) => startAgentPointer(e, b, box, name);
     b.onkeydown = (e) => {
       if (!e.altKey || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
       e.preventDefault();
@@ -1182,52 +1247,216 @@ async function loadUsage(force = false) {
 }
 const yesNo = (v) => v === true ? "✓ yes" : v === false ? "✗ no" : "unknown";
 
-function renderAgentDialog() {
-  const name = openAgent, a = agentInfo[name] || {};
-  const head = $("agHead"); head.replaceChildren();
-  const t = el("div");
-  t.append(el("h3", null, NAMES[name]), el("span", "pill " + {
-    ready: "s-ok", signed_in: "s-ok", unverified: "s-wait", signed_out: "s-bad", missing: "s-idle", verifying: "s-run pulse",
-  }[agentState(a)], STATE_TEXT[agentState(a)]));
-  head.append(logo(name, "lg"), t);
-  const facts = $("agFacts"); facts.replaceChildren();
-  const row = (k, v) => facts.append(el("dt", null, k), el("dd", null, v ?? "—"));
+// "resets in 3h 12m" from an ISO timestamp (pure; `now` is ms or Date).
+function resetCountdown(iso, now) {
+  if (!iso) return "";
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return "";
+  const n = now == null ? Date.now() : new Date(now).getTime();
+  const mins = Math.floor((t - n) / 60000);
+  if (mins < 0) return "reset due";
+  if (mins < 1) return "resets in <1m";
+  const d = Math.floor(mins / 1440), h = Math.floor((mins % 1440) / 60), m = mins % 60;
+  if (d) return `resets in ${d}d ${h}h`;
+  if (h) return `resets in ${h}h ${m}m`;
+  return `resets in ${m}m`;
+}
+
+// Counts, success rate, average worker time and the last 10 tasks of the tasks this agent worked on.
+function agentActivity(name, taskList, now) {
+  const mine = (Array.isArray(taskList) ? taskList : []).filter(t => t && t.agent === name);
+  const day = new Date(now == null ? Date.now() : now).toDateString();
+  const isRunning = (t) => !!t.running || /^(queued|working|checking|reviewing|approve…|reject…|revise…)/.test(t.status || "");
+  const OK = new Set(["merged", "awaiting_approval", "approved"]), BAD = new Set(["failed", "error", "merge_failed", "rejected"]);
+  const ok = mine.filter(t => OK.has(t.status)).length, bad = mine.filter(t => BAD.has(t.status)).length;
+  const secs = mine.map(t => Number(t.worker_seconds)).filter(s => s > 0);
+  const stamp = (t) => new Date(t.created_at || t.updated_at || 0).getTime() || 0;
+  return {
+    total: mine.length,
+    running: mine.filter(isRunning),
+    today: mine.filter(t => t.created_at && new Date(t.created_at).toDateString() === day).length,
+    succeeded: ok, failed: bad,
+    successRate: ok + bad ? ok / (ok + bad) : null,
+    avgSeconds: secs.length ? secs.reduce((s, x) => s + x, 0) / secs.length : null,
+    last: [...mine].sort((x, y) => stamp(y) - stamp(x)).slice(0, 10),
+    reviewed: (Array.isArray(taskList) ? taskList : []).filter(t => t && t.reviewer === name).length,
+  };
+}
+
+let agTab = "overview", agDraft = {}, agNote = {};
+const AG_TABS = [["overview", "Overview"], ["activity", "Activity"], ["models", "Models & roles"], ["settings", "Settings"]];
+
+async function openAgentDialog() {
+  renderAgentDialog();
+  if (!$("agentDlg").open) $("agentDlg").showModal();
+  try {
+    const [r, b] = await Promise.all([api("/api/roles"), board ? Promise.resolve(board) : api("/api/scoreboard").catch(() => null)]);
+    rolesCfg = r; if (b) board = b;
+    if (!Object.keys(models).length) models = await api("/api/models").catch(() => models);
+    loadUsage().catch(() => {});
+    if (openAgent && $("agentDlg").open) renderAgentDialog();
+  } catch (e) {}
+}
+
+function agStat(value, text) { const s = el("div", "ag-stat"); s.append(el("b", null, value), el("span", null, text)); return s; }
+function agSection(title, ...kids) { const s = el("div", "ag-sec"); s.append(el("h4", null, title), ...kids); return s; }
+
+function agOverview(name, a) {
+  const root = el("div");
+  const st = usageData && usageData.agents ? usageData.agents[name] : null;
+  const facts = el("dl", "facts"); const row = (k, v) => facts.append(el("dt", null, k), el("dd", null, v ?? "—"));
+  row("Status", STATE_TEXT[agentState(a)]);
   row("Installed", a.installed ? "✓ yes" : "✗ not on PATH");
-  row("Version", a.version);
-  row("Path", a.path);
   row("Signed in", yesNo(a.signed_in) + (a.auth_detail ? ` · ${a.auth_detail}` : ""));
   row("Live test", a.verified_at ? `${a.verified ? "✓ passed" : "✗ failed"} · ${fmtTime(a.verified_at)}` : "not run yet");
   if (a.verify_detail) row("Test output", a.verify_detail);
-  const m = models[name];
-  if (m) row("Models", m.models.length ? m.models.map(modelLabel).join(", ") : "agent default");
-  row("Last checked", fmtTime(a.checked_at));
-  if (usageData) {
-    const st = usageData.agents[name];
-    facts.append(el("dt", null, "Subscription usage"), usageBars(name));
-    if (st) for (const w of st.windows) row(`${w.name} reset`, fmtTime(w.resets_at));
+  root.append(agSection("Status", facts));
+  const wins = el("div");
+  const reserveAt = usageData && usageData.policy ? 100 - usageData.policy.reserve_percent : 80;
+  const list = st && Array.isArray(st.windows) ? st.windows : [];
+  const pools = [...new Set(list.map(w => windowLabel(w.name).pool))];
+  for (const pool of pools.length ? pools : [""]) {
+    if (pool && pools.length > 1) wins.append(el("div", "small", pool));
+    for (const w of list.filter(x => windowLabel(x.name).pool === pool)) {
+      const { span } = windowLabel(w.name), has = typeof w.used === "number";
+      const box = el("div", "ag-win"), line = el("div", "usage-row");
+      line.append(el("span", null, span), el("b", null, has ? `${w.used}%` : "—"));
+      const bar = el("div", "progress"), fill = el("i");
+      fill.style.width = has ? `${Math.max(0, Math.min(100, w.used))}%` : "0%";
+      fill.style.background = has && w.used >= 100 ? "var(--bad)" : has && w.used >= reserveAt ? "var(--warn)" : "var(--accent)";
+      bar.append(fill);
+      const cd = w.expired ? "cached window expired; awaiting fresh data" : resetCountdown(w.resets_at);
+      box.append(line, bar, el("small", null, cd || "reset time not reported"));
+      wins.append(box);
+    }
   }
-  const hint = $("agHint"); hint.replaceChildren();
+  if (!list.length) wins.append(el("div", "small", st ? `Usage not reported · ${st.runs_today || 0} runs today` : "Usage unavailable"));
+  if (st && st.level === "limited") wins.append(el("div", "hint", `Limit reached · retry ${fmtTime(st.limited && st.limited.until)}`));
+  root.append(agSection("Subscription usage", wins));
+  if (st && st.as_of) root.append(el("p", "small", `Updated ${ago(st.as_of) || "just now"}${st.source ? ` · ${st.source}` : ""}`));
+  return root;
+}
+
+function agActivity(name) {
+  const root = el("div");
+  const act = agentActivity(name, tasks);
+  const extra = (typeof workItems !== "undefined" ? workItems : []).filter(w => w && w.agent === name && /^(working|reviewing|checking|queued|editing|starting)/.test(String(w.state || w.status || "")));
+  const stats = el("div", "ag-stats");
+  stats.append(agStat(act.running.length + extra.length, "running now"), agStat(act.today, "runs today"), agStat(act.total, "tasks total"),
+    agStat(act.successRate == null ? "—" : pct(act.successRate), "success rate"),
+    agStat(act.avgSeconds ? dur(act.avgSeconds) : "—", "avg worker time"));
+  root.append(stats);
+  const scores = [];
+  for (const role of ["worker", "reviewer"]) {
+    const best = ((board && board[role]) || []).filter(c => c.agent === name).sort((x, y) => y.score - x.score)[0];
+    if (best) scores.push(`${role[0].toUpperCase() + role.slice(1)} score ${best.score}${best.model ? ` (${modelLabel(best.model)})` : ""}`);
+  }
+  root.append(agSection("Scoreboard", el("div", "small", scores.length ? scores.join(" · ") : "No score yet") ));
+  if (act.running.length || extra.length) {
+    const list = el("div", "ag-list");
+    for (const t of act.running) { const r = el("div"); r.append(el("span", "pill " + statusClass(t), label(t.status)), el("span", "ttl", t.title || firstLine(t.task) || t.id)); list.append(r); }
+    for (const w of extra) { const r = el("div"); r.append(el("span", "pill s-run pulse", String(w.state || w.status)), el("span", "ttl", w.title || w.branch || w.id)); list.append(r); }
+    root.append(agSection("Running now", list));
+  }
+  const list = el("div", "ag-list");
+  for (const t of act.last) {
+    const r = el("div");
+    r.append(el("span", "pill " + statusClass(t), label(t.status)), el("span", "ttl", t.title || firstLine(t.task) || t.id),
+      el("small", null, `${t.rounds || 0} round${t.rounds === 1 ? "" : "s"} · ${ago(t.created_at)}`));
+    list.append(r);
+  }
+  if (!act.last.length) list.append(el("div", "small", "No tasks for this agent yet"));
+  root.append(agSection("Last 10 tasks", list));
+  if (act.reviewed) root.append(el("p", "small", `Reviewed ${act.reviewed} task${act.reviewed === 1 ? "" : "s"}.`));
+  return root;
+}
+
+function agModels(name) {
+  const root = el("div"), m = models[name] || { models: [], efforts: [] };
+  root.append(agSection("Models", el("div", "small", m.models.length ? m.models.map(modelLabel).join(", ") : "agent default")));
+  const roles = rolesCfg ? ["advisor", "planner", "worker", "reviewer"].filter(r => rolesCfg[r] && rolesCfg[r].agent === name) : [];
+  root.append(agSection("Roles using this agent", el("div", "small", roles.length ? roles.map(r => `${ROLE_INFO[r][1]} (${modelLabel(rolesCfg[r].model)}${rolesCfg[r].effort ? ", " + rolesCfg[r].effort : ""})`).join(" · ") : "None")));
+  const sec = el("div", "ag-sec"); sec.append(el("h4", null, "Set default"));
+  for (const role of ["worker", "reviewer"]) {
+    const d = agDraft[role] = agDraft[role] || { model: (rolesCfg && rolesCfg[role] && rolesCfg[role].agent === name ? rolesCfg[role].model : "") || "", effort: "" };
+    const line = el("div", "ag-role");
+    const ms = el("select"); ms.append(new Option("Default model", ""));
+    for (const x of m.models) ms.append(new Option(modelLabel(x), x));
+    ms.value = d.model; ms.onchange = () => { d.model = ms.value; };
+    const es = effortSelect(name, d.effort, v => { d.effort = v; });
+    const btn = el("button", "btn sm primary", `Use as ${role}`);
+    const note = el("span", "small", agNote[role] || "");
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try { rolesCfg = await post("/api/roles", { role, agent: name, model: d.model, effort: d.effort }); agNote[role] = `✓ ${NAMES[name]} is now the ${role}`; }
+      catch (e) { agNote[role] = `✗ ${e.message}`; }
+      renderAgentDialog();
+    };
+    line.append(ms, es, btn, note); sec.append(line);
+  }
+  root.append(sec);
+  return root;
+}
+
+function agSettings(name, a) {
+  const root = el("div");
+  const facts = el("dl", "facts"); const row = (k, v) => facts.append(el("dt", null, k), el("dd", null, v ?? "—"));
+  const m = models[name] || {}, info = catalog[name];
+  const h = typeof libraryHarnesses !== "undefined" ? libraryHarnesses[name] : null;
+  row("Permission mode", m.permissions ? "Selectable per task: edit files only, or edit + run commands" : "Fixed by the harness (edit files only)");
+  if (h && h.restrictions) row("Harness", h.restrictions);
+  const mcp = info && info.mcp != null ? info.mcp : a.mcp;
+  row("MCP support", mcp ? (typeof mcp === "string" ? mcp : "✓ yes") : "no / unknown");
+  row("Version", a.version);
+  row("Path", a.path);
+  row("Last checked", fmtTime(a.checked_at));
+  if (info && !info.builtin) {
+    const spec = info.spec || {};
+    row("Worker command", (spec.worker || []).join(" ")); row("Prompt via", spec.prompt_via);
+  }
+  root.append(facts);
+  const hint = el("div", "ag-sec"); 
   if (a.state === "signed_out" || a.state === "unverified") {
     hint.append(el("div", a.state === "signed_out" ? "hint" : "small",
       a.state === "signed_out" ? `Signed out. ${a.login_hint}, then press Test now.` : `No status command for this agent. Press Test now to confirm the login.`));
   }
-  $("agTest").disabled = !!a.verifying || !a.installed;
-  const info = catalog[name];
   if (info && !info.builtin) {
-    const spec = info.spec || {};
-    row("Worker command", (spec.worker || []).join(" "));
-    row("Prompt via", spec.prompt_via);
     const edit = el("button", "btn sm", "Edit configuration");
     edit.onclick = () => { $("agentDlg").close(); openAgent = null; openAddAgent(name); };
-    hint.append(edit);
     const rm = el("button", "btn sm bad", "Remove this agent");
     rm.onclick = async () => {
       if (!await askDecision(`Remove ${NAMES[name]} from Nexo? (The CLI itself is not uninstalled.)`)) return;
       try { await post(`/api/custom-agents/${name}/delete`); $("agentDlg").close(); openAgent = null; await loadCatalog(); toast("Agent removed"); }
       catch (e) { toast(e.message); }
     };
-    hint.append(rm);
+    hint.append(edit, " ", rm);
   }
+  root.append(hint);
+  return root;
+}
+
+function renderAgentDialog() {
+  const name = openAgent, a = agentInfo[name] || {};
+  const body = $("agBody");
+  // The 3 s refresh must not wipe a select/button the user is working with.
+  if (body.contains(document.activeElement) && /^(SELECT|INPUT)$/.test(document.activeElement.tagName) && body.dataset.tab === agTab && body.dataset.agent === name) return;
+  const head = $("agHead"); head.replaceChildren();
+  const t = el("div"); const h = el("h3", null, NAMES[name]); h.id = "agTitle";
+  t.append(h, el("span", "pill " + {
+    ready: "s-ok", signed_in: "s-ok", unverified: "s-wait", signed_out: "s-bad", missing: "s-idle", verifying: "s-run pulse",
+  }[agentState(a)], STATE_TEXT[agentState(a)]));
+  head.append(logo(name, "lg"), t);
+  const tabsBox = $("agTabs"); tabsBox.replaceChildren();
+  for (const [id, text] of AG_TABS) {
+    const b = el("button", "tab" + (id === agTab ? " on" : ""), text); b.type = "button";
+    b.setAttribute("role", "tab"); b.setAttribute("aria-selected", id === agTab ? "true" : "false");
+    b.onclick = () => { agTab = id; renderAgentDialog(); };
+    tabsBox.append(b);
+  }
+  body.dataset.tab = agTab; body.dataset.agent = name;
+  body.replaceChildren(agTab === "activity" ? agActivity(name) : agTab === "models" ? agModels(name)
+    : agTab === "settings" ? agSettings(name, a) : agOverview(name, a));
+  $("agTest").disabled = !!a.verifying || !a.installed;
 }
 
 let catalog = {};
