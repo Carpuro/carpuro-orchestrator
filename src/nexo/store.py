@@ -11,6 +11,10 @@ from datetime import datetime, timezone
 from . import config
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS project_queue (
+    project_id TEXT PRIMARY KEY,
+    queue_enabled INTEGER NOT NULL DEFAULT 1
+);
 CREATE TABLE IF NOT EXISTS task_events (
     id TEXT PRIMARY KEY,
     task_id TEXT NOT NULL,
@@ -43,6 +47,11 @@ CREATE TABLE IF NOT EXISTS tasks (
 
 # Columns added after v0.3; existing databases are migrated on connect.
 EXTRA_COLUMNS = {
+    "priority": "INTEGER",
+    "depends_on": "TEXT",
+    "estimate": "TEXT",
+    "target_date": "TEXT",
+    "acceptance": "TEXT",
     "objective_id": "TEXT",
     "title": "TEXT",
     "model": "TEXT",            # worker model ('' = agent default)
@@ -59,6 +68,7 @@ EXTRA_COLUMNS = {
 }
 
 FIELDS = ("status", "verdict", "note", "rounds", "check_status", "worker_seconds", "finished_at", "agent", "model", "options", "merge_conflicts", "auto_resolve_attempts", "superseded_work", "objective_id")
+FIELDS += ("priority", "depends_on", "estimate", "target_date", "acceptance")
 
 
 def _now() -> str:
@@ -97,9 +107,18 @@ def new_id() -> str:
 def create(**row) -> None:
     row.setdefault("status", "queued")
     row["created_at"] = row["updated_at"] = _now()
-    cols = ", ".join(row)
-    marks = ", ".join("?" for _ in row)
+    assign_priority = row["status"] in ("backlog", "ready") and row.get("priority") is None
+    if assign_priority:
+        from . import projects
+        project = projects.for_repo(row["repo"])
+        repo_keys = {projects.repo_key(r) for r in (project["repos"] if project else [row["repo"]])}
     with connect() as conn:
+        if assign_priority:
+            conn.execute("BEGIN IMMEDIATE")
+            row["priority"] = max((r["priority"] for r in conn.execute("SELECT repo, priority FROM tasks WHERE priority IS NOT NULL")
+                                   if projects.repo_key(r["repo"]) in repo_keys), default=0) + 1
+        cols = ", ".join(row)
+        marks = ", ".join("?" for _ in row)
         conn.execute(f"INSERT INTO tasks ({cols}) VALUES ({marks})", tuple(row.values()))
 
 
@@ -145,8 +164,48 @@ def finished_tasks() -> list[sqlite3.Row]:
         ).fetchall()
 
 
-def all_tasks(limit: int = 50) -> list[sqlite3.Row]:
+def all_tasks(limit: int = 50, *, include_pending: bool = False) -> list[sqlite3.Row]:
     with connect() as conn:
+        if include_pending:
+            return conn.execute("SELECT * FROM tasks WHERE status IN ('backlog','ready') OR id IN "
+                                "(SELECT id FROM tasks ORDER BY created_at DESC LIMIT ?) ORDER BY created_at DESC", (limit,)).fetchall()
         return conn.execute(
             "SELECT * FROM tasks ORDER BY created_at DESC LIMIT ?", (limit,)
         ).fetchall()
+
+
+def queue_enabled(project_id: str, enabled: bool | None = None) -> bool:
+    with connect() as conn:
+        if enabled is not None:
+            if type(enabled) is not bool:
+                raise ValueError("queue_enabled must be a boolean")
+            conn.execute("INSERT INTO project_queue VALUES (?, ?) ON CONFLICT(project_id) "
+                         "DO UPDATE SET queue_enabled=excluded.queue_enabled", (project_id, int(enabled)))
+        row = conn.execute("SELECT queue_enabled FROM project_queue WHERE project_id=?", (project_id,)).fetchone()
+        return bool(row[0]) if row else True
+
+
+def reorder(task_id: str, repos: list[str], body: dict) -> None:
+    """Reorder pending tasks atomically, including equal or missing priorities."""
+    from .projects import repo_key
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        keys = {repo_key(r) for r in repos}
+        rows = [r for r in conn.execute("SELECT * FROM tasks WHERE status IN ('backlog','ready') "
+                                       "ORDER BY priority IS NULL, priority, created_at, id")
+                if repo_key(r["repo"]) in keys]
+        ids = [r["id"] for r in rows]
+        if task_id not in ids:
+            raise ValueError("Only backlog or ready tasks can be reordered")
+        if "before" in body:
+            before = body["before"]
+            if before not in ids or before == task_id:
+                raise ValueError("before must name another pending task in the same project")
+            ids.remove(task_id)
+            ids.insert(ids.index(before), task_id)
+            for priority, item_id in enumerate(ids, 1):
+                conn.execute("UPDATE tasks SET priority=?, updated_at=? WHERE id=?", (priority, _now(), item_id))
+        elif type(body.get("priority")) is int:
+            conn.execute("UPDATE tasks SET priority=?, updated_at=? WHERE id=?", (body["priority"], _now(), task_id))
+        else:
+            raise ValueError("Provide before or an integer priority")

@@ -76,7 +76,7 @@ def _refresh_in_background() -> None:
 
 # Task ids with a worker/merge thread running in this process.
 _active: set[str] = set()
-_active_lock = threading.Lock()
+_active_lock = threading.RLock()
 _restart_pending = False
 
 
@@ -86,6 +86,12 @@ def _row(row) -> dict:
         data["running"] = row["id"] in _active
     if row["status"] in ATTENTION_STATUSES and not data["running"]:
         data["attention"] = graph.explain_error(row["note"], row["status"])
+    if row["status"] in ("backlog", "ready"):
+        data["blocked_by"] = []
+        for task_id in json.loads(row["depends_on"] or "[]"):
+            dependency = store.get(task_id)
+            if not dependency or dependency["status"] != "merged":
+                data["blocked_by"].append((dependency["title"] or dependency["task"].splitlines()[0]) if dependency else task_id)
     return data
 
 
@@ -142,7 +148,12 @@ def _in_background(task_id: str, fn, *args) -> None:
             with _active_lock:
                 _active.discard(task_id)
 
-    threading.Thread(target=target, name=f"nexo-{task_id}", daemon=True).start()
+    try:
+        threading.Thread(target=target, name=f"nexo-{task_id}", daemon=True).start()
+    except Exception:
+        with _active_lock:
+            _active.discard(task_id)
+        raise
 
 
 def _ensure_available(names) -> None:
@@ -162,7 +173,8 @@ def _create_tasks(body: dict) -> list[str]:
     if not 1 <= len(workers) <= 4:
         raise ValueError("Pick between 1 and 4 workers")
     reviewer = body.get("reviewer") or None
-    _ensure_available([w.get("agent") for w in workers] + [reviewer])
+    if not body.get("backlog"):
+        _ensure_available([w.get("agent") for w in workers] + [reviewer])
     group_id = "cmp-" + store.new_id() if len(workers) > 1 else None
     base_options = dict(body.get("options") or {})
     project = projects.for_repo(body["repo"])
@@ -178,8 +190,85 @@ def _create_tasks(body: dict) -> list[str]:
             body.get("base") or None, title=body.get("title"), model=w.get("model"),
             reviewer_model=body.get("reviewer_model"), options=options, group_id=group_id, advice=body.get("advice"), plan=body.get("plan"),
             objective_id=body.get("objective_id") or None,
+            backlog=bool(body.get("backlog")), priority=body.get("priority"),
+            depends_on=body.get("depends_on"), estimate=body.get("estimate"),
+            target_date=body.get("target_date"), acceptance=body.get("acceptance"),
         ))
     return ids
+
+
+def _queue_candidates(rows):
+    merged = {r["id"] for r in rows if r["status"] == "merged"}
+    return sorted((r for r in rows if r["status"] == "ready"
+                   and all(d in merged for d in json.loads(r["depends_on"] or "[]"))),
+                  key=lambda r: (r["priority"] is None, r["priority"] or 0, r["created_at"], r["id"]))
+
+
+def _queue_project(project):
+    data = dict(project)
+    data["queue_enabled"] = store.queue_enabled(data["id"])
+    repos = {projects.repo_key(r) for r in data["repos"]}
+    candidates = [r for r in _queue_candidates(store.all_tasks(-1)) if projects.repo_key(r["repo"]) in repos]
+    data["queue_next"] = {"id": candidates[0]["id"], "title": candidates[0]["title"] or candidates[0]["task"].splitlines()[0]} if candidates else None
+    return data
+
+
+def _backlog_action(task_id: str, action: str, body: dict) -> dict:
+    with _active_lock:
+        row = store.get(task_id)
+        if not row:
+            raise ValueError("Task not found")
+        if row["id"] in _active or row["status"] not in ("ready", "backlog"):
+            raise ValueError("Only idle backlog or ready tasks can be changed")
+        if action == "priority":
+            project = projects.for_repo(row["repo"])
+            store.reorder(row["id"], project["repos"] if project else [row["repo"]], body)
+        else:
+            store.update(row["id"], status="ready" if action == "ready" else "backlog")
+        return _row(store.get(row["id"]))
+
+
+def _queue_tick() -> list[str]:
+    """Start at most one eligible task per idle repository, using persisted state."""
+    started = []
+    with _active_lock:
+        if _restart_pending:
+            return started
+        rows = store.all_tasks(-1)
+        busy = {projects.repo_key(r["repo"]) for r in rows if r["id"] in _active or r["status"] in
+                ("queued", "preparing", "working", "committing", "checking", "reviewing", "auto-resolving", "merging", "awaiting_approval")}
+        for row in _queue_candidates(rows):
+            repo = projects.repo_key(row["repo"])
+            project = projects.for_repo(row["repo"])
+            if repo in busy or (project and not store.queue_enabled(project["id"])):
+                continue
+            try:
+                _ensure_available([row["agent"], row["reviewer"]])
+            except ValueError:
+                continue
+            # Commit the reservation before starting the worker; another tick cannot
+            # observe this task as ready, even if execution has not reached prepare.
+            with store.connect() as conn:
+                claimed = conn.execute("UPDATE tasks SET status='queued', updated_at=? WHERE id=? AND status='ready'",
+                                       (store._now(), row["id"])).rowcount
+            if not claimed:
+                continue
+            try:
+                _in_background(row["id"], graph.execute, row["id"])
+            except Exception:
+                store.update(row["id"], status="ready")
+                raise
+            busy.add(repo)
+            started.append(row["id"])
+    return started
+
+
+def _queue_runner(stop: threading.Event) -> None:
+    while not stop.wait(10):
+        try:
+            _queue_tick()
+        except Exception:
+            traceback.print_exc()
 
 
 def _detail(task_id: str) -> dict | None:
@@ -286,13 +375,13 @@ class Handler(BaseHTTPRequestHandler):
         if not self._authorized():
             return self._error(HTTPStatus.UNAUTHORIZED, "Missing or invalid token")
         if path == "/api/tasks":
-            return self._json(200, [_row(r) for r in store.all_tasks(200)])
+            return self._json(200, [_row(r) for r in store.all_tasks(200, include_pending=True)])
         if path == "/api/projects":
-            return self._json(200, projects.all_projects())
+            return self._json(200, [_queue_project(p) for p in projects.all_projects()])
         project = re.fullmatch(r"/api/projects/([0-9a-f]{8})", path)
         if project:
             result = projects.get(project.group(1))
-            return self._json(200, result) if result else self._error(404, "Project not found")
+            return self._json(200, _queue_project(result)) if result else self._error(404, "Project not found")
         if path == "/api/objectives":
             return self._json(200, objectives.all_objectives())
         objective = re.fullmatch(r"/api/objectives/([0-9a-f]{8})", path)
@@ -505,9 +594,23 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(202, {"name": name, "verifying": True})
             if path == "/api/tasks":
                 ids = _create_tasks(body)
-                for task_id in ids:
-                    _in_background(task_id, graph.execute, task_id)
+                if not body.get("backlog"):
+                    for task_id in ids:
+                        _in_background(task_id, graph.execute, task_id)
                 return self._json(201, {"id": ids[0], "ids": ids})
+            backlog_action = re.fullmatch(r"/api/tasks/([0-9a-f]{4,32})/(ready|unready|priority)", path)
+            if backlog_action:
+                return self._json(200, _backlog_action(backlog_action.group(1), backlog_action.group(2), body))
+            queue_project = re.fullmatch(r"/api/projects/([0-9a-f]{8})/queue", path)
+            if queue_project:
+                project = projects.get(queue_project.group(1))
+                if not project:
+                    return self._error(404, "Project not found")
+                if type(body.get("queue_enabled")) is not bool:
+                    raise ValueError("queue_enabled must be a boolean")
+                with _active_lock:
+                    store.queue_enabled(project["id"], body.get("queue_enabled"))
+                return self._json(200, _queue_project(project))
             if path == "/api/usage-policy":
                 return self._json(200, usage.save_policy(body.get("reserve_percent", 20), body.get("conserve_percent", 70),
                                                          body.get("fallback", True)))
@@ -675,6 +778,8 @@ def serve(port: int = 8765, open_browser: bool = True) -> None:
         httpd.shutdown()
     httpd.restart_callback = restart
     run_pending_approve()
+    queue_stop = threading.Event()
+    threading.Thread(target=_queue_runner, args=(queue_stop,), name="nexo-queue", daemon=True).start()
     print(f"nexo dashboard on {url}  (Ctrl+C to stop)")
     if open_browser:
         import webbrowser
@@ -685,6 +790,7 @@ def serve(port: int = 8765, open_browser: bool = True) -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        queue_stop.set()
         httpd.server_close()
         if getattr(httpd, "restart_requested", False):
             from .app import launch
