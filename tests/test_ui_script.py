@@ -198,7 +198,8 @@ def test_page_script_parses():
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_usage_cards_render_cached_unknown_and_limited_data():
     html = PAGE.read_text(encoding="utf-8")
-    functions = "function usageBars" + html.split("function usageBars", 1)[1].split("const yesNo", 1)[0]
+    assert "codex-watermark" not in html
+    functions = "function windowLabel" + html.split("function windowLabel", 1)[1].split("const yesNo", 1)[0]
     script = r'''
 const assert = require('node:assert/strict');
 function el(tag, cls, text) {
@@ -208,17 +209,57 @@ const fmtTime = x => x || 'never';
 let usageLoaded = 0;
 let usageData = {agents: {
   codex: {level: 'reserve', source: 'cache', windows: [{name: '5-hour', used: 110}], runs_today: 1},
+  agy: {level: 'ok', source: 'api', windows: [
+    {name: 'Gemini 5-hour', used: 20},
+    {name: 'Gemini weekly', used: 45},
+    {name: 'Claude/GPT weekly', used: 25}
+  ], runs_today: 2},
   kimi: {level: 'unknown', windows: [], runs_today: 3},
   claude: {level: 'limited', limited: {until: 'tomorrow'}, windows: [], runs_today: 2}
 }};
 ''' + functions + r'''
+assert.deepEqual(windowLabel('5-hour'), {span: '5-hour', pool: ''});
+assert.deepEqual(windowLabel('weekly'), {span: 'Weekly', pool: ''});
+assert.deepEqual(windowLabel('Gemini 5-hour'), {span: '5-hour', pool: 'Gemini'});
+assert.deepEqual(windowLabel('Gemini weekly'), {span: 'Weekly', pool: 'Gemini'});
+assert.deepEqual(windowLabel('Claude/GPT weekly'), {span: 'Weekly', pool: 'Claude/GPT'});
+assert.deepEqual(windowLabel('Daily'), {span: 'Daily', pool: ''});
+
 const known = usageBars('codex');
 assert.equal(known.cls, 'usage reserve');
+assert.equal(known.children.length, 5);
+assert.equal(known.children[0].children[0].text, '5-hour');
+assert.equal(known.children[0].children[1].text, '110%');
 assert.equal(known.children[1].children[0].style.width, '100%');
-assert.equal(usageBars('kimi').children[0].children[0].text, 'Usage not reported');
-assert.equal(usageBars('kimi').children[0].children[1].text, '3 runs today');
-assert.match(usageBars('claude').children[0].text, /Limit reached/);
-assert.equal(usageBars('missing').textContent, 'Usage unavailable');
+assert.equal(known.children[2].children[0].text, 'Weekly');
+assert.equal(known.children[2].children[1].text, '—');
+assert.equal(known.children[3].children[0].style.width, '0%');
+assert.equal(known.children[4].text, 'Personal reserve reached');
+
+const agy = usageBars('agy');
+assert.equal(agy.children.length, 5);
+assert.equal(agy.children[0].children[0].text, '5-hour');
+assert.equal(agy.children[0].children[0].children[0].text, 'Gemini');
+assert.equal(agy.children[2].children[0].text, 'Weekly');
+assert.equal(agy.children[2].children[0].children[0].text, 'Gemini');
+assert.equal(agy.children[4].text, 'Claude/GPT · Weekly 25%');
+
+const kimi = usageBars('kimi');
+assert.equal(kimi.children.length, 5);
+assert.equal(kimi.children[0].children[1].text, '—');
+assert.equal(kimi.children[1].children[0].style.width, '0%');
+assert.equal(kimi.children[2].children[1].text, '—');
+assert.equal(kimi.children[3].children[0].style.width, '0%');
+assert.equal(kimi.children[4].text, 'not reported · 3 runs today');
+
+const claude = usageBars('claude');
+assert.equal(claude.children.length, 5);
+assert.match(claude.children[4].text, /Limit reached/);
+
+const missing = usageBars('missing');
+assert.equal(missing.children.length, 5);
+assert.equal(missing.children[0].children[1].text, '—');
+assert.equal(missing.children[4].text, 'Usage unavailable');
 '''
     proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8")
     assert proc.returncode == 0, proc.stderr
