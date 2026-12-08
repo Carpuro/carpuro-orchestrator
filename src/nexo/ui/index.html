@@ -400,6 +400,48 @@
   .d-head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 4px; }
   .d-head h2 { margin: 0; font-size: 18px; }
   .d-head .id { font: 13px var(--mono); color: var(--ink-3); }
+  .task-header { border: 1px solid var(--line); border-radius: 12px; padding: 18px; margin-bottom: 16px; background: var(--panel); box-shadow: 0 2px 8px rgb(0 0 0 / .04); }
+  .task-header h2 { font-size: 21px; line-height: 1.3; margin: 12px 0 18px; overflow-wrap: anywhere; }
+  .task-breadcrumb { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; color: var(--ink-3); font-size: 12px; }
+  .task-steps { display: flex; gap: 5px; flex-wrap: wrap; list-style: none; padding: 0; margin: 0; font-size: 11px; }
+  .step { color: var(--ink-3); padding: 5px 8px; border-radius: 6px; background: var(--panel-2); }
+  .step + .step::before { content: "→ "; }
+  .step.current { color: var(--accent); background: var(--accent-bg); font-weight: 700; outline: 1px solid var(--accent); }
+  .step.done { color: var(--ok); background: var(--ok-bg); }
+  .step.failed { color: var(--bad); background: var(--bad-bg); font-weight: 700; }
+  .task-alert { border-left: 3px solid var(--warn); padding: 10px 12px; margin: 12px 0; background: var(--warn-bg); border-radius: 8px; }
+  .task-alert.failed { border-color: var(--bad); background: var(--bad-bg); }
+  .task-alert p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 8px; font-size: 12px; }
+  .task-metrics { display: flex; flex-wrap: wrap; gap: 14px 24px; padding: 12px 0; }
+  .task-metrics b, .task-metrics small { display: block; }
+  .task-metrics small { color: var(--ink-3); font-size: 11px; }
+  .task-details { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 10px; font-size: 12px; }
+  .task-details summary { cursor: pointer; color: var(--ink-2); }
+  .task-details > div { display: grid; grid-template-columns: auto 1fr; gap: 8px 14px; padding-top: 12px; overflow-wrap: anywhere; }
+  .detail.objective-layout { display: grid; grid-template-columns: minmax(360px, 1.3fr) minmax(340px, 1fr); gap: 20px; padding: 0; overflow: hidden; }
+  .objective-main, .objective-detail { overflow: auto; min-width: 0; padding: 20px; }
+  .objective-main { border-right: 1px solid var(--line); }
+  .objective-main h2 { margin: 4px 0 8px; }
+  .objective-main progress { width: 100%; height: 8px; accent-color: var(--accent); }
+  .objective-board { display: grid; grid-template-columns: repeat(5, minmax(175px, 1fr)); gap: 10px; overflow-x: auto; margin: 20px 0; padding-bottom: 12px; align-items: start; }
+  .objective-column { background: var(--panel-2); border: 1px solid var(--line); border-radius: 12px; padding: 10px; min-height: 145px; }
+  .objective-column h4 { margin: 0 0 12px; font-size: 12px; color: var(--ink-2); }
+  .objective-column > summary { cursor: pointer; }
+  .objective-column:last-child { grid-column: 1 / -1; min-height: 0; }
+  .objective-card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin: 8px 0; box-shadow: 0 2px 8px rgb(0 0 0 / .04); cursor: pointer; overflow-wrap: anywhere; }
+  .objective-card:hover { border-color: var(--ink-3); box-shadow: 0 4px 16px rgb(0 0 0 / .07); }
+  .objective-card:focus-visible { outline: 2px solid var(--accent); }
+  .objective-card .meta { margin: 8px 0; gap: 5px; font-size: 11px; }
+  .objective-card[data-id] { user-select: none; }
+  .objective-column[data-column="Ready"] .objective-card, .objective-column[data-column="Backlog"] .objective-card { touch-action: none; }
+  .objective-card.placeholder { border: 1px dashed var(--accent); background: var(--accent-bg); box-shadow: none; }
+  .objective-card.placeholder > * { opacity: .25; }
+  .objective-criterion { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .objective-draft { border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin: 16px 0; background: var(--panel); }
+  .objective-draft label { display: block; font-size: 12px; margin: 8px 0; }
+  .objective-draft input, .objective-draft textarea, .objective-draft select { display: block; width: 100%; margin-top: 4px; }
+  .objective-draft textarea { min-height: 130px; }
+  @media (max-width: 1100px) { .detail.objective-layout { display: block; overflow: auto; } .objective-main, .objective-detail { overflow: visible; } .objective-main { border-right: 0; border-bottom: 1px solid var(--line); } }
   .meta { color: var(--ink-2); font-size: 13px; margin-bottom: 10px; display: flex; gap: 6px 14px; flex-wrap: wrap; align-items: center; }
   .meta b { color: var(--ink); font-weight: 600; }
   .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
@@ -1587,6 +1629,7 @@ function renderList() {
 }
 
 function select(id) {
+  selectedObjective = null;
   if (typeof selectedWork !== "undefined") selectedWork = null; selected = id; tab = null; openLog = null; renderList(); loadDetail(); }
 
 function diffView(text) {
@@ -1639,37 +1682,95 @@ function trailView(events) {
   return root;
 }
 
+function stepState(task) {
+  const names = ["Work", "Commit", "Checks", "Review", "Approval", "Merged"];
+  const byStatus = {backlog:0, ready:0, queued:0, preparing:0, working:0, committing:1,
+    checking:2, reviewing:3, awaiting_approval:4, merging:5, merged:5, merge_failed:5, rejected:4};
+  const nodeSteps = {worker:0, commit:1, checks:2, reviewer:3, approval:4, merge:5};
+  let current = byStatus[task.status] ?? nodeSteps[task.pending_node] ?? 0;
+  let failed = null;
+  if (task.status !== "merged") {
+    if (task.check_status === "failed") failed = 2;
+    else if (task.verdict === "CHANGES") failed = 3;
+    if (task.status === "merge_failed") failed = 5;
+    else if (["failed", "error"].includes(task.status)) failed = nodeSteps[task.pending_node] ?? current;
+  }
+  return {current:names[current], failed:failed == null ? null : names[failed],
+    round:task.rounds || 1, maxRounds:task.options?.max_rounds || 3,
+    steps:names.map((name, index) => ({name, state:index === failed ? "failed" :
+      task.status === "merged" || index < current ? "done" : index === current ? "current" : "pending"}))};
+}
+
+function taskDetailHeader(d) {
+  const header = el("div", "task-header"), o = d.options || {}, state = stepState(d);
+  const project = projectData.find(p => p.repos.some(r => sameRepo(r, d.repo)));
+  const crumb = el("div", "task-breadcrumb");
+  crumb.append(el("span", null, project?.name || repoName(d.repo)), " › ");
+  if (d.objective) {
+    const objective = el("button", "btn sm ghost", d.objective.title);
+    objective.onclick = () => openObjective(d.objective.id); crumb.append(objective, " › ");
+  } else crumb.append("Unplanned › ");
+  crumb.append(el("span", "mono", d.id));
+  const copy = el("button", "btn sm ghost", "Copy ID");
+  copy.onclick = async () => { try { await navigator.clipboard.writeText(d.id); toast("Task ID copied"); } catch (e) { toast("Copy unavailable: " + e.message); } };
+  crumb.append(copy); header.append(crumb, el("h2", null, d.title || firstLine(d.task)));
+  const steps = el("ol", "task-steps"); steps.setAttribute("aria-label", "Task progress");
+  for (const step of state.steps) {
+    const node = el("li", "step " + step.state, step.name);
+    if (step.name === state.current) node.setAttribute("aria-current", "step"); steps.append(node);
+  }
+  header.append(steps, el("p", "muted", `${label(d.status)} · round ${state.round}/${state.maxRounds}`));
+  const checks = (d.logs || []).filter(l => l.name.startsWith("check-")), reviews = (d.logs || []).filter(l => l.name.startsWith("review-"));
+  const findings = {};
+  const reviewText = reviews.at(-1)?.text || "";
+  for (const match of reviewText.matchAll(/^\s*(?:[-*]\s+)?(?:\*\*)?\[?(P[0-3])\]?(?:\*\*)?[\s:—-]/gm)) findings[match[1]] = (findings[match[1]] || 0) + 1;
+  const messages = [];
+  if (d.check_status === "failed" && d.status !== "merged") {
+    const output = checks.at(-1)?.text || "";
+    const summary = output.split("\n").filter(line => /FAILED|\d+ failed/.test(line)).slice(-2).join(" · ");
+    messages.push(`Checks failed${summary ? ": " + summary : ". Open the check output for the cause."}${d.running && d.status === "working" ? `; ${NAMES[d.agent] || d.agent} is fixing it in round ${state.round}` : ""}`);
+  }
+  if (Object.keys(findings).length && d.status !== "merged") messages.push("Review findings: " + Object.entries(findings).sort().map(([severity,n]) => `${severity}: ${n}`).join(" · "));
+  if (d.attention?.text) messages.push(d.attention.text);
+  if (d.status === "merge_failed") messages.push("The branch could not merge. Resolve the conflicts below, then retry.");
+  if (d.status === "awaiting_approval") messages.push("Ready for your decision. Review the changes, then approve or send them back.");
+  if (messages.length) {
+    const alert = el("div", "task-alert" + (state.failed ? " failed" : "")); alert.setAttribute("role", "status");
+    alert.append(el("p", null, messages.join("\n")));
+    const output = el("button", "btn sm", "View output"); output.onclick = () => { tab = d.check_status === "failed" ? "checks" : "review"; openLog = null; renderDetail(); detailTarget().querySelector(".tabs")?.scrollIntoView({block:"nearest"}); };
+    alert.append(output); header.append(alert);
+  }
+  const pair = el("div", "meta");
+  if (d.agent) pair.append(logo(d.agent, "sm"), `${NAMES[d.agent] || d.agent} · ${modelLabel(d.model)}${o.effort ? " / " + o.effort : ""}`);
+  pair.append(" → ");
+  if (d.reviewer) pair.append(logo(d.reviewer, "sm"), `${NAMES[d.reviewer] || d.reviewer} · ${modelLabel(d.reviewer_model)}`); else pair.append("No reviewer");
+  header.append(pair);
+  const metrics = el("div", "task-metrics");
+  const metric = (name, value) => { const node = el("div"); node.append(el("b", null, value), el("small", null, name)); metrics.append(node); };
+  metric("Worker time", d.worker_seconds != null ? dur(d.worker_seconds) : "—");
+  const end = d.running ? Date.now() : Date.parse(d.updated_at);
+  const elapsed = (end - Date.parse(d.created_at)) / 1000;
+  metric("Total time", Number.isFinite(elapsed) ? dur(Math.max(0, elapsed)) : "—");
+  const stat = d.diff_stat || "", fileCount = stat.match(/(\d+) files? changed/), added = stat.match(/(\d+) insertions?/), removed = stat.match(/(\d+) deletions?/);
+  metric("Files / lines", fileCount ? `${fileCount[1]} · +${added?.[1] || 0}/−${removed?.[1] || 0}` : "—");
+  if (d.tokens != null) metric("Tokens", String(d.tokens));
+  else if (d.quota_percent != null) metric("Quota used", `${d.quota_percent}%`);
+  header.append(metrics);
+  const more = el("details", "task-details"), body = el("div"); more.append(el("summary", null, "Details"));
+  for (const [name, value] of [["Repository", d.repo], ["Branch", `${d.base} ← ${d.branch}`], ["Check command", o.check_cmd || "Not configured"], ["Permissions", o.permission === "auto" ? "Edit files and run commands" : "Edit files only"]]) {
+    body.append(el("b", null, name), el("span", "mono", value));
+  }
+  more.append(body); header.append(more); return header;
+}
+
 function renderDetail() {
-  const box = $("detail"); box.replaceChildren();
+  const box = detailTarget(); box.replaceChildren();
   const d = detail;
   if (!d) { box.append(el("div", "empty", "Select a task, or start a new one.")); return; }
   if (tab == null) tab = ["awaiting_approval", "merged", "rejected", "no_changes", "failed", "error", "merge_failed"].includes(d.status) ? "trail" : "logs";
   const o = d.options || {};
 
-  const head = el("div", "d-head");
-  head.append(el("h2", null, d.title || firstLine(d.task)), el("span", "id", d.id), el("span", "pill " + statusClass(d), label(d.status)));
-  if (d.verdict) head.append(el("span", "pill " + (d.verdict === "APPROVE" ? "s-ok" : d.verdict === "CHANGES" ? "s-bad" : "s-idle"), "review: " + d.verdict.toLowerCase()));
-  if (d.check_status) head.append(el("span", "pill " + (d.check_status === "passed" ? "s-ok" : "s-bad"), "checks " + d.check_status));
-  box.append(head);
-
-  const who = (n, m) => { const s = el("span", "pair"); if (n) s.append(logo(n, "sm"), " ", el("b", null, NAMES[n] || n), el("span", "muted", ` · ${modelLabel(m)}`)); else s.append(el("b", null, "none")); return s; };
-  const meta = el("div", "meta");
-  meta.append(el("span", null, "Worker "), who(d.agent, d.model), el("span", null, "Reviewer "), who(d.reviewer, d.reviewer_model),
-              el("span", "mono", `${d.base} ← ${d.branch}`));
-  box.append(meta);
-
-  const chips = el("div", "chips");
-  const chip = (t) => chips.append(el("span", "chip", t));
-  chip(`repo ${d.repo.split(/[\\/]/).pop()}`);
-  if (d.objective) chip(`objective: ${d.objective.title}`);
-  if (d.rounds) chip(`round ${d.rounds} of ${o.max_rounds || 3}`);
-  if (d.worker_seconds) chip(`worker time ${dur(d.worker_seconds)}`);
-  if (o.effort) chip(`effort ${o.effort}`);
-  chip(o.permission === "auto" ? "edit + run commands" : "edit files only");
-  if (o.check_cmd) chip(`check: ${o.check_cmd}`);
-  if (o.auto_merge) chip("auto-merge on");
-  if (o.planner) chip(`planned by ${o.planner}`);
-  box.append(chips);
+  box.append(taskDetailHeader(d));
   const workspaceActions = el("div", "actions");
   const source = el("button", "btn sm", "Open repository in Workspace");
   source.onclick = () => openWorkspaceTarget({ repo: d.repo }); workspaceActions.append(source);
@@ -1861,7 +1962,9 @@ function decisionBox(d) {
 
 async function loadDetail() {
   if (!selected) { detail = null; renderDetail(); return; }
-  try { detail = await api(`/api/tasks/${selected}`); } catch (e) { detail = null; }
+  const id = selected;
+  try { const result = await api(`/api/tasks/${id}`); if (selected !== id) return; detail = result; }
+  catch (e) { if (selected !== id) return; detail = null; toast(e.message); }
   if (document.activeElement && document.activeElement.closest(".decide")) return;
   renderDetail();
 }
@@ -1874,6 +1977,7 @@ async function refresh() {
   loadAgents().catch(() => {});
   if (view === "tasks" && typeof loadWorkBoard === "function") loadWorkBoard().catch(() => {});
   try { tasks = await api("/api/tasks"); await loadObjectiveData(); renderList(); } catch (e) { toast("Server unreachable: " + e.message); return; }
+  renderObjectivePage();
   const cur = tasks.find(t => t.id === selected);
   if (cur && (!detail || detail.updated_at !== cur.updated_at || detail.running !== cur.running || !FINAL.has(cur.status) || cur.status === "merge_failed")) await loadDetail();
   if (view === "models") pollBoard();

@@ -474,6 +474,7 @@ function prefillProject() {
 }
 
 function editProject(project) {
+  selectedObjective = null; $("detail").classList.remove("objective-layout");
   selected = null; selectedWork = null; detail = null;
   const box = $("detail"); box.replaceChildren();
   const form = el("form", "card");
@@ -498,6 +499,7 @@ function editProject(project) {
 }
 
 async function editObjective(project, objective = null) {
+  selectedObjective = null; $("detail").classList.remove("objective-layout");
   selected = null; selectedWork = null; detail = null;
   const box = $("detail"); box.replaceChildren();
   const form = el("form", "card");
@@ -562,6 +564,200 @@ async function editObjective(project, objective = null) {
     } catch (e) { error.textContent = e.message; save.disabled = false; }
   };
 }
+// Objective workspace. Keep the detail node stable while polling the board.
+let selectedObjective = null, objectiveDrag = false, objectiveLoad = 0;
+const objectiveDrafts = new Map();
+
+function objectiveProgress(objective, items) {
+  const linked = items.filter(i => i.objective_id === objective.id);
+  const done = linked.filter(i => ["merged", "done", "no_changes"].includes(i.status)).length;
+  const criteria = objective.criteria || [];
+  const met = criteria.filter(c => c.met).length;
+  return {done, total: linked.length, criteria_met: met, criteria_total: criteria.length,
+    ratio: linked.length + criteria.length ? (done + met) / (linked.length + criteria.length) : 0};
+}
+
+function detailTarget() {
+  const root = $("detail");
+  if (!selectedObjective) { root.classList.remove("objective-layout"); return root; }
+  if (!$("objectiveMain")) {
+    root.replaceChildren(); root.classList.add("objective-layout");
+    const main = el("section", "objective-main"); main.id = "objectiveMain";
+    const pane = el("section", "objective-detail"); pane.id = "objectiveDetail";
+    pane.append(el("p", "muted", "Select a card to follow or review its task.")); root.append(main, pane);
+  }
+  return $("objectiveDetail");
+}
+
+async function openObjective(id) {
+  const seq = ++objectiveLoad;
+  selectedObjective = id; selected = selectedWork = detail = null; tab = null;
+  $("detail").replaceChildren(); detailTarget();
+  try {
+    await loadObjectiveData();
+    const allWork = await api("/api/work?all=1");
+    if (seq !== objectiveLoad || selectedObjective !== id) return;
+    historyWork = allWork;
+    renderObjectivePage();
+  } catch (e) { toast(e.message); }
+}
+
+function objectiveItems(objective) {
+  const tasksById = new Map(tasks.map(t => [t.id, t]));
+  const liveById = new Map(workItems.map(w => [w.id, w]));
+  const worksById = new Map([...historyWork, ...workItems.filter(w => w.kind !== "task")].map(w => [w.id, w]));
+  return [...objective.tasks.map(t => ({...liveById.get("task:" + t.id), ...t, ...tasksById.get(t.id), status:t.status, criterion_index:t.criterion_index, kind:"task", objective_id:objective.id})),
+    ...objective.work.map(w => ({...w, ...worksById.get(w.id), status:w.status, kind:"work", objective_id:objective.id}))];
+}
+
+function objectiveColumn(item) {
+  if (["rejected", "discarded", "cancelled", "abandoned", "reassigned"].includes(item.status)) return "Discarded";
+  if (["merged", "done", "no_changes"].includes(item.status)) return "Done";
+  if (item.status === "backlog") return "Backlog";
+  if (item.status === "ready") return "Ready";
+  if (["awaiting_approval", "merge_failed", "submitted"].includes(item.status) || /review|ready to merge|awaiting approval/.test(item.activity?.state || "")) return "In review";
+  return "In progress";
+}
+
+function renderObjectivePage() {
+  if (!selectedObjective || objectiveDrag || document.activeElement?.closest("#objectiveMain input, #objectiveMain textarea, #objectiveMain select")) return;
+  const objective = objectiveData.find(o => o.id === selectedObjective);
+  if (!objective) return;
+  detailTarget();
+  const root = $("objectiveMain"), scroll = root.scrollTop; root.replaceChildren();
+  const project = projectData.find(p => p.id === objective.project_id), items = objectiveItems(objective);
+  const button = (parent, text, action) => {
+    const b = el("button", "btn sm", text); b.type = "button";
+    b.onclick = async () => { b.disabled = true; try { await action(); } catch (e) { toast(e.message); } finally { b.disabled = false; } };
+    parent.append(b); return b;
+  };
+  root.append(el("p", "muted", project?.name || "Project"), el("h2", null, objective.title), el("p", "muted", objective.why));
+  const p = objectiveProgress(objective, items), progress = el("progress"); progress.max = 1; progress.value = p.ratio;
+  progress.setAttribute("aria-label", "Objective progress");
+  root.append(progress, el("p", "muted", `${p.done}/${p.total} tasks done · ${p.criteria_met}/${p.criteria_total} criteria met · Target: ${objective.target_date || "not set"}`));
+  const queue = el("div", "library-actions");
+  queue.append(el("span", null, `Queue: ${project?.queue_enabled === false ? "OFF" : "ON"} · next: ${project?.queue_next?.title || "none"}`));
+  button(queue, project?.queue_enabled === false ? "Resume" : "Pause", async () => {
+    await post(`/api/projects/${project.id}/queue`, {queue_enabled:project.queue_enabled === false}); await loadObjectiveData(); renderObjectivePage();
+  });
+  root.append(queue);
+  const actions = el("div", "library-actions");
+  const unplanned = objective.criteria.map((c, i) => i).filter(i => !objective.criteria[i].met && !items.some(t => t.kind === "task" && t.criterion_index === i && objectiveColumn(t) !== "Discarded"));
+  const plan = async indices => {
+    const existing = objectiveDrafts.get(objective.id) || [];
+    const wanted = indices.filter(i => !existing.some(d => d.criterion_index === i));
+    if (!wanted.length) { toast("These criteria already have drafts below."); return; }
+    const result = await api(`/api/objectives/${objective.id}/plan`, {method:"POST", body:JSON.stringify({criteria:wanted}), timeout:180000});
+    objectiveDrafts.set(objective.id, [...existing, ...result.drafts]); renderObjectivePage();
+  };
+  button(actions, "Plan remaining criteria", () => plan(unplanned)).disabled = !unplanned.length;
+  button(actions, "+ Task", async () => {
+    await openComposer(); $("cRepo").value = project.repos[0];
+    if (!$("cRepo").value) { $("cRepo").value = "__custom"; $("cRepoCustom").hidden = false; $("cRepoCustom").value = project.repos[0]; }
+    await loadBranches(); prefillProject(); $("cObjective").value = objective.id;
+  });
+  button(actions, "Run next", async () => {
+    const result = await post(`/api/objectives/${objective.id}/run_next`, {});
+    toast(result.started.length ? "Next ready task started" : "No task started: mark a task Ready, resolve blockers, and wait for its repository to be idle."); await refresh();
+  });
+  button(actions, "Edit objective", () => { selectedObjective = null; $("detail").classList.remove("objective-layout"); return editObjective(project, objective); });
+  root.append(actions);
+  const board = el("div", "objective-board");
+  for (const name of ["Backlog", "Ready", "In progress", "In review", "Done", "Discarded"]) {
+    const group = el(name === "Discarded" ? "details" : "section", "objective-column"); group.dataset.column = name;
+    const columnItems = items.filter(t => objectiveColumn(t) === name).sort((a,b) => (a.priority ?? Infinity) - (b.priority ?? Infinity) || a.id.localeCompare(b.id));
+    group.append(el(name === "Discarded" ? "summary" : "h4", null, `${name} · ${columnItems.length}`));
+    for (const item of columnItems) {
+      const card = el("div", "objective-card"); card.dataset.id = item.id; card.tabIndex = 0;
+      card.setAttribute("role", "button");
+      card.append(el("b", null, item.title || item.intent || firstLine(item.task || "")));
+      const meta = el("div", "meta"); if (item.agent) meta.append(logo(item.agent, "sm")); if (item.reviewer) meta.append(logo(item.reviewer, "sm"));
+      meta.append(el("span", "pill " + (item.kind === "task" ? statusClass(item) : WORK_STATE_CLASS(item.activity?.state || item.status)), label(item.status)));
+      if (item.estimate) meta.append(el("span", null, item.estimate));
+      const seconds = item.worker_seconds || (item.running || item.status === "active" ? Math.max(0, (Date.now() - Date.parse(item.created_at)) / 1000) : 0);
+      const files = item.files?.length ?? item.activity?.numstat?.length;
+      meta.append(el("span", "muted", `${Math.floor(seconds / 60)} min · ${files ?? "—"} files`)); card.append(meta);
+      if (item.readiness) card.append(el("span", "pill " + (item.readiness.ready ? "s-ok" : "s-wait"), item.readiness.ready ? "Ready to merge" : item.readiness.summary || "Needs checks"));
+      else card.append(el("span", "pill " + (item.status === "ready" && !item.blocked_by?.length ? "s-ok" : "s-idle"), item.blocked_by?.length ? "Blocked" : item.status === "ready" ? "Ready to run" : item.status === "backlog" ? "Not marked Ready" : "Readiness pending"));
+      for (const title of item.blocked_by || []) card.append(el("p", "muted", `🔒 blocked by ${title}`));
+      card.onclick = () => {
+        if (objectiveDrag) return;
+        if (item.kind === "task") { selected = item.id; selectedWork = null; tab = null; openLog = null; loadDetail(); }
+        else { selected = null; selectedWork = item.id; renderWorkPanel(item); }
+      };
+      card.onkeydown = e => { if (e.key === "Enter") card.onclick(); };
+      if (item.kind === "task" && pendingTask(item)) {
+        card.onpointerdown = e => startObjectiveDrag(e, card, board, item);
+        const ready = el("button", "btn sm", name === "Ready" ? "Move to Backlog" : "Mark Ready");
+        ready.onclick = async e => { e.stopPropagation(); try { await post(`/api/tasks/${item.id}/${name === "Ready" ? "unready" : "ready"}`, {}); await refresh(); } catch (err) { toast(err.message); } };
+        card.append(ready);
+      }
+      group.append(card);
+    }
+    board.append(group);
+  }
+  root.append(board, el("h3", null, "Success criteria"));
+  objective.criteria.forEach((criterion, index) => {
+    const row = el("div", "objective-criterion"); row.append(el("b", null, `${criterion.met ? "✓" : "○"} ${criterion.text}`));
+    for (const task of items.filter(t => t.kind === "task" && t.criterion_index === index)) {
+      button(row, `${task.title || firstLine(task.task)} · ${label(task.status)}`, () => { selected = task.id; selectedWork = null; tab = null; return loadDetail(); });
+    }
+    if (unplanned.includes(index)) button(row, "Plan", () => plan([index])); root.append(row);
+  });
+  for (const draft of objectiveDrafts.get(objective.id) || []) {
+    const form = el("form", "objective-draft"); form.append(el("h4", null, `Draft · criterion ${draft.criterion_index + 1}`));
+    const field = (label, tag, key) => { const wrapper = el("label", null, label), input = el(tag); input.value = draft[key]; input.required = true; input.oninput = () => draft[key] = input.value; wrapper.append(input); form.append(wrapper); return input; };
+    field("Title", "input", "title"); field("Spec / context manifest", "textarea", "task");
+    const size = field("Size", "select", "estimate"); size.append(new Option("S", "S"), new Option("M", "M")); size.value = draft.estimate;
+    field("Acceptance", "textarea", "acceptance");
+    const error = el("p", "err"); form.append(error);
+    const accept = el("button", "btn primary", "Accept to backlog"); accept.type = "submit"; form.append(accept);
+    button(form, "Dismiss", () => { objectiveDrafts.set(objective.id, objectiveDrafts.get(objective.id).filter(d => d !== draft)); renderObjectivePage(); });
+    form.onsubmit = async e => {
+      e.preventDefault(); if (draft.task.includes("TODO:")) { error.textContent = "Replace the TODO context manifest with the exact files this task needs."; return; }
+      accept.disabled = true;
+      try { await post("/api/tasks", {...draft, acceptance:draft.acceptance.split("\n").map(s => s.trim()).filter(Boolean), repo:project.repos[0], objective_id:objective.id, backlog:true});
+        objectiveDrafts.set(objective.id, objectiveDrafts.get(objective.id).filter(d => d !== draft)); await refresh();
+      } catch (err) { error.textContent = err.message; accept.disabled = false; }
+    };
+    root.append(form);
+  }
+  root.scrollTop = scroll;
+}
+
+function startObjectiveDrag(e, card, board, item) {
+  if (e.button !== 0 || e.target.closest("button")) return;
+  const rect = card.getBoundingClientRect(), x = e.clientX, y = e.clientY, pointer = e.pointerId;
+  let clone = null;
+  const move = ev => {
+    if (ev.pointerId !== pointer) return;
+    if (!clone && Math.hypot(ev.clientX-x, ev.clientY-y) < 5) return;
+    if (!clone) { objectiveDrag = true; clone = card.cloneNode(true); clone.classList.add("agent-clone"); clone.style.width = rect.width + "px"; document.body.append(clone); card.classList.add("placeholder"); }
+    ev.preventDefault(); clone.style.transform = `translate(${ev.clientX-(x-rect.left)}px, ${ev.clientY-(y-rect.top)}px) rotate(3deg)`;
+    const over = document.elementFromPoint(ev.clientX, ev.clientY)?.closest(".objective-column");
+    if (!over || !board.contains(over) || !["Backlog", "Ready"].includes(over.dataset.column)) return;
+    const next = [...over.querySelectorAll(".objective-card")].find(c => c !== card && ev.clientY < c.getBoundingClientRect().top + c.offsetHeight/2);
+    over.insertBefore(card, next || null);
+  };
+  const finish = async (ev, cancel = false) => {
+    if (ev.pointerId != null && ev.pointerId !== pointer) return;
+    document.removeEventListener("pointermove", move); document.removeEventListener("pointerup", up); document.removeEventListener("pointercancel", abort); document.removeEventListener("keydown", key);
+    if (!clone) return;
+    clone.remove(); card.classList.remove("placeholder");
+    try {
+      if (!cancel) {
+        const state = card.parentElement.dataset.column === "Ready" ? "ready" : "backlog";
+        // Order first: a Ready task may be picked up by the queue immediately.
+        await post(`/api/tasks/${item.id}/priority`, card.nextElementSibling ? {before:card.nextElementSibling.dataset.id} : {position:"last"});
+        if (state !== item.status) await post(`/api/tasks/${item.id}/${state === "ready" ? "ready" : "unready"}`, {});
+      }
+    } catch (err) { toast(err.message); }
+    finally { setTimeout(() => { objectiveDrag = false; refresh().then(renderObjectivePage); }, 0); }
+  };
+  const up = ev => finish(ev), abort = ev => finish(ev, true), key = ev => { if (ev.key === "Escape") finish(ev, true); };
+  document.addEventListener("pointermove", move, {passive:false}); document.addEventListener("pointerup", up); document.addEventListener("pointercancel", abort); document.addEventListener("keydown", key);
+}
+
 const repoName = (r) => String(r || "").split(/[\\/]/).filter(Boolean).pop() || "No repository";
 const taskClosed = (t) => CLOSED_TASK.has(t.status) && !t.running;
 
@@ -762,7 +958,7 @@ function renderLevels() {
       for (const objective of objectiveData.filter(o => project && o.project_id === project.id)) {
         const p = objective.progress;
         const button = el("button", "btn sm", `${objective.title} · ${p.done}/${p.total} · criteria ${p.criteria_met}/${p.criteria_total} · ${objective.status}`);
-        button.onclick = () => editObjective(project, objective); items.append(button);
+        button.onclick = () => openObjective(objective.id); items.append(button);
         const progress = el("progress"); progress.max = 1; progress.value = p.ratio;
         progress.setAttribute("aria-label", `${objective.title} progress`); items.append(progress);
         rows.filter(r => r.obj.objective_id === objective.id).forEach(appendRow);
@@ -782,6 +978,7 @@ function renderLevels() {
 }
 
 function openWorkItem(id) {
+  selectedObjective = null;
   selectedWork = id; selected = null; detail = null;
   renderList();
   const item = workItems.find(w => w.id === id);
@@ -790,8 +987,8 @@ function openWorkItem(id) {
 }
 
 function renderWorkPanel(item) {
-  const box = $("detail"); box.replaceChildren();
-  const act = item.activity, st = act.state;
+  const box = detailTarget(); box.replaceChildren();
+  const act = item.activity || {state: item.status, commits: [], numstat: [], uncommitted: 0, last_change: null}, st = act.state;
   const head = el("div", "d-head");
   head.append(logo(item.agent, "md"), el("h2", null, item.intent), el("span", "id", item.id), el("span", "pill " + WORK_STATE_CLASS(st), st));
   box.append(head);
@@ -813,7 +1010,7 @@ function renderWorkPanel(item) {
   if (act.reason) box.append(el("p", "muted", act.reason));
   box.append(workerControls(item));
   box.append(el("div", "path", item.worktree));
-  box.append(summaryBox(item));
+  box.append(summaryBox({...item, activity:act}));
 
   if (item.note) { box.append(el("h5", "sec", "Handoff")); box.append(el("div", "tasktext", item.note)); }
   for (const c of item.conflicts) {
