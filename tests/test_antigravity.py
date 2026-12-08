@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 from nexo import agents, availability, connections
@@ -25,7 +26,9 @@ def test_antigravity_worker_and_reviewer_commands():
     assert stdin is None
 
     argv_auto, stdin_auto = agent.worker("Run tests", Path("."), {"permission": "auto"})
-    assert argv_auto == ["agy", "--mode", "auto", "--sandbox", "-p", "Run tests"]
+    assert argv_auto == ["agy", "--mode", "accept-edits", "--sandbox", "--settings", agents.AGY_ALLOW_COMMANDS,
+                         "-p", "Run tests"]
+    assert json.loads(agents.AGY_ALLOW_COMMANDS) == {"permissions": {"allow": ["command(*)"]}}
     assert stdin_auto is None
 
     argv_rev, stdin_rev = agent.reviewer("Review diff", Path("."), {"permission": "auto", "model": "gemini-4-hydrogen-medium"})

@@ -116,9 +116,15 @@ def _antigravity_opts(opts: dict | None) -> list[str]:
     return args
 
 
+# Headless agy cannot prompt, so any tool without an allow-rule is auto-denied and the run
+# ends with no output. "--mode auto" is not available on every account, so "Edit + run
+# commands" is accept-edits plus a session-only rule allowing commands, confined by --sandbox.
+AGY_ALLOW_COMMANDS = '{"permissions":{"allow":["command(*)"]}}'
+
+
 def _antigravity_worker(prompt: str, cwd: Path, opts: dict | None = None):
     if (opts or {}).get("permission") == "auto":
-        mode_args = ["--mode", "auto", "--sandbox"]
+        mode_args = ["--mode", "accept-edits", "--sandbox", "--settings", AGY_ALLOW_COMMANDS]
     else:
         mode_args = ["--mode", "accept-edits"]
     return ["agy", *mode_args, *_antigravity_opts(opts), "-p", prompt], None
@@ -423,7 +429,7 @@ def harness_info(name: str) -> dict:
         "claude": "Worker: acceptEdits; reviewer: plan mode. Shell execution needs the task's command permission.",
         "codex": "Worker: workspace-write sandbox; reviewer: read-only sandbox.",
         "kimi": "Prompt-mode CLI has no permission flags; reviewer restrictions are instructions only.",
-        "antigravity": "Worker: accept-edits (or auto + OS sandbox); reviewer: plan mode.",
+        "antigravity": "Worker: accept-edits (commands allowed inside --sandbox when the task permits); reviewer: plan mode.",
     }
     return {"agent": name, "executable": agent.executable, "worker": worker, "reviewer": reviewer,
             "prompt_via": "stdin" if stdin is not None else "argument or file",
