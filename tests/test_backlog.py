@@ -178,7 +178,15 @@ def test_background_guard(backlog_env, monkeypatch):
     assert task_id not in server._active
 
 
-def test_http_backlog_routes(backlog_env, fake_runner):
+def test_http_backlog_routes(backlog_env, fake_runner, monkeypatch):
+    monkeypatch.setattr(server.projects, "create", lambda *args: dict(backlog_env))
+
+    def update_project(project_id, body):
+        assert project_id == backlog_env["id"]
+        backlog_env.update(body)
+        return dict(backlog_env)
+
+    monkeypatch.setattr(server.projects, "update", update_project)
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
@@ -191,15 +199,25 @@ def test_http_backlog_routes(backlog_env, fake_runner):
             return json.load(response)
 
     try:
+        project_url = "/api/projects/12345678"
+        created = request("/api/projects", {"name": "Test", "repos": backlog_env["repos"]})
+        assert created == request(project_url) == request("/api/projects")[0]
+        assert created["queue_enabled"] is True and created["queue_next"] is None
         task_id = request("/api/tasks", {"task": "Do work", "repo": backlog_env["repos"][0],
                                         "agent": "fake", "backlog": True, "estimate": "S"})["id"]
         assert not fake_runner
         assert store.get(task_id)["status"] == "backlog"
         assert request(f"/api/tasks/{task_id}/ready", {})["status"] == "ready"
+        updated = request(project_url, {"name": "Configured project", "check_cmd": "pytest -q"})
+        assert updated == request(project_url) == request("/api/projects")[0]
+        assert updated["queue_next"]["id"] == task_id
         assert request(f"/api/tasks/{task_id}/priority", {"priority": 7})["priority"] == 7
         assert request(f"/api/tasks/{task_id}/unready", {})["status"] == "backlog"
         assert not request("/api/projects/12345678/queue", {"queue_enabled": False})["queue_enabled"]
         assert not request("/api/projects")[0]["queue_enabled"]
+        updated = request(project_url, {"check_cmd": "pytest -q"})
+        assert updated == request(project_url)
+        assert updated["queue_enabled"] is False
         assert request("/api/tasks")[0]["running"] is False
         with pytest.raises(HTTPError) as exc:
             request(f"/api/tasks/{task_id}/priority", {"priority": "bad"})

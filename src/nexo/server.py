@@ -533,13 +533,13 @@ class Handler(BaseHTTPRequestHandler):
             if _restart_pending:
                 raise ValueError("Nexo is restarting")
             if path == "/api/projects":
-                return self._json(201, projects.create(body.get("name", ""), body.get("repos"),
-                                                     body.get("check_cmd", ""), body.get("roles")))
+                return self._json(201, _queue_project(projects.create(body.get("name", ""), body.get("repos"),
+                                                                     body.get("check_cmd", ""), body.get("roles"))))
             project = re.fullmatch(r"/api/projects/([0-9a-f]{8})", path)
             if project:
                 if not projects.get(project.group(1)):
                     return self._error(404, "Project not found")
-                return self._json(200, projects.update(project.group(1), body))
+                return self._json(200, _queue_project(projects.update(project.group(1), body)))
             if path == "/api/objectives":
                 return self._json(201, objectives.save(body))
             objective = re.fullmatch(r"/api/objectives/([0-9a-f]{8})", path)
