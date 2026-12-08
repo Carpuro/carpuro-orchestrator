@@ -645,13 +645,68 @@ def execute(task_id: str) -> None:
         saver.conn.close()
 
 
+# Status shown while a resumed node runs, keyed by the pending graph node.
+STEP_STATUS = {"prepare": "preparing", "work": "working", "commit": "committing", "checks": "checking",
+               "review": "reviewing", "gate": "reviewing", "merge": "merging", "finish_empty": "checking",
+               "auto_conflict": "working", "check_feedback": "working", "review_feedback": "working",
+               "set_feedback": "working"}
+
+
+def pending_node(task_id: str) -> str | None:
+    """The graph node a crashed task stopped at (None when nothing can be resumed)."""
+    if not config.checkpoint_path().exists():
+        return None
+    saver = _saver()
+    try:
+        nxt = build(saver).get_state(_thread(task_id)).next
+    except Exception:
+        return None
+    finally:
+        saver.conn.close()
+    node = nxt[0] if nxt else None
+    return node if node in STEP_STATUS else None
+
+
+def explain_error(note: str | None, status: str = "error") -> dict:
+    """Map a raw error to {text, action, detail}: plain language plus a suggested action."""
+    raw = (note or "").strip()
+    low = raw.lower()
+    if "winerror 206" in low or "too long" in low:
+        text, action = "The prompt was too long for the command line", "Resume (fixed in Nexo)"
+    elif "usage limit" in low or "rate limit" in low or "quota" in low or "limit reached" in low:
+        found = re.search(r"(?:reset[s]?|until|retry)(?: at| in| after|:)?\s+([^\n.;]{1,40})", raw, re.I)
+        when = found.group(1).strip() if found else "the limit resets"
+        text, action = f"Quota reached: resume after {when} or retry with another agent", "Resume later or retry with another agent"
+    elif "permission denied" in low or "not allowed" in low or "requires approval" in low or "was denied" in low:
+        text, action = "The agent was not allowed to run a tool", "Retry with a more permissive mode"
+    elif runtime.STALE_MESSAGE in raw:
+        text, action = "Nexo's code changed since this window started", "Restart & merge"
+    elif status == "merge_failed":
+        text, action = "The merge did not go through", "Rebase & retry merge"
+    elif status == "no_changes":
+        text, action = "The worker made no changes", "Retry with instructions"
+    elif status == "failed":
+        text, action = "The worker failed", "Retry"
+    elif raw:
+        text, action = "The task stopped with an error", "Resume or retry"
+    else:
+        text, action = "The task stopped without a message", "Resume or retry"
+    return {"text": text, "action": action, "detail": raw}
+
+
 def check_decision(task_id: str, action: str) -> sqlite3.Row:
     """Validate that a task can take this decision now. Raises ValueError if not."""
-    if action not in ("approve", "reject", "revise", "rebase", "resolve", "retry", "discard"):
+    if action not in ("approve", "reject", "revise", "rebase", "resolve", "retry", "discard", "resume_step", "queue_approve"):
         raise ValueError(f"Unknown action '{action}'")
     row = store.get(task_id)
     if row is None:
         raise ValueError(f"No task matching '{task_id}'")
+    if action == "resume_step":
+        if row["status"] not in ("failed", "error"):
+            raise ValueError("Resume requires a failed or error task")
+        if not pending_node(task_id):
+            raise ValueError("Nothing to resume: the checkpoint has no pending step")
+        return row
     if action in ("retry", "discard"):
         if row["status"] not in ("failed", "error", "no_changes"):
             raise ValueError("Retry/discard requires a failed, error or no_changes task")
@@ -711,6 +766,27 @@ def retry(task_id: str, feedback: str = "", agent: str | None = None, model: str
         workflow.invoke(None, _thread(task_id))
     except Exception as exc:
         store.update(task_id, status="error", note=str(exc), finished_at=_now())
+        raise
+    finally:
+        saver.conn.close()
+
+
+def resume_step(task_id: str) -> None:
+    """Re-run only the node a crashed task stopped at, then continue the graph."""
+    saver = _saver()
+    try:
+        graph = build(saver)
+        nxt = graph.get_state(_thread(task_id)).next
+        node = nxt[0] if nxt else None
+        if node not in STEP_STATUS:
+            raise ValueError("Nothing to resume: the checkpoint has no pending step")
+        store.update(task_id, status=STEP_STATUS[node], finished_at=None, note=None)
+        trail.safe_add(f"task:{task_id}", "owner", "decision", f"Owner: resume ({node})",
+                       data={"action": "resume_step", "node": node})
+        graph.invoke(None, _thread(task_id))
+    except Exception as exc:
+        store.update(task_id, status="error", note=str(exc), finished_at=_now())
+        trail.safe_add(f"task:{task_id}", "orchestrator", "error", "Resume failed", str(exc))
         raise
     finally:
         saver.conn.close()
