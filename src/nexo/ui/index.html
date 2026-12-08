@@ -340,6 +340,10 @@
   .level-tab.on { color: var(--ink); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
   .level-n { font-size: 11px; color: var(--ink-3); background: color-mix(in srgb, var(--ink-3) 15%, transparent); border-radius: 9px; padding: 0 6px; }
   .level-project { border-bottom: 1px solid var(--line); }
+  .level-attention { border: 1px solid var(--bad, #c0392b); border-radius: 6px; margin: 6px 0; padding: 4px 6px; }
+  .level-attention-head { color: var(--bad, #c0392b); font-weight: 600; font-size: 13px; padding: 2px 4px; }
+  .attention-reason { display: block; color: var(--bad, #c0392b); font-size: 12px; margin-top: 2px; }
+  .attn-detail summary { cursor: pointer; color: var(--muted, #888); font-size: 12px; }
   .level-head { width: 100%; display: flex; align-items: center; gap: 8px; background: none; border: 0; color: var(--ink);
     padding: 10px 14px; font: inherit; font-weight: 600; cursor: pointer; text-align: left; }
   .level-head:hover { background: color-mix(in srgb, var(--ink-3) 8%, transparent); }
@@ -1401,7 +1405,8 @@ function renderDetail() {
   }
 
   box.append(el("div", "tasktext", d.task.trim()));
-  if (d.note && !(d.status === "merge_failed" && d.merge_conflicts?.length)) box.append(el("div", "note", d.note));
+  if (d.attention && ["failed", "error", "no_changes"].includes(d.status) && !d.running) box.append(attentionNote(d));
+  else if (d.note && !(d.status === "merge_failed" && d.merge_conflicts?.length)) box.append(el("div", "note", d.note));
   if (["awaiting_approval", "merge_failed"].includes(d.status)) {
     box.append(readinessCard(d));
     if (d.merge_conflicts?.length) {
@@ -1465,6 +1470,16 @@ function mergeRecoveryBox(d) {
   wrap.append(note); return wrap;
 }
 
+function attentionNote(d) {
+  const wrap = el("div", "note");
+  wrap.append(el("b", null, d.attention.text), el("div", "muted", `Suggested: ${d.attention.action}`));
+  if (d.attention.detail) {
+    const more = el("details", "attn-detail"); more.append(el("summary", null, "Raw error"), el("pre", "stat", d.attention.detail));
+    wrap.append(more);
+  }
+  return wrap;
+}
+
 function taskRecoveryBox(d) {
   const wrap = el("div", "decide"), row = el("div", "row"), note = el("div", "muted");
   const instructions = el("textarea"); instructions.placeholder = "Instructions for the next attempt";
@@ -1474,6 +1489,10 @@ function taskRecoveryBox(d) {
     catch (e) { note.textContent = e.message; }
   };
   const retry = el("button", "btn", d.status === "no_changes" ? "Retry with instructions" : "Retry");
+  if (d.pending_node && ["failed", "error"].includes(d.status)) {
+    const resume = el("button", "btn primary", `Resume (re-runs only: ${d.pending_node})`);
+    resume.onclick = () => run("resume_step"); row.append(resume);
+  }
   retry.onclick = () => run("retry"); row.append(retry);
   const other = el("button", "btn", "Retry with another agent/model");
   other.onclick = async () => {
@@ -1527,7 +1546,22 @@ function decisionBox(d) {
       delete drafts[d.id];
       toast(`${action} sent for ${d.id}`);
       await refresh();
-    } catch (e) { toast(e.message); for (const b of [approve, revise, reject]) b.disabled = false; }
+    } catch (e) {
+      toast(e.message);
+      for (const b of [approve, revise, reject]) b.disabled = false;
+      if (action === "approve" && /restart to load it/.test(e.message)) {
+        const go = el("button", "btn ok", "Restart & merge");
+        go.onclick = async () => {
+          go.disabled = true;
+          try {
+            await post(`/api/tasks/${d.id}/queue_approve`, {});
+            try { await post("/api/restart", {}); go.textContent = "Restarting Nexo…"; }
+            catch (err) { await post(`/api/tasks/${d.id}/queue_approve`, {cancel: true}); throw err; }
+          } catch (err) { toast(err.message); go.disabled = false; }
+        };
+        row.append(go);
+      }
+    }
   };
   approve.onclick = () => act("approve");
   revise.onclick = () => fb.value.trim() ? act("revise") : (fb.focus(), toast("Write feedback for the worker first."));
