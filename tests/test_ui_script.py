@@ -199,7 +199,8 @@ def test_page_script_parses():
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_usage_cards_render_cached_unknown_and_limited_data():
     html = PAGE.read_text(encoding="utf-8")
-    functions = "function usageBars" + html.split("function usageBars", 1)[1].split("const yesNo", 1)[0]
+    assert "codex-watermark" not in html
+    functions = "function windowLabel" + html.split("function windowLabel", 1)[1].split("const yesNo", 1)[0]
     script = r'''
 const assert = require('node:assert/strict');
 function el(tag, cls, text) {
@@ -209,17 +210,57 @@ const fmtTime = x => x || 'never';
 let usageLoaded = 0;
 let usageData = {agents: {
   codex: {level: 'reserve', source: 'cache', windows: [{name: '5-hour', used: 110}], runs_today: 1},
+  agy: {level: 'ok', source: 'api', windows: [
+    {name: 'Gemini 5-hour', used: 20},
+    {name: 'Gemini weekly', used: 45},
+    {name: 'Claude/GPT weekly', used: 25}
+  ], runs_today: 2},
   kimi: {level: 'unknown', windows: [], runs_today: 3},
   claude: {level: 'limited', limited: {until: 'tomorrow'}, windows: [], runs_today: 2}
 }};
 ''' + functions + r'''
+assert.deepEqual(windowLabel('5-hour'), {span: '5-hour', pool: ''});
+assert.deepEqual(windowLabel('weekly'), {span: 'Weekly', pool: ''});
+assert.deepEqual(windowLabel('Gemini 5-hour'), {span: '5-hour', pool: 'Gemini'});
+assert.deepEqual(windowLabel('Gemini weekly'), {span: 'Weekly', pool: 'Gemini'});
+assert.deepEqual(windowLabel('Claude/GPT weekly'), {span: 'Weekly', pool: 'Claude/GPT'});
+assert.deepEqual(windowLabel('Daily'), {span: 'Daily', pool: ''});
+
 const known = usageBars('codex');
 assert.equal(known.cls, 'usage reserve');
+assert.equal(known.children.length, 5);
+assert.equal(known.children[0].children[0].text, '5-hour');
+assert.equal(known.children[0].children[1].text, '110%');
 assert.equal(known.children[1].children[0].style.width, '100%');
-assert.equal(usageBars('kimi').children[0].children[0].text, 'Usage not reported');
-assert.equal(usageBars('kimi').children[0].children[1].text, '3 runs today');
-assert.match(usageBars('claude').children[0].text, /Limit reached/);
-assert.equal(usageBars('missing').textContent, 'Usage unavailable');
+assert.equal(known.children[2].children[0].text, 'Weekly');
+assert.equal(known.children[2].children[1].text, '—');
+assert.equal(known.children[3].children[0].style.width, '0%');
+assert.equal(known.children[4].text, 'Personal reserve reached');
+
+const agy = usageBars('agy');
+assert.equal(agy.children.length, 5);
+assert.equal(agy.children[0].children[0].text, '5-hour');
+assert.equal(agy.children[0].children[0].children[0].text, 'Gemini');
+assert.equal(agy.children[2].children[0].text, 'Weekly');
+assert.equal(agy.children[2].children[0].children[0].text, 'Gemini');
+assert.equal(agy.children[4].text, 'Claude/GPT · Weekly 25%');
+
+const kimi = usageBars('kimi');
+assert.equal(kimi.children.length, 5);
+assert.equal(kimi.children[0].children[1].text, '—');
+assert.equal(kimi.children[1].children[0].style.width, '0%');
+assert.equal(kimi.children[2].children[1].text, '—');
+assert.equal(kimi.children[3].children[0].style.width, '0%');
+assert.equal(kimi.children[4].text, 'not reported · 3 runs today');
+
+const claude = usageBars('claude');
+assert.equal(claude.children.length, 5);
+assert.match(claude.children[4].text, /Limit reached/);
+
+const missing = usageBars('missing');
+assert.equal(missing.children.length, 5);
+assert.equal(missing.children[0].children[1].text, '—');
+assert.equal(missing.children[4].text, 'Usage unavailable');
 '''
     proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8")
     assert proc.returncode == 0, proc.stderr
@@ -460,5 +501,35 @@ async function post(url, body) {
 })().catch(e=>{console.error(e);process.exitCode=1;});
 '''
     script = prelude + PAGE.with_name("chat.js").read_text(encoding="utf-8") + assertions
+    proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_reset_countdown_and_agent_activity():
+    from nexo.proc import HIDDEN
+
+    html = PAGE.read_text(encoding="utf-8")
+    code = "function resetCountdown" + html.split("function resetCountdown", 1)[1].split("let agTab", 1)[0]
+    script = code + r'''
+const assert = require('node:assert/strict');
+const now = Date.parse('2026-01-10T12:00:00Z');
+assert.equal(resetCountdown('2026-01-10T15:12:30Z', now), 'resets in 3h 12m');
+assert.equal(resetCountdown('2026-01-10T12:20:00Z', now), 'resets in 20m');
+assert.equal(resetCountdown('2026-01-12T16:00:00Z', now), 'resets in 2d 4h');
+assert.equal(resetCountdown('2026-01-10T11:00:00Z', now), 'reset due');
+assert.equal(resetCountdown('', now), '');
+const mk = (i, agent, status, secs, day) => ({id: 't' + i, agent, status, worker_seconds: secs, rounds: 1,
+  created_at: `2026-01-${day}T10:00:00`, reviewer: 'codex'});
+const list = [mk(1, 'claude', 'merged', 100, '10'), mk(2, 'claude', 'failed', 200, '09'),
+  mk(3, 'claude', 'working', 0, '10'), mk(4, 'kimi', 'merged', 50, '10')];
+for (let i = 5; i < 17; i++) list.push(mk(i, 'claude', 'merged', 0, '01'));
+const a = agentActivity('claude', list, Date.parse('2026-01-10T18:00:00'));
+assert.equal(a.total, 15); assert.equal(a.running.length, 1); assert.equal(a.today, 2);
+assert.equal(a.avgSeconds, 150); assert.equal(a.last.length, 10);
+assert.equal(a.successRate, 13 / 14); assert.equal(a.last[0].id, 't1');
+const none = agentActivity('x', [], now);
+assert.equal(none.successRate, null); assert.equal(none.avgSeconds, null); assert.equal(none.total, 0);
+'''
     proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
     assert proc.returncode == 0, proc.stderr

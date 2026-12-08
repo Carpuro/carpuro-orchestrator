@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -120,6 +121,30 @@ def _antigravity_opts(opts: dict | None) -> list[str]:
 # ends with no output. "--mode auto" is not available on every account, so "Edit + run
 # commands" is accept-edits plus a session-only rule allowing commands, confined by --sandbox.
 AGY_ALLOW_COMMANDS = '{"permissions":{"allow":["command(*)"]}}'
+AGY_INLINE_LIMIT = 8000
+_AGY_TMP_PREFIX = "nexo-agy-"
+
+
+def _antigravity_prompt_args(prompt: str) -> list[str]:
+    if len(prompt) <= AGY_INLINE_LIMIT:
+        return ["-p", prompt]
+    tmpdir = tempfile.mkdtemp(prefix=_AGY_TMP_PREFIX)
+    prompt_file = Path(tmpdir) / "prompt.md"
+    prompt_file.write_text(prompt, encoding="utf-8")
+    return [
+        "--add-dir",
+        tmpdir,
+        "-p",
+        f"Read the file {prompt_file} and follow the instructions in it exactly.",
+    ]
+
+
+def _cleanup_agy_prompt_dirs(argv: list[str]) -> None:
+    for i, arg in enumerate(argv[:-1]):
+        if arg == "--add-dir":
+            path = Path(argv[i + 1])
+            if path.name.startswith(_AGY_TMP_PREFIX):
+                shutil.rmtree(path, ignore_errors=True)
 
 
 def _antigravity_worker(prompt: str, cwd: Path, opts: dict | None = None):
@@ -127,12 +152,15 @@ def _antigravity_worker(prompt: str, cwd: Path, opts: dict | None = None):
         mode_args = ["--mode", "accept-edits", "--sandbox", "--settings", AGY_ALLOW_COMMANDS]
     else:
         mode_args = ["--mode", "accept-edits"]
-    return ["agy", *mode_args, *_antigravity_opts(opts), "-p", prompt], None
+    return ["agy", *mode_args, *_antigravity_opts(opts), *_antigravity_prompt_args(prompt)], None
 
 
 def _antigravity_reviewer(prompt: str, cwd: Path, opts: dict | None = None):
     review_opts = {k: v for k, v in (opts or {}).items() if k != "permission"}
-    return ["agy", "--mode", "plan", *_antigravity_opts(review_opts), "-p", prompt], None
+    return [
+        "agy", "--mode", "plan", "--sandbox", "--settings", AGY_ALLOW_COMMANDS,
+        *_antigravity_opts(review_opts), *_antigravity_prompt_args(prompt),
+    ], None
 
 
 def _toml_values(path: Path, pattern: str) -> list[str]:
@@ -363,51 +391,54 @@ def run(
     """
     builder = agent.worker if role == "worker" else agent.reviewer
     argv, stdin_text = builder(prompt, cwd, opts or {})
-    argv = resolve(argv)
-    env = None
-    if access is not None:
-        at = 2 if len(argv) > 1 and argv[1] == "exec" else 1  # after `codex exec` / the executable
-        argv = argv[:at] + list(access.args) + argv[at:]
-        env = {**os.environ, **access.env} if access.env else None
-    timed_out = False
-    with open(log_path, "w", encoding="utf-8", errors="replace") as log:
-        log.write(f"$ {' '.join(argv[:4])} ...\n")
-        if access is not None and (access.summary.get("mcp") or access.summary.get("env")):
-            log.write(f"[nexo] MCP: {', '.join(access.summary['mcp']) or 'none'} · "
-                      f"env: {', '.join(access.summary['env']) or 'none'}\n")
-        log.write("\n")
-        log.flush()
-        proc = subprocess.Popen(
-            argv,
-            cwd=cwd,
-            env=env,
-            **HIDDEN,
-            stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-        if stdin_text is not None:
-            proc.stdin.write(stdin_text)
-            proc.stdin.close()
-        try:
-            exit_code = proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-            timed_out, exit_code = True, -1
-            log.write(f"\n[nexo] timed out after {timeout}s\n")
-    full = log_path.read_text(encoding="utf-8", errors="replace")
-    if access is not None:
-        access.cleanup()
-        if access.redact:
-            for value in sorted(access.redact, key=len, reverse=True):
-                full = full.replace(value, "••••")
-            log_path.write_text(full, encoding="utf-8")
-    output = full.split("\n\n", 1)[-1]
-    return RunResult(exit_code, output, log_path, timed_out)
+    try:
+        argv = resolve(argv)
+        env = None
+        if access is not None:
+            at = 2 if len(argv) > 1 and argv[1] == "exec" else 1  # after `codex exec` / the executable
+            argv = argv[:at] + list(access.args) + argv[at:]
+            env = {**os.environ, **access.env} if access.env else None
+        timed_out = False
+        with open(log_path, "w", encoding="utf-8", errors="replace") as log:
+            log.write(f"$ {' '.join(argv[:4])} ...\n")
+            if access is not None and (access.summary.get("mcp") or access.summary.get("env")):
+                log.write(f"[nexo] MCP: {', '.join(access.summary['mcp']) or 'none'} · "
+                          f"env: {', '.join(access.summary['env']) or 'none'}\n")
+            log.write("\n")
+            log.flush()
+            proc = subprocess.Popen(
+                argv,
+                cwd=cwd,
+                env=env,
+                **HIDDEN,
+                stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            if stdin_text is not None:
+                proc.stdin.write(stdin_text)
+                proc.stdin.close()
+            try:
+                exit_code = proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                timed_out, exit_code = True, -1
+                log.write(f"\n[nexo] timed out after {timeout}s\n")
+        full = log_path.read_text(encoding="utf-8", errors="replace")
+        if access is not None:
+            access.cleanup()
+            if access.redact:
+                for value in sorted(access.redact, key=len, reverse=True):
+                    full = full.replace(value, "••••")
+                log_path.write_text(full, encoding="utf-8")
+        output = full.split("\n\n", 1)[-1]
+        return RunResult(exit_code, output, log_path, timed_out)
+    finally:
+        _cleanup_agy_prompt_dirs(argv)
 
 
 def readiness() -> list[tuple[str, str | None]]:

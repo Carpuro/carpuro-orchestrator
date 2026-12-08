@@ -444,7 +444,10 @@ async function loadWorkBoard() {
 // The left column groups everything by project (the top level; objectives come next, see
 // docs/objectives.md). "Current" shows what is open (agent work and unfinished tasks);
 // "History" shows what was closed (merged, abandoned, rejected, no changes, failed).
-const CLOSED_TASK = new Set(["merged", "rejected", "no_changes", "failed", "error", "cancelled"]);
+const CLOSED_TASK = new Set(["merged", "rejected", "cancelled"]);
+// failed / error / merge_failed / no_changes stay in Current, in "Needs attention" (shown first).
+const ATTENTION_TASK = new Set(["failed", "error", "merge_failed", "no_changes"]);
+const needsAttention = (t) => ATTENTION_TASK.has(t.status) && !t.running;
 const prefGet = (k, d) => { try { return localStorage.getItem(k) || d; } catch (e) { return d; } };
 const prefSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* private window */ } };
 let listMode = prefGet("nexo.listMode", "current");
@@ -603,6 +606,7 @@ function taskRow(t) {
   if (t.check_status) m.append(el("span", "pill " + (t.check_status === "passed" ? "s-ok" : "s-bad"), "checks " + t.check_status));
   m.append(el("span", null, ago(t.updated_at)));
   b.append(m);
+  if (t.attention) b.append(el("span", "attention-reason", t.attention.text));
   b.onclick = () => select(t.id);
   return b;
 }
@@ -644,6 +648,7 @@ function renderLevels() {
   box.replaceChildren();
   const visibleTasks = tasks.filter(t => !(t.group_id || "").startsWith("bench-"));
   const currentTasks = visibleTasks.filter(t => !taskClosed(t)), closedTasks = visibleTasks.filter(taskClosed);
+  const attentionTasks = listMode === "current" ? currentTasks.filter(needsAttention) : [];
   const currentWork = workItems.filter(w => w.kind !== "task");
 
   const bar = el("div", "level-bar");
@@ -670,6 +675,12 @@ function renderLevels() {
     if (chips.children.length) box.append(chips);
   }
 
+  if (attentionTasks.length) {
+    const sec = el("div", "level-attention");
+    sec.append(el("div", "level-attention-head", `Needs attention · ${attentionTasks.length}`));
+    attentionTasks.sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || "")).forEach(t => sec.append(taskRow(t)));
+    box.append(sec);
+  }
   const groups = new Map();
   const add = (repo, kind, obj) => {
     const project = projectData.find(p => p.repos.some(r => sameRepo(r, repo)));
@@ -680,7 +691,7 @@ function renderLevels() {
   if (listMode === "history") {
     historyWork.forEach(w => add(w.repo, "history", w)); closedTasks.forEach(t => add(t.repo, "task", t));
   } else {
-    currentWork.forEach(w => add(w.repo, "work", w)); currentTasks.forEach(t => add(t.repo, "task", t));
+    currentWork.forEach(w => add(w.repo, "work", w)); currentTasks.filter(t => !needsAttention(t)).forEach(t => add(t.repo, "task", t));
   }
   projectData.forEach(p => { if (!groups.has(p.id)) groups.set(p.id, []); });
   if (!groups.size) {

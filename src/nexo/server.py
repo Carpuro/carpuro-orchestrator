@@ -30,7 +30,7 @@ from . import chat, projects, objectives
 TOKEN = secrets.token_urlsafe(24)
 MAX_LOG_CHARS = 40_000
 MAX_DIFF_CHARS = 200_000
-TASK_PATH = re.compile(r"^/api/tasks/([0-9a-f]{4,32})(?:/(approve|reject|revise|rebase|resolve|retry|discard|trail))?$")
+TASK_PATH = re.compile(r"^/api/tasks/([0-9a-f]{4,32})(?:/(approve|reject|revise|rebase|resolve|retry|discard|trail|resume_step|queue_approve))?$")
 WORK_REVIEW = re.compile(r"^/api/work/([0-9a-f]{8})/(diff|summary)$")
 WORK_FLOW = re.compile(r"^/api/work/([0-9a-f]{8})/(readiness|rebase|ask|retarget)$")
 WORK_PATH = re.compile(r"^/api/work/([0-9a-f]{8})/(merge|abandon|reopen|nudge|reassign|pause|archive|supersede)$")
@@ -84,7 +84,46 @@ def _row(row) -> dict:
     data = dict(row)
     with _active_lock:
         data["running"] = row["id"] in _active
+    if row["status"] in ATTENTION_STATUSES and not data["running"]:
+        data["attention"] = graph.explain_error(row["note"], row["status"])
     return data
+
+
+ATTENTION_STATUSES = ("failed", "error", "merge_failed", "no_changes")
+
+
+def pending_approve_path() -> Path:
+    return config.home() / "pending_approve.json"
+
+
+def queue_approve(task_id: str, cancel: bool = False) -> None:
+    """Remember an approve to perform once, right after the next restart."""
+    path = pending_approve_path()
+    if cancel:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"task_id": task_id}), encoding="utf-8")
+
+
+def run_pending_approve() -> str | None:
+    """Perform the queued approve once (the flag is cleared first). Returns the task id or None."""
+    path = pending_approve_path()
+    try:
+        task_id = json.loads(path.read_text(encoding="utf-8")).get("task_id")
+    except (OSError, ValueError, AttributeError):
+        task_id = None
+    path.unlink(missing_ok=True)
+    if not task_id:
+        return None
+    try:
+        row = graph.check_decision(task_id, "approve")
+        store.update(row["id"], status="approve…")
+        _in_background(row["id"], graph.resume, row["id"], "approve", "")
+    except (ValueError, gitops.GitError, OSError) as exc:
+        trail.safe_add(f"task:{task_id}", "orchestrator", "error", "Approve after restart was not performed", str(exc))
+        return None
+    return task_id
 
 
 def _in_background(task_id: str, fn, *args) -> None:
@@ -151,6 +190,8 @@ def _detail(task_id: str) -> dict | None:
     data["options"] = store.options(row)
     data["objective"] = objectives.get(row["objective_id"]) if row["objective_id"] else None
     data["merge_conflicts"] = json.loads(row["merge_conflicts"] or "[]")
+    if row["status"] in ("failed", "error") and not data["running"]:
+        data["pending_node"] = graph.pending_node(row["id"])
     if row["status"] in ("awaiting_approval", "merge_failed"):
         try:
             data["readiness"] = mergeflow.item_readiness(dict(row), task=True)
@@ -565,6 +606,13 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Task is already running")
                 row = graph.check_decision(match.group(1), action)
                 feedback = (body.get("feedback") or "").strip()
+                if action == "queue_approve":
+                    queue_approve(row["id"], cancel=bool(body.get("cancel")))
+                    return self._json(200, {"id": row["id"], "action": action})
+                if action == "resume_step":
+                    store.update(row["id"], status=graph.STEP_STATUS[graph.pending_node(row["id"])], note=None, finished_at=None)
+                    _in_background(row["id"], graph.resume_step, row["id"])
+                    return self._json(202, {"id": row["id"], "action": action})
                 if action == "discard":
                     graph.discard_failed(row["id"])
                     return self._json(200, {"id": row["id"], "action": action})
@@ -626,6 +674,7 @@ def serve(port: int = 8765, open_browser: bool = True) -> None:
         httpd.restart_requested = True
         httpd.shutdown()
     httpd.restart_callback = restart
+    run_pending_approve()
     print(f"nexo dashboard on {url}  (Ctrl+C to stop)")
     if open_browser:
         import webbrowser
