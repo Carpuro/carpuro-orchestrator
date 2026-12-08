@@ -1,4 +1,5 @@
 import json
+import shutil
 from pathlib import Path
 
 from nexo import agents, availability, connections
@@ -34,6 +35,59 @@ def test_antigravity_worker_and_reviewer_commands():
     argv_rev, stdin_rev = agent.reviewer("Review diff", Path("."), {"permission": "auto", "model": "gemini-4-hydrogen-medium"})
     assert argv_rev == ["agy", "--mode", "plan", "--model", "gemini-4-hydrogen-medium", "-p", "Review diff"]
     assert stdin_rev is None
+
+    at_limit = "a" * agents.AGY_INLINE_LIMIT
+    argv_limit, stdin_limit = agent.reviewer(at_limit, Path("."), {})
+    assert argv_limit == ["agy", "--mode", "plan", "-p", at_limit]
+    assert stdin_limit is None
+
+
+def test_antigravity_long_prompt_uses_temp_file():
+    agent = agents.get("antigravity")
+    long_prompt = "Review this diff:\n" + ("x" * agents.AGY_INLINE_LIMIT)
+    for builder, opts in (
+        (agent.worker, {"model": "gemini-4-neon-high"}),
+        (agent.reviewer, {"model": "gemini-4-hydrogen-medium"}),
+    ):
+        argv, stdin = builder(long_prompt, Path("."), opts)
+        assert stdin is None
+        assert "--add-dir" in argv
+        tmpdir = Path(argv[argv.index("--add-dir") + 1])
+        try:
+            assert tmpdir.name.startswith("nexo-agy-")
+            prompt_file = tmpdir / "prompt.md"
+            assert prompt_file.read_text(encoding="utf-8") == long_prompt
+            prompt_arg = argv[argv.index("-p") + 1]
+            assert prompt_arg == f"Read the file {prompt_file} and follow the instructions in it exactly."
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def test_antigravity_run_cleans_up_temp_prompt_dir(tmp_path, monkeypatch):
+    long_prompt = "y" * (agents.AGY_INLINE_LIMIT + 1)
+    seen = {}
+
+    class FakePopen:
+        def __init__(self, argv, **kwargs):
+            tmpdir = Path(argv[argv.index("--add-dir") + 1])
+            seen["tmpdir"] = tmpdir
+            seen["existed"] = tmpdir.is_dir()
+            seen["content"] = (tmpdir / "prompt.md").read_text(encoding="utf-8")
+            kwargs["stdout"].write("OK\n")
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(agents, "resolve", lambda argv: argv)
+    monkeypatch.setattr(agents.subprocess, "Popen", FakePopen)
+
+    result = agents.run(agents.get("antigravity"), "reviewer", long_prompt, tmp_path, tmp_path / "run.log")
+    assert result.exit_code == 0
+    assert result.output.strip() == "OK"
+    assert seen["existed"] is True
+    assert seen["content"] == long_prompt
+    assert not seen["tmpdir"].exists()
+    assert not str(seen["tmpdir"]).startswith(str(tmp_path))
 
 
 def test_antigravity_signed_in_check(monkeypatch):
