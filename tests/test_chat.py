@@ -88,7 +88,9 @@ def test_summary_is_capped_and_refreshed_every_ten_messages(monkeypatch):
         assert role_name == "reviewer"
         prompts.append(prompt)
         seen_opts.append(dict(opts or {}))
-        return SimpleNamespace(exit_code=0, output="S" * 2400)
+        if prompt.startswith("Summarize the conversation"):
+            return SimpleNamespace(exit_code=0, output="S" * 2400)
+        return SimpleNamespace(exit_code=0, output=f"reply-{len(prompts)}")
 
     monkeypatch.setattr(chat.agents, "run", fake_long_run)
 
