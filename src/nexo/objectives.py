@@ -26,7 +26,19 @@ def _init(conn) -> None:
 def _detail(conn, row) -> dict:
     data = dict(row)
     data["criteria"] = json.loads(data["criteria"])
-    data["tasks"] = [dict(r) for r in conn.execute("SELECT id, title, task, repo, status FROM tasks WHERE objective_id = ?", (data["id"],))]
+    data["tasks"] = [dict(r) for r in conn.execute("SELECT * FROM tasks WHERE objective_id = ?", (data["id"],))]
+    changed = False
+    for task in data["tasks"]:
+        options = json.loads(task["options"] or "{}")
+        index = options.get("criterion_index")
+        task["criterion_index"] = index
+        if (task["status"] == "merged" and type(index) is int
+                and 0 <= index < len(data["criteria"]) and not data["criteria"][index]["met"]):
+            data["criteria"][index]["met"] = True
+            changed = True
+    if changed:
+        conn.execute("UPDATE objectives SET criteria=?, updated_at=? WHERE id=?",
+                     (json.dumps(data["criteria"]), store._now(), data["id"]))
     data["work"] = [dict(r) for r in conn.execute("SELECT id, intent, repo, status FROM work WHERE objective_id = ?", (data["id"],))]
     items = data["tasks"] + data["work"]
     done = sum(r["status"] in ("merged", "done", "no_changes") for r in items)

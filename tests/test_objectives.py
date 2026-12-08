@@ -185,6 +185,81 @@ def test_link_existing_task_via_api(base_url, tmp_path):
     assert call(url)[1]["progress"]["done"] == 1
 
 
+def test_criterion_link_validated_and_auto_ticks_only_on_merge(base_url, repo, monkeypatch):
+    from nexo import server
+    monkeypatch.setattr(server, "_in_background", lambda *args: None)
+    project = projects.create("Demo", [str(repo)])
+    obj = objectives.save({"project_id": project["id"], "title": "Ship",
+                           "criteria": [{"text": "Accepted", "met": False}, {"text": "Other", "met": False}]})
+    body = {"repo": str(repo), "task": "Deliver accepted feature", "agent": "fake", "backlog": True,
+            "objective_id": obj["id"], "criterion_index": 0}
+    for invalid in (-1, 2, True, "0"):
+        assert call(base_url + "/api/tasks", "POST", {**body, "criterion_index": invalid})[0] == 400
+    status, created = call(base_url + "/api/tasks", "POST", body)
+    assert status == 201
+    tid = created["id"]
+    assert store.options(store.get(tid))["criterion_index"] == 0
+    for state in ("backlog", "ready", "awaiting_approval", "rejected"):
+        store.update(tid, status=state)
+        assert not objectives.get(obj["id"])["criteria"][0]["met"]
+    store.update(tid, status="merged")
+    result = call(base_url + "/api/objectives/" + obj["id"])[1]
+    assert result["criteria"] == [{"text": "Accepted", "met": True}, {"text": "Other", "met": False}]
+    assert result["tasks"][0]["criterion_index"] == 0
+    with store.connect() as conn:
+        persisted = json.loads(conn.execute("SELECT criteria FROM objectives WHERE id=?", (obj["id"],)).fetchone()[0])
+    assert persisted[0]["met"] is True
+
+
+def test_objective_advisor_drafts_are_read_only_and_accept_to_backlog(base_url, repo, monkeypatch):
+    from nexo import server
+    calls = []
+    monkeypatch.setattr(server, "_ensure_available", lambda names: None)
+    monkeypatch.setattr(server.roles, "load", lambda: {"advisor": {"agent": "fake", "model": "advisor-model", "effort": "low"},
+                                                      "worker": {"agent": "fake"}})
+    def draft(request, path, agent, model, effort):
+        calls.append((request, path, agent, model, effort))
+        return {"instructions": "Title: Ship the feature\nSize: S\nSpec: Implement feature\nCONTEXT MANIFEST\n- feature.py\nAcceptance: Feature works"}
+    monkeypatch.setattr(server.planner, "plan", draft)
+    project = projects.create("Demo", [str(repo)])
+    obj = objectives.save({"project_id": project["id"], "title": "Ship",
+                           "criteria": [{"text": "Feature works", "met": False}]})
+    url = base_url + "/api/objectives/" + obj["id"] + "/plan"
+    for indices in ([], [True], [-1], [1], [0, 0], [{}]):
+        assert call(url, "POST", {"criteria": indices})[0] == 400
+    status, result = call(url, "POST", {"criteria": [0]})
+    assert status == 200 and not store.all_tasks(-1)
+    assert calls[0][2:] == ("fake", "advisor-model", "low")
+    assert "Read-only" in calls[0][0]
+    item = result["drafts"][0]
+    assert item["estimate"] == "S" and item["title"] == "Ship the feature"
+    item.update(repo=str(repo), agent="fake", objective_id=obj["id"], backlog=True, acceptance=[item["acceptance"]])
+    status, created = call(base_url + "/api/tasks", "POST", item)
+    assert status == 201
+    assert store.get(created["id"])["status"] == "backlog"
+
+
+def test_objective_run_next_scopes_and_reserves_one_task(base_url, tmp_path, monkeypatch):
+    from nexo import server
+    started = []
+    monkeypatch.setattr(server, "_ensure_available", lambda names: None)
+    monkeypatch.setattr(server, "_in_background", lambda tid, *args: started.append(tid))
+    monkeypatch.setattr(server, "_restart_pending", False)
+    monkeypatch.setattr(server, "_active", set())
+    project = projects.create("Demo", [str(tmp_path)])
+    obj = objectives.save({"project_id": project["id"], "title": "Ship"})
+    own = task(tmp_path, "aaa11111", "ready")
+    other = task(tmp_path, "aaa22222", "ready")
+    store.update(own, objective_id=obj["id"], priority=10)
+    store.update(other, priority=0)
+    store.queue_enabled(project["id"], False)
+    url = base_url + "/api/objectives/" + obj["id"] + "/run_next"
+    assert call(url, "POST", {})[1] == {"started": [own]}
+    assert started == [own] and store.get(own)["status"] == "queued"
+    assert store.get(other)["status"] == "ready"
+    assert call(url, "POST", {})[1] == {"started": []}
+
+
 @pytest.mark.parametrize("linked", [False, True])
 def test_reassign_transfers_objective_and_preserves_progress(base_url, tmp_path, linked):
     wid = work_item(tmp_path)

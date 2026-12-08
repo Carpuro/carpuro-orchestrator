@@ -10,6 +10,91 @@ PAGE = Path(__file__).resolve().parents[1] / "src" / "nexo" / "ui" / "index.html
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_step_state_and_objective_progress():
+    from nexo.proc import HIDDEN
+    html = PAGE.read_text(encoding="utf-8")
+    interface = PAGE.with_name("interface.js").read_text(encoding="utf-8")
+    helpers = "function stepState(task)" + html.split("function stepState(task)", 1)[1].split("function taskDetailHeader", 1)[0]
+    helpers += "function objectiveProgress(objective, items)" + interface.split("function objectiveProgress(objective, items)", 1)[1].split("function detailTarget", 1)[0]
+    script = "const assert=require('node:assert/strict');\n" + helpers + r'''
+assert.equal(stepState({status:'backlog'}).current, 'Work');
+assert.equal(stepState({status:'checking'}).current, 'Checks');
+const fixing=stepState({status:'working',check_status:'failed',rounds:2,options:{max_rounds:4}});
+assert.equal(fixing.current,'Work'); assert.equal(fixing.failed,'Checks');
+assert.equal(fixing.round,2); assert.equal(fixing.maxRounds,4);
+assert.equal(stepState({status:'reviewing',check_status:'passed',verdict:'CHANGES'}).failed,'Review');
+assert.equal(stepState({status:'error',pending_node:'reviewer'}).failed,'Review');
+assert.equal(stepState({status:'merge_failed'}).failed,'Merged');
+assert.equal(stepState({status:'awaiting_approval'}).current,'Approval');
+assert.ok(stepState({status:'merged',check_status:'failed'}).steps.every(s=>s.state==='done'));
+const objective={id:'o',criteria:[{met:true},{met:false}]};
+const items=[{id:'1',objective_id:'o',status:'merged'},{id:'2',objective_id:'o',status:'working'},
+ {id:'3',objective_id:'other',status:'merged'}];
+assert.deepEqual(objectiveProgress(objective,items),{done:1,total:2,criteria_met:1,criteria_total:2,ratio:.5});
+assert.equal(objectiveProgress({id:'empty'},[]).ratio,0);
+assert.equal(objectiveProgress({id:'o',criteria:[{met:true}]},[]).ratio,1);
+assert.equal(items[1].status,'working'); assert.equal(objective.criteria[1].met,false);
+'''
+    proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_objective_board_keeps_task_detail_inline_and_drafts_unstarted():
+    from nexo.proc import HIDDEN
+    html = PAGE.read_text(encoding="utf-8")
+    interface = PAGE.with_name("interface.js").read_text(encoding="utf-8")
+    workspace = "let selectedObjective" + interface.split("let selectedObjective", 1)[1].split("const repoName", 1)[0]
+    header = "function stepState(task)" + html.split("function stepState(task)", 1)[1].split("function renderDetail()", 1)[0]
+    script = r'''
+const assert=require('node:assert/strict');
+function el(tag, cls, text) { return {tag,cls,text:text || '',children:[],style:{},dataset:{},value:'',scrollTop:0,
+ classList:{add(){},remove(){}},setAttribute(k,v){this[k]=v;},append(...x){this.children.push(...x);},
+ replaceChildren(...x){this.children=x;}}; }
+const root=el('div'); root.id='detail';
+function walk(n) {return typeof n==='object' ? [n,...n.children.flatMap(walk)] : [];}
+const $=id=>walk(root).find(n=>n.id===id);
+const document={activeElement:null};
+function Option(text,value){this.text=text;this.value=value;this.children=[];}
+const NAMES={fake:'Fake'}, firstLine=s=>s.split('\n')[0], label=s=>s, statusClass=()=>'', WORK_STATE_CLASS=()=>'';
+const logo=()=>el('img'), pendingTask=t=>['ready','backlog'].includes(t.status), repoName=()=> 'Demo', sameRepo=(a,b)=>a===b;
+const dur=n=>n+'s', modelLabel=m=>m || 'default'; let selected=null,selectedWork=null,detail=null,tab=null,openLog=null,loads=0,posts=[];
+const projectData=[{id:'p',name:'Project',repos:['/repo'],queue_enabled:false}];
+const objectiveData=[{id:'o',project_id:'p',title:'Objective',why:'Purpose',criteria:[{text:'Works',met:false}],
+ tasks:[{id:'a',title:'First',task:'Spec',status:'backlog',criterion_index:0},{id:'b',title:'Second',task:'Other',status:'ready'}],work:[]}];
+const tasks=[],workItems=[],historyWork=[];
+async function loadDetail(){loads++;} function toast(){} async function refresh(){}
+async function post(url,body){posts.push({url,body});return {};}
+async function api(){return {drafts:[{criterion_index:0,title:'Draft',task:'CONTEXT MANIFEST\n- exact.js',estimate:'S',acceptance:'Works'}]};}
+''' + workspace + header + r'''
+(async()=>{
+ selectedObjective='o'; renderObjectivePage();
+ assert.ok($('objectiveMain')); assert.ok($('objectiveDetail'));
+ const pane=$('objectiveDetail');
+ const cards=walk(root).filter(n=>n.cls==='objective-card'); assert.equal(cards.length,2);
+ cards[0].onclick(); assert.equal(selected,'a'); assert.equal(loads,1);
+ assert.equal(selectedObjective,'o'); assert.equal($('objectiveDetail'),pane);
+ const ready=cards[0].children.find(n=>n.text==='Mark Ready');
+ await ready.onclick({stopPropagation(){}}); assert.equal(posts[0].url,'/api/tasks/a/ready');
+ objectiveDrafts.set('o',[{criterion_index:0,title:'Draft',task:'CONTEXT MANIFEST\n- exact.js',estimate:'S',acceptance:'Works'}]);
+ renderObjectivePage(); assert.equal(posts.length,1);
+ const form=walk(root).find(n=>n.cls==='objective-draft');
+ await form.onsubmit({preventDefault(){}});
+ assert.equal(posts.at(-1).url,'/api/tasks'); assert.equal(posts.at(-1).body.backlog,true);
+ assert.equal(posts.at(-1).body.criterion_index,0); assert.deepEqual(posts.at(-1).body.acceptance,['Works']);
+ const head=taskDetailHeader({id:'a',title:'First',repo:'/repo',base:'main',branch:'feature',agent:'fake',
+  status:'working',check_status:'failed',rounds:2,running:true,options:{max_rounds:3},
+  logs:[{name:'check-1.log',text:'FAILED test_feature - 1 failed, 288 passed'}],created_at:new Date().toISOString()});
+ const text=walk(head).map(n=>n.text).join(' ');
+ assert.match(text,/round 2\/3/); assert.match(text,/Fake is fixing it in round 2/);
+ assert.match(text,/FAILED test_feature/); assert.match(text,/Details/);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+'''
+    proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_update_banner_retry_discard_and_worker_actions():
     import re
     from nexo.proc import HIDDEN

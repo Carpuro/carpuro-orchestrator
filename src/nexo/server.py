@@ -177,6 +177,13 @@ def _create_tasks(body: dict) -> list[str]:
         _ensure_available([w.get("agent") for w in workers] + [reviewer])
     group_id = "cmp-" + store.new_id() if len(workers) > 1 else None
     base_options = dict(body.get("options") or {})
+    criterion_index = body.get("criterion_index", base_options.get("criterion_index"))
+    if criterion_index is not None:
+        objective = objectives.get(body.get("objective_id"))
+        if (not objective or type(criterion_index) is not int
+                or not 0 <= criterion_index < len(objective["criteria"])):
+            raise ValueError("Select a valid objective criterion")
+        base_options["criterion_index"] = criterion_index
     project = projects.for_repo(body["repo"])
     if project and "check_cmd" not in base_options:
         base_options["check_cmd"] = project["check_cmd"]
@@ -194,6 +201,11 @@ def _create_tasks(body: dict) -> list[str]:
             depends_on=body.get("depends_on"), estimate=body.get("estimate"),
             target_date=body.get("target_date"), acceptance=body.get("acceptance"),
         ))
+        if criterion_index is not None:
+            # The graph accepts only execution options. Keep this UI association
+            # on the persisted task as well, without widening graph state.
+            saved_options = store.options(store.get(ids[-1]))
+            store.update(ids[-1], options=json.dumps({**saved_options, "criterion_index": criterion_index}))
     return ids
 
 
@@ -222,13 +234,24 @@ def _backlog_action(task_id: str, action: str, body: dict) -> dict:
             raise ValueError("Only idle backlog or ready tasks can be changed")
         if action == "priority":
             project = projects.for_repo(row["repo"])
-            store.reorder(row["id"], project["repos"] if project else [row["repo"]], body)
+            repos = project["repos"] if project else [row["repo"]]
+            if body == {"position": "last"}:
+                keys = {projects.repo_key(repo) for repo in repos}
+                pending = sorted((r for r in store.all_tasks(-1) if r["status"] in ("backlog", "ready")
+                                  and projects.repo_key(r["repo"]) in keys and r["id"] != row["id"]),
+                                 key=lambda r: (r["priority"] is None, r["priority"] or 0, r["created_at"], r["id"]))
+                with store.connect() as conn:
+                    for priority, item in enumerate([*pending, row]):
+                        conn.execute("UPDATE tasks SET priority=?, updated_at=? WHERE id=?",
+                                     (priority, store._now(), item["id"]))
+            else:
+                store.reorder(row["id"], repos, body)
         else:
             store.update(row["id"], status="ready" if action == "ready" else "backlog")
         return _row(store.get(row["id"]))
 
 
-def _queue_tick() -> list[str]:
+def _queue_tick(objective_id: str | None = None) -> list[str]:
     """Start at most one eligible task per idle repository, using persisted state."""
     started = []
     with _active_lock:
@@ -238,9 +261,11 @@ def _queue_tick() -> list[str]:
         busy = {projects.repo_key(r["repo"]) for r in rows if r["id"] in _active or r["status"] in
                 ("queued", "preparing", "working", "committing", "checking", "reviewing", "auto-resolving", "merging", "awaiting_approval")}
         for row in _queue_candidates(rows):
+            if objective_id and row["objective_id"] != objective_id:
+                continue
             repo = projects.repo_key(row["repo"])
             project = projects.for_repo(row["repo"])
-            if repo in busy or (project and not store.queue_enabled(project["id"])):
+            if repo in busy or (not objective_id and project and not store.queue_enabled(project["id"])):
                 continue
             try:
                 _ensure_available([row["agent"], row["reviewer"]])
@@ -260,6 +285,8 @@ def _queue_tick() -> list[str]:
                 raise
             busy.add(repo)
             started.append(row["id"])
+            if objective_id:
+                break
     return started
 
 
@@ -542,6 +569,44 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, _queue_project(projects.update(project.group(1), body)))
             if path == "/api/objectives":
                 return self._json(201, objectives.save(body))
+            objective_action = re.fullmatch(r"/api/objectives/([0-9a-f]{8})/(plan|run_next)", path)
+            if objective_action:
+                obj = objectives.get(objective_action.group(1))
+                if not obj:
+                    return self._error(404, "Objective not found")
+                if objective_action.group(2) == "run_next":
+                    started = _queue_tick(obj["id"])
+                    return self._json(200, {"started": started})
+                indices = body.get("criteria", [])
+                if (not isinstance(indices, list) or not indices
+                        or any(type(i) is not int or not 0 <= i < len(obj["criteria"]) for i in indices)
+                        or len(indices) != len(set(indices))):
+                    raise ValueError("Select valid criteria to plan")
+                project = projects.get(obj["project_id"])
+                repo = body.get("repo") or project["repos"][0]
+                objectives.validate_repo(obj["id"], repo)
+                role = roles.load()["advisor"]
+                _ensure_available([role["agent"]])
+                drafts = []
+                for index in indices:
+                    text = obj["criteria"][index]["text"]
+                    request = (f"Read-only objective planning. Objective: {obj['title']}\nWhy: {obj['why']}\n"
+                               f"Draft exactly one backlog task for criterion: {text}\n"
+                               "Read only the files needed to identify the implementation scope. Do not edit files or run tasks. "
+                               "Return instructions starting with Title: and Size: S or Size: M, then a precise spec, "
+                               "a CONTEXT MANIFEST of exact existing file paths, and Acceptance criteria. "
+                               "Keep scope to this criterion. The owner must accept the draft before it is created.")
+                    # Reuse the read-only instruction drafting harness, but route
+                    # to the configured advisor rather than the planner role.
+                    result = planner.plan(request, Path(repo), role["agent"], role.get("model") or "", role.get("effort") or "")
+                    spec = result.get("instructions", "").strip()
+                    if not spec or "CONTEXT MANIFEST" not in spec:
+                        raise ValueError("Advisor returned no spec with a CONTEXT MANIFEST; try planning again")
+                    title = re.search(r"^\s*(?:#+\s*)?Title:\s*(.+)$", spec, re.M | re.I)
+                    size = re.search(r"\bSize:\s*([SM])\b", spec, re.I)
+                    drafts.append({"criterion_index": index, "title": title.group(1).strip() if title else text,
+                                   "task": spec, "estimate": size.group(1).upper() if size else "M", "acceptance": text})
+                return self._json(200, {"drafts": drafts})
             objective = re.fullmatch(r"/api/objectives/([0-9a-f]{8})", path)
             if objective:
                 if not objectives.get(objective.group(1)):
