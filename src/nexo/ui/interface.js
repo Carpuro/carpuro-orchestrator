@@ -611,6 +611,36 @@ function taskRow(t) {
   return b;
 }
 
+const pendingTask = t => ["backlog", "ready"].includes(t.status);
+const priorityOrder = (a, b) => (a.priority ?? Infinity) - (b.priority ?? Infinity) || a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id);
+
+function backlogRow(t, pending) {
+  const row = el("div", "backlog-row");
+  row.append(taskRow(t));
+  const controls = el("div", "library-actions");
+  const ready = el("input"); ready.type = "checkbox"; ready.checked = t.status === "ready";
+  const label = el("label", null, "Ready "); label.prepend(ready); controls.append(label);
+  const act = async (action, body = {}) => {
+    try { await post(`/api/tasks/${t.id}/${action}`, body); await loadObjectiveData(); await refresh(); }
+    catch (e) { toast(e.message); }
+  };
+  ready.onchange = () => act(ready.checked ? "ready" : "unready");
+  const index = pending.findIndex(p => p.id === t.id);
+  for (const [text, offset] of [["↑", -1], ["↓", 1]]) {
+    const button = el("button", "btn sm", text); button.type = "button";
+    button.setAttribute("aria-label", offset < 0 ? "Move up in queue" : "Move down in queue");
+    button.disabled = index + offset < 0 || index + offset >= pending.length;
+    button.onclick = () => offset < 0 ? act("priority", {before: pending[index - 1].id}) :
+      post(`/api/tasks/${pending[index + 1].id}/priority`, {before: t.id}).then(async () => { await loadObjectiveData(); await refresh(); }).catch(e => toast(e.message));
+    controls.append(button);
+  }
+  if (t.estimate) controls.append(el("span", "chip", t.estimate));
+  if (t.target_date) controls.append(el("span", "chip", t.target_date));
+  row.append(controls);
+  for (const title of t.blocked_by || []) row.append(el("div", "muted", `blocked by ${title}`));
+  return row;
+}
+
 function historyRow(w) {
   const row = el("button", "work-row" + (selectedWork === w.id ? " sel" : ""));
   const text = el("span", "work-text");
@@ -701,7 +731,8 @@ function renderLevels() {
   const latest = (rows) => rows.reduce((m, r) => (r.when > m ? r.when : m), "");
   for (const [name, rows] of [...groups].sort((a, b) => latest(b[1]).localeCompare(latest(a[1])))) {
     const project = projectData.find(p => p.id === name);
-    rows.sort((a, b) => b.when.localeCompare(a.when));
+    rows.sort((a, b) => pendingTask(a.obj) && pendingTask(b.obj) ? priorityOrder(a.obj, b.obj) :
+      Number(pendingTask(b.obj)) - Number(pendingTask(a.obj)) || b.when.localeCompare(a.when));
     const open = !collapsedProjects.has(name);
     const sec = el("div", "level-project");
     const head = el("button", "level-head");
@@ -714,7 +745,20 @@ function renderLevels() {
     sec.append(head);
     if (open) {
       const items = el("div", "level-items");
-      const appendRow = r => items.append(r.kind === "work" ? workRow(r.obj) : r.kind === "history" ? historyRow(r.obj) : taskRow(r.obj));
+      const pending = rows.filter(r => r.kind === "task" && pendingTask(r.obj)).map(r => r.obj).sort(priorityOrder);
+      if (project && listMode === "current") {
+        const next = project.queue_next?.title || "none";
+        const queue = el("button", "btn sm", `Queue: ${project.queue_enabled === false ? "off" : "on"} · next: ${next}`);
+        queue.onclick = async () => {
+          try {
+            await post(`/api/projects/${project.id}/queue`, {queue_enabled: project.queue_enabled === false});
+            await loadObjectiveData(); renderLevels();
+          } catch (e) { toast(e.message); }
+        };
+        items.append(queue);
+      }
+      const appendRow = r => items.append(r.kind === "work" ? workRow(r.obj) : r.kind === "history" ? historyRow(r.obj) :
+        pendingTask(r.obj) ? backlogRow(r.obj, pending) : taskRow(r.obj));
       for (const objective of objectiveData.filter(o => project && o.project_id === project.id)) {
         const p = objective.progress;
         const button = el("button", "btn sm", `${objective.title} · ${p.done}/${p.total} · criteria ${p.criteria_met}/${p.criteria_total} · ${objective.status}`);

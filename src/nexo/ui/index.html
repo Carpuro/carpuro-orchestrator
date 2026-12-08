@@ -861,6 +861,14 @@
         <input id="cRepoCustom" placeholder="Or paste a path: C:\…\repo" style="margin-top:6px" hidden>
         <label for="cObjective">Objective <small>(optional)</small></label>
         <select id="cObjective"><option value="">Unplanned</option></select>
+        <label for="cEstimate">Estimate</label>
+        <select id="cEstimate"><option value="">Unspecified</option><option>S</option><option>M</option><option>L</option></select>
+        <label for="cTargetDate">Target date</label>
+        <input id="cTargetDate" type="date">
+        <label for="cDependsOn">Depends on <small>(task IDs, comma separated)</small></label>
+        <input id="cDependsOn" placeholder="e.g. a1b2c3d4, e5f6a7b8">
+        <label for="cAcceptance">Acceptance criteria <small>(one per line)</small></label>
+        <textarea id="cAcceptance" rows="3"></textarea>
 
         <div class="lbl">Workers <small>· pick several to run the same task in parallel and compare</small></div>
         <div class="cards" id="cWorkers"></div>
@@ -895,6 +903,7 @@
       <div class="err" id="cErr"></div>
       <button type="button" class="btn" id="cCancel">Cancel</button>
       <button type="submit" class="btn primary" id="cStart">Start <kbd>Ctrl ↵</kbd></button>
+      <button type="submit" class="btn" id="cBacklog">Add to backlog</button>
     </div>
   </form>
 </dialog>
@@ -2125,15 +2134,19 @@ function initComposer() {
 
   $("cForm").onsubmit = async (ev) => {
     ev.preventDefault();
+    const backlog = ev.submitter?.id === "cBacklog";
     const workers = Object.entries(composer.workers).map(([agent, w]) => ({ agent, model: w.model, effort: w.effort }));
     if (!workers.length) { $("cErr").textContent = "Pick at least one worker"; return; }
     if (!$("cTask").value.trim()) { $("cErr").textContent = "Describe the task"; return; }
-    const btn = $("cStart"); btn.disabled = true; $("cErr").textContent = "";
+    const btn = $("cStart"); btn.disabled = true; $("cBacklog").disabled = true; $("cErr").textContent = "";
     try {
       const res = await post("/api/tasks", {
         title: $("cTitle").value.trim(), task: $("cTask").value, repo: repoValue(), base: $("cBase").value,
         workers, reviewer: composer.reviewer, reviewer_model: composer.reviewerOpts.model,
         objective_id: $("cObjective").value || null,
+        backlog, estimate: $("cEstimate").value || null, target_date: $("cTargetDate").value || null,
+        depends_on: $("cDependsOn").value.split(",").map(s => s.trim()).filter(Boolean),
+        acceptance: $("cAcceptance").value.split("\n").map(s => s.trim()).filter(Boolean),
         advice: adviceSnapshot(),
         plan: composer.planUndo == null ? null : { original: composer.planUndo, planner: composer.planner, task: $("cTask").value },
         options: {
@@ -2147,13 +2160,14 @@ function initComposer() {
       });
       $("composer").close();
       $("cTitle").value = ""; $("cTask").value = ""; composer.planUndo = null; composer.planner = null;
+      for (const id of ["cEstimate", "cTargetDate", "cDependsOn", "cAcceptance"]) $(id).value = "";
       $("cUndoPlan").hidden = true; $("cPlanInfo").textContent = "";
       advice.local = advice.ai = advice.aiKey = null; renderAdvice();
-      toast(res.ids.length > 1 ? `${res.ids.length} parallel runs started` : `Task ${res.id} started`);
+      toast(backlog ? "Added to backlog" : res.ids.length > 1 ? `${res.ids.length} parallel runs started` : `Task ${res.id} started`);
       setView("tasks"); selected = res.id; tab = "logs";
       await refresh();
     } catch (e) { $("cErr").textContent = e.message; }
-    finally { btn.disabled = false; updateSummary(); }
+    finally { btn.disabled = false; $("cBacklog").disabled = false; updateSummary(); }
   };
 }
 

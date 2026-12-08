@@ -567,6 +567,12 @@ def create(
     advice: dict | None = None,
     plan: dict | None = None,
     objective_id: str | None = None,
+    backlog: bool = False,
+    priority: int | None = None,
+    depends_on: list[str] | None = None,
+    estimate: str | None = None,
+    target_date: str | None = None,
+    acceptance: list[str] | None = None,
 ) -> str:
     """Validate inputs and register a queued task. Returns its id.
 
@@ -575,6 +581,25 @@ def create(
     """
     if not task.strip():
         raise ValueError("Task text is empty")
+    if priority is not None and type(priority) is not int:
+        raise ValueError("Priority must be an integer")
+    if estimate not in (None, "", "S", "M", "L"):
+        raise ValueError("Estimate must be S, M or L")
+    for name, value in (("depends_on", depends_on), ("acceptance", acceptance)):
+        if value is not None and (not isinstance(value, list) or any(not isinstance(v, str) or not v.strip() for v in value)):
+            raise ValueError(f"{name} must be a list of nonempty strings")
+    if target_date:
+        from datetime import date
+        try:
+            date.fromisoformat(target_date)
+        except (ValueError, TypeError):
+            raise ValueError("Target date must use YYYY-MM-DD") from None
+    dependencies = []
+    for dependency in depends_on or []:
+        row = store.get(dependency)
+        if not row:
+            raise ValueError(f"Unknown dependency: {dependency}")
+        dependencies.append(row["id"])
     agents.get(agent)
     if reviewer:
         agents.get(reviewer)
@@ -594,6 +619,9 @@ def create(
         agent=agent, reviewer=reviewer, title=(title or "").strip() or None,
         model=model or None, reviewer_model=reviewer_model or None,
         options=json.dumps(options), group_id=group_id, objective_id=objective_id,
+        status="backlog" if backlog else "queued", priority=priority,
+        depends_on=json.dumps(dependencies), estimate=estimate or None,
+        target_date=target_date or None, acceptance=json.dumps(acceptance or []),
     )
     _record_creation(task_id, task, agent, reviewer, model, options, advice, plan)
     return task_id
@@ -627,6 +655,8 @@ def start(task: str, repo: Path, agent: str, reviewer: str | None, base: str | N
 def execute(task_id: str) -> None:
     """Run a queued task until it pauses for approval or finishes."""
     row = store.get(task_id)
+    if row["status"] in ("backlog", "ready"):
+        raise ValueError("Task must be queued before execution")
     initial: TaskState = {
         key: row[key]
         for key in ("task", "title", "repo", "base", "branch", "worktree", "agent", "reviewer", "model", "reviewer_model")
