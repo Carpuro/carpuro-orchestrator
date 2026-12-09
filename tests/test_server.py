@@ -53,6 +53,31 @@ def test_api_requires_token(base_url):
     assert call(base_url + "/api/tasks", token="wrong")[0] == 401
 
 
+def test_tasks_since_filters_updates_and_returns_server_time(base_url):
+    from datetime import datetime, timezone
+    from urllib.parse import quote
+
+    for task_id in ("aaaabbbb", "ccccdddd", "eeeeffff"):
+        store.create(id=task_id, task="Test polling", repo="/unused", agent="fake", base="main",
+                     branch="test", worktree="/unused/worktree")
+    with store.connect() as conn:
+        for task_id, updated in (("aaaabbbb", "2026-01-01T00:00:00+00:00"),
+                                 ("ccccdddd", "2026-01-01T00:00:01+00:00"),
+                                 ("eeeeffff", "2026-01-01T00:00:02+00:00")):
+            conn.execute("UPDATE tasks SET updated_at=? WHERE id=?", (updated, task_id))
+    before = datetime.now(timezone.utc)
+    status, data = call(base_url + "/api/tasks?since=2026-01-01T00:00:01Z")
+    assert status == 200
+    assert [task["id"] for task in data["tasks"]] == ["eeeeffff"]
+    assert before <= datetime.fromisoformat(data["server_time"]) <= datetime.now(timezone.utc)
+    # ISO offsets compare as instants, and equality is excluded.
+    assert call(base_url + "/api/tasks?since=" + quote("2025-12-31T18:00:01-06:00"))[1]["tasks"] == data["tasks"]
+    assert call(base_url + "/api/tasks?since=" + quote(data["server_time"]))[1]["tasks"] == []
+    assert len(call(base_url + "/api/tasks")[1]) == 3  # legacy list contract
+    for invalid in ("", "bad", "2026-01-01T00:00:00"):
+        assert call(base_url + "/api/tasks?since=" + invalid)[0] == 400
+
+
 def test_task_trail_endpoint(base_url, repo):
     from nexo import graph
 

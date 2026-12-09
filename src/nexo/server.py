@@ -618,6 +618,18 @@ class Handler(BaseHTTPRequestHandler):
         if not self._authorized():
             return self._error(HTTPStatus.UNAUTHORIZED, "Missing or invalid token")
         if path == "/api/tasks":
+            query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+            if "since" in query:
+                try:
+                    since = datetime.fromisoformat(query["since"][0].replace("Z", "+00:00"))
+                    if since.tzinfo is None:
+                        raise ValueError("Timezone required")
+                except ValueError:
+                    return self._error(400, "since must be an ISO timestamp with timezone")
+                # Capture before reading so concurrent changes are seen next poll.
+                server_time = datetime.now(timezone.utc).isoformat()
+                rows = store.tasks_since(since.astimezone(timezone.utc).isoformat())
+                return self._json(200, {"tasks": [_row(r) for r in rows], "server_time": server_time})
             return self._json(200, [_row(r) for r in store.all_tasks(200, include_pending=True)])
         if path == "/api/projects":
             return self._json(200, [_queue_project(p) for p in projects.all_projects(

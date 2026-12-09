@@ -14,6 +14,68 @@ def _js(name: str) -> str:
     return (UI_DIR / "js" / name).read_text(encoding="utf-8")
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_task_refresh_delta_visibility_and_deferred_detail():
+    from nexo.proc import HIDDEN
+
+    tasks_js = _js("tasks.js").split("/* ---------------- composer", 1)[0]
+    loader = "function taskTextareaFocused" + _js("detail.js").split("function taskTextareaFocused", 1)[1]
+    script = r'''
+const assert = require('node:assert/strict');
+let selected='a', selectedObjective=null, tab='diff', openLog='worker.log', view='tasks';
+let detail={id:'a',status:'merge_failed',updated_at:'old'}, tasks=[{...detail}];
+let requests=[], renders=0, listRenders=0, pending=null;
+const document={hidden:false,activeElement:null};
+const parent={scrollTop:43,scrollLeft:0,parentElement:null};
+function node(tag,cls='',extra={}) {return {tagName:tag,className:cls,id:'',scrollTop:0,scrollLeft:0,...extra};}
+let textarea=node('TEXTAREA','',{placeholder:'Feedback',value:'Keep my draft'});
+let code=node('PRE','code',{scrollTop:81,scrollLeft:19});
+let more=node('DETAILS','task-details',{open:true,querySelector(){return {textContent:'More'};}});
+const box=node('SECTION','detail',{scrollTop:120,parentElement:parent,
+  contains(n){return n===textarea;},
+  querySelectorAll(s){return s==='textarea'?[textarea]:s==='details'?[more]:[textarea,more,code];}});
+function detailTarget(){return box;}
+function renderDetail(){renders++; box.scrollTop=0; parent.scrollTop=0;
+  textarea={...textarea,value:''}; code={...code,scrollTop:0,scrollLeft:0}; more={...more,open:false};}
+function renderLevels(){listRenders++;}
+async function loadAgents(){} async function loadObjectiveData(){} function renderObjectivePage(){}
+function toast(msg){throw Error(msg);}
+async function api(url){requests.push(url); if(url.startsWith('/api/tasks?'))return {
+  tasks:[{id:'a',status:'merged',updated_at:'new'}],server_time:'2026-01-01T00:00:03.500Z'};
+  return pending ? await pending : {id:'a',status:'merged',updated_at:'new'};}
+''' + tasks_js + loader + r'''
+(async()=>{
+  const old={id:'a',updated_at:'same',status:'merge_failed',running:false};
+  assert.equal(needsRefresh(old,{...old}),false);
+  assert.equal(needsRefresh(old,{...old,status:'merged'}),true);
+  assert.equal(needsRefresh(old,{...old,updated_at:'later'}),true);
+  assert.equal(needsRefresh(old,{...old,running:true}),true);
+  assert.equal(needsRefresh(null,old),true); assert.equal(needsRefresh(old,null),false);
+  document.hidden=true; await refresh(); assert.equal(requests.length,0);
+  document.hidden=false; document.activeElement=textarea;
+  await refresh(); assert.equal(tasks[0].status,'merged'); assert.equal(detail.status,'merge_failed');
+  assert.equal(renders,0); assert.equal(requests.length,1);
+  document.activeElement=null; await refresh();
+  assert.equal(detail.status,'merged'); assert.equal(renders,1);
+  assert.equal(box.scrollTop,120); assert.equal(code.scrollTop,81); assert.equal(code.scrollLeft,19);
+  assert.equal(parent.scrollTop,43); assert.equal(textarea.value,'Keep my draft'); assert.equal(more.open,true);
+  assert.equal(tab,'diff'); assert.equal(openLog,'worker.log');
+  assert.equal(decodeURIComponent(requests[1].split('since=')[1]),'2026-01-01T00:00:02.500Z');
+  await refresh(); assert.equal(renders,1); // unchanged terminal task
+  let resolve; pending=new Promise(r=>resolve=r);
+  const flight=loadDetail({preserve:true}); document.activeElement=textarea;
+  resolve({id:'a',status:'rejected',updated_at:'latest'}); await flight;
+  assert.equal(detail.status,'merged'); assert.equal(renders,1); // typing began during fetch
+  document.activeElement=null;
+  pending=new Promise(r=>resolve=r); const switched=loadDetail({preserve:true}); selected='b';
+  resolve({id:'a',status:'rejected',updated_at:'latest'}); await switched;
+  assert.equal(detail.status,'merged'); assert.equal(renders,1);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+'''
+    proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
 def _referenced_assets() -> tuple[list[str], list[str]]:
     import re
     html = PAGE.read_text(encoding="utf-8")

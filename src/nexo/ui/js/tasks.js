@@ -7,6 +7,18 @@ function agentPair(t) {
   return p;
 }
 
+function needsRefresh(old, fresh) {
+  return !!fresh && (!old || old.id !== fresh.id || old.updated_at !== fresh.updated_at ||
+    old.status !== fresh.status || old.running !== fresh.running);
+}
+
+const taskPulses = new Map();
+function appendTaskPulse(card, task) {
+  if ((taskPulses.get(task.id) || 0) > Date.now()) {
+    card.append(el("span", "task-updated", "updated just now"));
+  }
+}
+
 function renderList() {
   if (typeof renderLevels === "function") { renderLevels(); return; }   // grouped list (interface.js)
   const box = $("tasks"); box.replaceChildren();
@@ -23,6 +35,7 @@ function renderList() {
     if (t.check_status) m.append(el("span", "pill " + (t.check_status === "passed" ? "s-ok" : "s-bad"), "checks " + t.check_status));
     m.append(el("span", null, ago(t.updated_at)));
     b.append(m);
+    appendTaskPulse(b, t);
     b.onclick = () => select(t.id);
     box.append(b);
   }
@@ -33,14 +46,25 @@ function select(id) {
   if (typeof selectedWork !== "undefined") selectedWork = null; selected = id; tab = null; openLog = null; renderList(); loadDetail(); }
 
 let refreshPending = false;
+let tasksSince = "1970-01-01T00:00:00Z";
 async function refresh() {
-  if (refreshPending) return;
+  if (refreshPending || document.hidden) return;
   refreshPending = true;
   try {
   loadAgents().catch(() => {});
   if (typeof loadWorkBoard === "function") loadWorkBoard().catch(() => {});
   try {
-    tasks = await api("/api/tasks");
+    const delta = await api(`/api/tasks?since=${encodeURIComponent(tasksSince)}`);
+    const previous = new Map(tasks.map(t => [t.id, t]));
+    for (const fresh of delta.tasks) {
+      if (tasksSince !== "1970-01-01T00:00:00Z" && needsRefresh(previous.get(fresh.id), fresh)) {
+        taskPulses.set(fresh.id, Date.now() + 3000);
+      }
+      previous.set(fresh.id, fresh);
+    }
+    tasks = [...previous.values()].sort((a, b) => (b.created_at || "").localeCompare(a.created_at || ""));
+    // Store timestamps have second precision: overlap the boundary second.
+    tasksSince = new Date(Date.parse(delta.server_time) - 1000).toISOString();
     if (typeof checkTaskNotifications === "function") checkTaskNotifications(tasks);
     await loadObjectiveData();
     renderList();
@@ -48,7 +72,7 @@ async function refresh() {
   } catch (e) { toast("Server unreachable: " + e.message); return; }
   renderObjectivePage();
   const cur = tasks.find(t => t.id === selected);
-  if (cur && (!detail || detail.updated_at !== cur.updated_at || detail.running !== cur.running || !FINAL.has(cur.status) || ["awaiting_approval", "merge_failed", "failed", "error"].includes(cur.status))) await loadDetail();
+  if (cur && (needsRefresh(detail, cur) || cur.running)) await loadDetail({preserve: true});
   if (view === "models") pollBoard();
   } finally { refreshPending = false; }
 }

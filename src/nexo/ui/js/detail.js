@@ -407,11 +407,57 @@ function decisionBox(d) {
   return wrap;
 }
 
-async function loadDetail() {
+function taskTextareaFocused() {
+  const active = document.activeElement;
+  return active?.tagName === "TEXTAREA" && detailTarget().contains(active);
+}
+
+function captureTaskView(box) {
+  const nodes = [box, ...box.querySelectorAll("*")];
+  const scroll = nodes.filter(node => node.scrollTop || node.scrollLeft).map(node => ({
+    root: node === box, tag: node.tagName, cls: node.className, id: node.id,
+    occurrence: nodes.slice(0, nodes.indexOf(node)).filter(other => other.tagName === node.tagName && other.className === node.className).length,
+    top: node.scrollTop, left: node.scrollLeft,
+  }));
+  const fields = [...box.querySelectorAll("textarea")].map(node => ({key: node.id || node.placeholder, value: node.value}));
+  const expanded = [...box.querySelectorAll("details")].map(node => ({key: node.className + ":" + node.querySelector("summary")?.textContent, open: node.open}));
+  const parents = [];
+  for (let node = box.parentElement; node; node = node.parentElement) parents.push({node, top: node.scrollTop, left: node.scrollLeft});
+  return () => {
+    for (const node of box.querySelectorAll("textarea")) {
+      const saved = fields.find(field => field.key === (node.id || node.placeholder));
+      if (saved) node.value = saved.value;
+    }
+    for (const node of box.querySelectorAll("details")) {
+      const saved = expanded.find(item => item.key === node.className + ":" + node.querySelector("summary")?.textContent);
+      if (saved) node.open = saved.open;
+    }
+    const fresh = [box, ...box.querySelectorAll("*")];
+    for (const pos of scroll) {
+      const node = pos.root ? box : pos.id ? fresh.find(node => node.id === pos.id) :
+        fresh.filter(node => node.tagName === pos.tag && node.className === pos.cls)[pos.occurrence];
+      if (node) { node.scrollTop = pos.top; node.scrollLeft = pos.left; }
+    }
+    for (const pos of parents) { pos.node.scrollTop = pos.top; pos.node.scrollLeft = pos.left; }
+  };
+}
+
+let detailRequest = 0;
+async function loadDetail({preserve = false} = {}) {
   if (!selected) { detail = null; renderDetail(); return; }
+  if (preserve && taskTextareaFocused()) return;
   const id = selected;
-  try { const result = await api(`/api/tasks/${id}`); if (selected !== id) return; detail = result; }
-  catch (e) { if (selected !== id) return; detail = null; toast(e.message); }
-  if (document.activeElement && document.activeElement.closest(".decide")) return;
-  renderDetail();
+  const request = ++detailRequest;
+  try {
+    const result = await api(`/api/tasks/${id}`);
+    if (selected !== id || request !== detailRequest || (preserve && taskTextareaFocused())) return;
+    const restore = preserve && detail?.id === id ? captureTaskView(detailTarget()) : null;
+    detail = result;
+    renderDetail();
+    if (restore) restore();
+  } catch (e) {
+    if (selected !== id || request !== detailRequest) return;
+    if (!preserve) { detail = null; renderDetail(); }
+    toast(e.message);
+  }
 }
