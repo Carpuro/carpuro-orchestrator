@@ -80,8 +80,14 @@ main.list-collapsed .list > :not(.list-toggle) { display: none; }
 .level-tab.on { color: var(--ink); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .level-n { font-size: 11px; color: var(--ink-3); background: color-mix(in srgb, var(--ink-3) 15%, transparent); border-radius: var(--radius-2); padding: 0 var(--space-1); }
 .level-project { border-bottom: 1px solid var(--line); }
-.level-attention { border: 1px solid var(--bad); border-radius: var(--radius-1); margin: var(--space-1) 0; padding: var(--space-1) var(--space-1); }
-.level-attention-head { color: var(--bad); font-weight: 600; font-size: 13px; padding: 2px var(--space-1); }
+.level-urgency { border-radius: var(--radius-1); margin: var(--space-1) var(--space-2); padding: var(--space-1); }
+.level-running { border: 1px solid var(--running-edge); background: var(--run-bg); }
+.level-needs-you { border: 1px solid var(--approval-edge); background: var(--warn-bg); }
+.level-urgency-head { font-weight: 600; font-size: 12.5px; padding: 2px var(--space-2); }
+.level-urgency-head.running { color: var(--run); }
+.level-urgency-head.warn { color: var(--warn); }
+.level-attention { border: 1px solid var(--approval-edge); border-radius: var(--radius-1); margin: var(--space-1) var(--space-2); padding: var(--space-1); }
+.level-attention-head { color: var(--warn); font-weight: 600; font-size: 12.5px; padding: 2px var(--space-2); }
 .attention-reason { display: block; color: var(--bad); font-size: 12px; margin-top: 2px; }
 .attn-detail summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 .level-head { width: 100%; display: flex; align-items: center; gap: var(--space-2); background: none; border: 0; color: var(--ink);

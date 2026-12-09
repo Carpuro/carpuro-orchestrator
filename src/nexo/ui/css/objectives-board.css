@@ -8,6 +8,16 @@
 .objective-resize:hover, .objective-resize:focus-visible { background: var(--accent); }
 .objective-main h2 { margin: var(--space-1) 0 var(--space-2); }
 .objective-main progress { width: 100%; height: 8px; accent-color: var(--accent); }
+.board-filters { display: flex; flex-wrap: wrap; gap: var(--space-1); margin: var(--space-3) 0 var(--space-2); }
+.board-filter {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px var(--space-2);
+  border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: var(--ink-2);
+  font: inherit; font-size: 12px; cursor: pointer;
+}
+.board-filter:hover { color: var(--ink); border-color: var(--ink-3); }
+.board-filter.on { color: var(--ink); font-weight: 600; border-color: var(--accent); background: var(--accent-bg); }
+.board-filter-count { font-size: 11px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.board-filter.on .board-filter-count { color: var(--accent-text); }
 .objective-board { display: grid; grid-template-columns: repeat(5, minmax(150px, 1fr)); gap: var(--space-2); margin: var(--space-4) 0; align-items: start; }
 .objective-pending { display: contents; }
 .objective-column { min-width: 0; background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius-2); padding: var(--space-2); min-height: 120px; }

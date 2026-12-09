@@ -38,8 +38,14 @@ async function refresh() {
   refreshPending = true;
   try {
   loadAgents().catch(() => {});
-  if (view === "tasks" && typeof loadWorkBoard === "function") loadWorkBoard().catch(() => {});
-  try { tasks = await api("/api/tasks"); await loadObjectiveData(); renderList(); } catch (e) { toast("Server unreachable: " + e.message); return; }
+  if (typeof loadWorkBoard === "function") loadWorkBoard().catch(() => {});
+  try {
+    tasks = await api("/api/tasks");
+    if (typeof checkTaskNotifications === "function") checkTaskNotifications(tasks);
+    await loadObjectiveData();
+    renderList();
+    if (typeof renderLiveStrip === "function") renderLiveStrip();
+  } catch (e) { toast("Server unreachable: " + e.message); return; }
   renderObjectivePage();
   const cur = tasks.find(t => t.id === selected);
   if (cur && (!detail || detail.updated_at !== cur.updated_at || detail.running !== cur.running || !FINAL.has(cur.status) || ["awaiting_approval", "merge_failed", "failed", "error"].includes(cur.status))) await loadDetail();

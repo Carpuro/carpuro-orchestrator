@@ -529,7 +529,10 @@ function el(tag, cls, text) {
     classList:{add(){},toggle(){}}, setAttribute(){},
     append(...items){this.children.push(...items);}, replaceChildren(...items){this.children=items;}};
 }
-const $ = id => nodes[id] || (nodes[id] = el('div'));
+const $ = id => {
+  if (id === 'objectiveMain' || id === 'objectiveDetail') return walk(nodes.detail).find(n => n?.id === id) || null;
+  return nodes[id] || (nodes[id] = el('div'));
+};
 function diffView(text) { return el('pre', null, text); }
 let files=[{file:'a.txt',status:'M',added:1,removed:1},{file:'gone.txt',status:'D',added:0,removed:1}];
 let review=true, requests=[];
@@ -825,7 +828,10 @@ function el(tag, cls, text) {
     append(...items){this.children.push(...items);},
     replaceChildren(...items){this.children=items;}};
 }
-const $ = id => nodes[id] || (nodes[id] = el('div'));
+const $ = id => {
+  if (id === 'objectiveMain' || id === 'objectiveDetail') return walk(nodes.detail).find(n => n?.id === id) || null;
+  return nodes[id] || (nodes[id] = el('div'));
+};
 const localStorage = {getItem: k => storage[k] ?? null, setItem: (k, v) => { storage[k] = String(v); }};
 const AGENTS = ['claude', 'codex', 'kimi'];
 const NAMES = {claude:'Claude Code', codex:'Codex', kimi:'Kimi'};
@@ -1021,3 +1027,208 @@ def test_all_referenced_assets_exist_and_are_served():
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_running_summary_urgency_groups_live_strip_filters_and_notifications():
+    from nexo.proc import HIDDEN
+
+    detail_js = _js("detail.js")
+    interface = PAGE.with_name("interface.js").read_text(encoding="utf-8")
+    step_fn = "function stepState(task)" + detail_js.split("function stepState(task)", 1)[1].split("function taskDetailHeader", 1)[0]
+    script = r'''
+const assert = require('node:assert/strict');
+const nodes = {}, storage = {};
+let blockStorage = false;
+function el(tag, cls, text) {
+  return {
+    tag, cls: cls || '', textContent: text != null ? String(text) : '', value: '',
+    hidden: false, checked: false, disabled: false, dataset: {}, style: { setProperty(k, v) { this[k] = v; } },
+    children: [], attrs: {}, scrollTop: 0,
+    classList: { add() {}, remove() {}, toggle() {} },
+    setAttribute(k, v) { this.attrs[k] = v; },
+    append(...items) { this.children.push(...items); },
+    prepend(...items) { this.children.unshift(...items); },
+    replaceChildren(...items) { this.children = items; },
+    querySelector(sel) {
+      if (sel === '.nav-entry') return walk(this).find(n => n?.cls === 'nav-entry') || null;
+      if (sel === '.nav-badges') return walk(this).find(n => n?.cls === 'nav-badges') || null;
+      return null;
+    },
+    querySelectorAll(sel) {
+      if (sel === '.live-elapsed') return walk(this).filter(n => n.cls === 'live-elapsed');
+      return [];
+    },
+    focus() {},
+  };
+}
+function walk(n) { return typeof n === 'object' && n ? [n, ...(n.children || []).flatMap(walk)] : [n]; }
+function texts(n) { return walk(n).map(x => typeof x === 'string' ? x : x?.textContent || '').filter(Boolean).join(' ').replace(/\s+/g, ' ').trim(); }
+const $ = id => {
+  if (id === 'objectiveMain' || id === 'objectiveDetail') return walk(nodes.detail).find(n => n?.id === id) || null;
+  return nodes[id] || (nodes[id] = el('div'));
+};
+const localStorage = {
+  getItem(k) { if (blockStorage) throw new Error('blocked'); return Object.prototype.hasOwnProperty.call(storage, k) ? storage[k] : null; },
+  setItem(k, v) { if (blockStorage) throw new Error('blocked'); storage[k] = String(v); },
+};
+const document = { createTextNode: text => ({ textContent: text }), activeElement: null };
+function Option(text, value) { this.text = text; this.value = value; this.children = []; }
+let view = 'models', selected = null, detail = null, tab = null, openLog = null;
+const visitedViews = [], selectedIds = [], toasts = [];
+function setView(v) { view = v; visitedViews.push(v); }
+function select(id) { selected = id; selectedIds.push(id); }
+function toast(msg) { toasts.push(msg); }
+function renderList() {}
+function loadDetail() {}
+const catalog = {}, agentInfo = {}, NAMES = { claude: 'Claude Code', codex: 'Codex' };
+const logo = name => el('span', 'logo', name);
+const firstLine = s => String(s || '').trim().split(/\r?\n/)[0];
+const label = s => s === 'awaiting_approval' ? 'needs approval' : String(s).replace('_', ' ');
+const statusClass = () => '';
+const agentPair = () => el('span', 'pair');
+const ago = () => 'just now';
+const dur = s => `${Math.round(s)}s`;
+const modelLabel = m => m || 'default';
+let tasks = [];
+''' + step_fn + interface + r'''
+// 1. Pure helper: urgencyGroups(tasks)
+const sampleTasks = [
+  { id: 't-run', title: 'Build strip', status: 'checking', running: true, agent: 'claude', updated_at: '2026-12-08T10:05:00Z', repo: '/repo' },
+  { id: 't-app', title: 'Approve PR', status: 'awaiting_approval', running: false, agent: 'codex', updated_at: '2026-12-08T10:04:00Z', repo: '/repo' },
+  { id: 't-fail', title: 'Broken run', status: 'failed', running: false, agent: 'claude', updated_at: '2026-12-08T10:03:00Z', repo: '/repo' },
+  { id: 't-conf', title: 'Conflict run', status: 'merge_failed', merge_conflicts: ['a.js'], running: false, agent: 'codex', updated_at: '2026-12-08T10:02:00Z', repo: '/repo' },
+  { id: 't-q2', title: 'Second ready', status: 'ready', priority: 2, created_at: '2026-12-08T09:00:00Z', repo: '/repo' },
+  { id: 't-q1', title: 'First ready', status: 'ready', priority: 1, created_at: '2026-12-08T09:05:00Z', repo: '/repo' },
+  { id: 't-back', title: 'Backlog item', status: 'backlog', created_at: '2026-12-08T08:00:00Z', repo: '/repo' },
+  { id: 't-done', title: 'Merged item', status: 'merged', repo: '/repo' },
+  { id: 't-bench', title: 'Bench item', status: 'working', running: true, group_id: 'bench-1', repo: '/repo' },
+];
+const g = urgencyGroups(sampleTasks);
+assert.deepEqual(g.running.map(t => t.id), ['t-run']);
+assert.deepEqual(g.needsYou.map(t => t.id), ['t-app', 't-fail', 't-conf']);
+assert.deepEqual(g.queued.map(t => t.id), ['t-q1', 't-q2']);
+assert.deepEqual(g.rest.map(t => t.id), ['t-back']);
+
+// 2. Pure helper: runningSummary(tasks, work)
+const sampleWork = [
+  { id: 'task:t-run', kind: 'task', agent: 'claude', intent: 'Build strip', activity: { state: 'working' } }, // must NOT double-count
+  { id: 'w-1', kind: 'work', agent: 'codex', intent: 'Refactor UI', status: 'active', activity: { state: 'editing', commits: [], numstat: [] }, files: [], conflicts: [], updated_at: '2026-12-08T10:04:00Z', repo: '/repo' },
+  { id: 'w-2', kind: 'work', agent: 'claude', intent: 'Ready PR', status: 'submitted', activity: { state: 'ready to merge', commits: [], numstat: [] }, files: [], conflicts: [], updated_at: '2026-12-08T10:01:00Z', repo: '/repo' },
+];
+const now = Date.parse('2026-12-08T10:06:30Z');
+const sum = runningSummary(sampleTasks, sampleWork, { now, projects: [{ id: 'p1', max_parallel: 3, archived: false, queue_enabled: true }] });
+assert.equal(sum.visible, true);
+assert.equal(sum.runningCount, 2);
+assert.equal(sum.maxParallel, 3);
+assert.equal(sum.runningItems[0].step, 'Checks');
+assert.equal(formatElapsed(sum.runningItems[0].elapsedSeconds), '1:30');
+assert.equal(sum.runningItems[1].kind, 'work');
+assert.equal(sum.needsYouCount, 4); // 3 tasks + 1 submitted work item
+assert.equal(sum.queuedCount, 2);
+assert.equal(sum.nextQueued.title, 'First ready');
+
+// Hidden when nothing is running or waiting
+const idle = runningSummary([{ id: 'm', status: 'merged' }, { id: 'b', status: 'backlog' }], []);
+assert.equal(idle.visible, false);
+assert.equal(idle.runningCount, 0);
+assert.equal(idle.needsYouCount, 0);
+assert.equal(idle.queuedCount, 0);
+
+// 3. Live strip & Tasks tab badge
+tasks = sampleTasks;
+workItems = sampleWork;
+projectData = [{ id: 'p1', name: 'Nexo', repos: ['/repo'], archived: false, max_parallel: 3, queue_enabled: true }];
+renderLiveStrip();
+assert.equal($('liveStrip').hidden, false);
+assert.match(texts($('liveStrip')), /RUNNING 2\/3/);
+assert.match(texts($('liveStrip')), /Build strip/);
+assert.match(texts($('liveStrip')), /Checks/);
+assert.match(texts($('liveStrip')), /4 need you/);
+assert.match(texts($('liveStrip')), /2 queued · next: First ready/);
+assert.match(texts($('navTasks')), /●2/);
+assert.match(texts($('navTasks')), /⚠4/);
+// Clicking a running task chip switches to tasks view and selects it
+const runChip = walk($('liveStrip')).find(n => n.cls === 'live-chip live-chip-run');
+runChip.onclick();
+assert.equal(visitedViews.at(-1), 'tasks');
+assert.equal(selectedIds.at(-1), 't-run');
+
+// Live strip hides when empty
+tasks = [{ id: 'b', status: 'backlog', repo: '/repo' }];
+workItems = [];
+renderLiveStrip();
+assert.equal($('liveStrip').hidden, true);
+assert.equal($('navTasks').querySelector('.nav-badges').hidden, true);
+
+// 4. Left column urgency order: Running -> Needs you -> Projects
+tasks = sampleTasks;
+workItems = sampleWork;
+objectiveData = [];
+listMode = 'current';
+renderLevels();
+const boardChildren = $('workBoard').children;
+const runIdx = boardChildren.findIndex(n => n.cls.includes('level-running'));
+const needIdx = boardChildren.findIndex(n => n.cls.includes('level-needs-you'));
+const projIdx = boardChildren.findIndex(n => n.cls === 'level-project');
+assert.ok(runIdx > 0 && needIdx > runIdx && projIdx > needIdx, `Expected Running (${runIdx}) < Needs you (${needIdx}) < Project (${projIdx})`);
+assert.match(texts(boardChildren[runIdx]), /Running · 2/);
+assert.match(texts(boardChildren[needIdx]), /Needs you · 4/);
+
+// 5. Objective board filters with counts & try/catch storage
+objectiveData = [{
+  id: 'o1', project_id: 'p1', title: 'O1 Live', why: 'Visibility', criteria: [],
+  tasks: [
+    { id: 't-run', title: 'Build strip', status: 'checking', running: true },
+    { id: 't-app', title: 'Approve PR', status: 'awaiting_approval', running: false },
+    { id: 't-q1', title: 'First ready', status: 'ready', priority: 1 },
+    { id: 't-back', title: 'Backlog item', status: 'backlog' },
+  ],
+  work: [],
+}];
+selectedObjective = 'o1';
+renderObjectivePage();
+const filterBtns = walk($('detail')).filter(n => typeof n === 'object' && n && (n.cls.startsWith('board-filter ') || n.cls === 'board-filter'));
+assert.equal(filterBtns.length, 4);
+assert.match(texts(filterBtns[0]), /Running 1/);
+assert.match(texts(filterBtns[1]), /Needs you 1/);
+assert.match(texts(filterBtns[2]), /Queued 1/);
+assert.match(texts(filterBtns[3]), /All 4/);
+// Select "Needs you" filter and verify storage + card filtering
+filterBtns[1].onclick();
+assert.equal(storage['nexo.boardFilter'], 'needs_you');
+assert.equal(walk($('detail')).filter(n => n.cls === 'objective-card').length, 1);
+// Blocked storage still works gracefully
+blockStorage = true;
+filterBtns[0].onclick();
+assert.equal(walk($('detail')).filter(n => n.cls === 'objective-card').length, 1);
+blockStorage = false;
+saveBoardFilter('all');
+
+// 6. Desktop notifications: off by default, fires on transition, graceful fallback
+assert.equal(desktopNotificationsEnabled(), false);
+// First poll seeds statuses without firing
+assert.deepEqual(checkTaskNotifications([{ id: 'n1', title: 'T1', status: 'working' }, { id: 'n2', title: 'T2', status: 'awaiting_approval' }]), []);
+// Transition while OFF does not notify
+assert.deepEqual(checkTaskNotifications([{ id: 'n1', title: 'T1', status: 'awaiting_approval' }, { id: 'n2', title: 'T2', status: 'awaiting_approval' }]), []);
+// Turn ON; without Notification API -> falls back to toast (no alert)
+prefSet('nexo.desktopNotifications', 'on');
+assert.equal(desktopNotificationsEnabled(), true);
+const fallbackFired = checkTaskNotifications([{ id: 'n1', title: 'T1', status: 'merge_failed' }]);
+assert.equal(fallbackFired.length, 1);
+assert.equal(fallbackFired[0].via, 'fallback');
+assert.match(toasts.at(-1), /Merge failed/);
+// With Notification API granted -> uses Notification
+const sentNotifs = [];
+global.Notification = class {
+  static permission = 'granted';
+  constructor(title, opts) { sentNotifs.push({ title, opts }); }
+};
+const apiFired = checkTaskNotifications([{ id: 'n1', title: 'T1', status: 'failed' }]);
+assert.equal(apiFired.length, 1);
+assert.equal(apiFired[0].via, 'notification');
+assert.equal(sentNotifs.length, 1);
+assert.match(sentNotifs[0].title, /Task failed/);
+'''
+    proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
+    assert proc.returncode == 0, proc.stderr
