@@ -341,8 +341,11 @@ def test_objective_run_next_scopes_and_reserves_one_task(base_url, tmp_path, mon
 
 
 @pytest.mark.parametrize("linked", [False, True])
-def test_reassign_transfers_objective_and_preserves_progress(base_url, tmp_path, linked):
-    wid = work_item(tmp_path)
+def test_reassign_transfers_objective_and_preserves_progress(base_url, repo, linked, monkeypatch):
+    from nexo import server
+    started = []
+    monkeypatch.setattr(server, "_in_background", lambda tid, *args: started.append(tid))
+    wid = work.start(repo, "codex", "Feature work")["id"]
     project = projects.all_projects()[0]
     obj = objectives.save({"project_id": project["id"], "title": "Finish work",
                            "link_work": [wid] if linked else []})
@@ -353,13 +356,15 @@ def test_reassign_transfers_objective_and_preserves_progress(base_url, tmp_path,
     assert status == 200
     assert replacement["objective_id"] == (obj["id"] if linked else None)
     original = work.get(wid)
-    assert original["status"] == "reassigned" and original["objective_id"] is None
+    assert original["status"] == "superseded" and original["objective_id"] is None
+    assert started == [replacement["id"]]
     current = call(url)[1]
-    assert [w["id"] for w in current["work"]] == ([replacement["id"]] if linked else [])
+    assert current["work"] == []
+    assert [t["id"] for t in current["tasks"]] == ([replacement["id"]] if linked else [])
     assert current["progress"]["total"] == int(linked)
     assert current["progress"]["done"] == 0
 
-    work._set(replacement["id"], "merged")
+    store.update(replacement["id"], status="merged")
     progress = call(url)[1]["progress"]
     assert progress["total"] == int(linked)
     assert progress["done"] == int(linked)

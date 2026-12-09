@@ -144,9 +144,17 @@ def _finish(state: TaskState, status: str, **extra) -> None:
 
 
 def prepare(state: TaskState) -> TaskState:
-    gitops.create_worktree(
-        Path(state["repo"]), Path(state["worktree"]), state["branch"], state["base"]
-    )
+    row = store.get(state["task_id"])
+    if json.loads(row["superseded_work"] or "[]"):
+        # Reassignment transfers the existing branch, including uncommitted work.
+        # Do not recreate it from base and lose the previous worker's progress.
+        wt = Path(state["worktree"])
+        if not (wt / ".git").exists() or gitops.current_branch(wt) != state["branch"]:
+            raise ValueError("Reassigned worktree is missing or on another branch")
+    else:
+        gitops.create_worktree(
+            Path(state["repo"]), Path(state["worktree"]), state["branch"], state["base"]
+        )
     store.update(state["task_id"], status="working")
     return {"round": 0, "feedback": "", "worker_seconds": 0.0}
 
@@ -488,7 +496,7 @@ def _archive_diff(state: TaskState) -> None:
 def merge(state: TaskState) -> TaskState:
     repo = Path(state["repo"])
     from . import work as registry
-    superseded = []
+    superseded = json.loads(store.get(state["task_id"])["superseded_work"] or "[]")
     for item in registry._rows("SELECT * FROM work WHERE status IN ('active', 'submitted', 'paused') AND repo = ?", (str(repo),)):
         try:
             if (gitops.git("rev-list", f"{state['base']}..{item['branch']}", cwd=repo).strip()
@@ -638,11 +646,13 @@ def create(
     estimate: str | None = None,
     target_date: str | None = None,
     acceptance: list[str] | None = None,
+    work_id: str | None = None,
 ) -> str:
     """Validate inputs and register a queued task. Returns its id.
 
     `advice` (what the advisor recommended and which items were applied) and
     `plan` (the planner's rewrite of the request) are recorded in the trail.
+    `work_id` transfers a registry item's branch and worktree for reassignment.
     """
     if not task.strip():
         raise ValueError("Task text is empty")
@@ -672,6 +682,13 @@ def create(
     if options.get("permission") and options["permission"] not in agents.PERMISSIONS:
         raise ValueError(f"Unknown permission '{options['permission']}'")
     repo = gitops.repo_root(Path(repo))
+    continuation = None
+    if work_id:
+        from . import work as registry
+        continuation = registry._require(work_id, registry.OPEN)
+        if Path(continuation["repo"]).resolve() != repo.resolve():
+            raise ValueError("Reassigned work belongs to another repository")
+        base = continuation["base"]
     if objective_id:
         from . import objectives
         objectives.validate_repo(objective_id, str(repo))
@@ -679,8 +696,9 @@ def create(
     gitops.git("rev-parse", "--verify", base, cwd=repo)  # fail early on a bad branch
     task_id = store.new_id()
     store.create(
-        id=task_id, task=task, repo=str(repo), base=base, branch=f"nexo/{task_id}",
-        worktree=str(config.worktrees_dir() / f"{repo.name}-{task_id}"),
+        id=task_id, task=task, repo=str(repo), base=base,
+        branch=continuation["branch"] if continuation else f"nexo/{task_id}",
+        worktree=continuation["worktree"] if continuation else str(config.worktrees_dir() / f"{repo.name}-{task_id}"),
         agent=agent, reviewer=reviewer, title=(title or "").strip() or None,
         model=model or None, reviewer_model=reviewer_model or None,
         options=json.dumps(options), group_id=group_id, objective_id=objective_id,
@@ -688,6 +706,8 @@ def create(
         depends_on=json.dumps(dependencies), estimate=estimate or None,
         target_date=target_date or None, acceptance=json.dumps(acceptance or []),
     )
+    if continuation:
+        store.update(task_id, superseded_work=json.dumps([continuation["id"]]))
     _record_creation(task_id, task, agent, reviewer, model, options, advice, plan)
     return task_id
 

@@ -192,7 +192,9 @@ def test_custom_thresholds_and_api(base_url):
     assert work.classify(now - timedelta(minutes=5), now)["classification"] == "stalled"
 
 
-def test_reassign_keeps_branch_worktree_and_sends_handoff(repo):
+def test_reassign_keeps_branch_worktree_and_sends_handoff(repo, monkeypatch):
+    started = []
+    monkeypatch.setattr(server, "_in_background", lambda tid, *args: started.append(tid))
     item = work.start(repo, "codex", "Original intent")
     wt = Path(item["worktree"])
     (wt / "pending.txt").write_text("pending", encoding="utf-8")
@@ -200,10 +202,11 @@ def test_reassign_keeps_branch_worktree_and_sends_handoff(repo):
     assert replacement["id"] != item["id"] and replacement["agent"] == "fake"
     assert replacement["branch"] == item["branch"] and replacement["worktree"] == item["worktree"]
     assert (wt / "pending.txt").read_text() == "pending"
-    assert work.get(item["id"])["status"] == "reassigned"
+    assert work.get(item["id"])["status"] == "superseded"
+    assert started == [replacement["id"]]
     message = coord.inbox(item["repo"], "fake")[0]
     assert message["kind"] == "handoff" and "Finish pending.txt" in message["body"]
-    assert message["work_id"] == replacement["id"]
+    assert message["work_id"] == item["id"]
 
 
 def test_archive_keeps_branch_and_pending_edits(repo):
