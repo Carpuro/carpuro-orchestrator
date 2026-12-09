@@ -494,6 +494,16 @@ function editProject(project) {
   };
   const name = field("Name", project.name); name.required = true;
   const check = field("Check command", project.check_cmd);
+  const autoFixWrap = el("div", "project-severities");
+  autoFixWrap.append(el("span", "muted", "Auto-fix review severities"));
+  const activeSevs = new Set(Array.isArray(project.review_auto_fix) ? project.review_auto_fix : ["P0", "P1"]);
+  const sevBoxes = {};
+  for (const sev of ["P0", "P1", "P2", "P3"]) {
+    const lbl = el("label", "toggle"), cb = el("input");
+    cb.type = "checkbox"; cb.checked = activeSevs.has(sev);
+    lbl.append(cb, " " + sev); autoFixWrap.append(lbl); sevBoxes[sev] = cb;
+  }
+  form.append(autoFixWrap);
   const error = el("p", "err"), save = el("button", "btn primary", "Save project"); save.type = "submit";
   const cancel = el("button", "btn", "Cancel"); cancel.type = "button";
   cancel.onclick = () => box.replaceChildren(el("div", "empty", "Select a task, or start a new one."));
@@ -525,7 +535,8 @@ function editProject(project) {
   form.onsubmit = async e => {
     e.preventDefault(); save.disabled = true;
     try {
-      const result = await post(`/api/projects/${project.id}`, {name:name.value, check_cmd:check.value});
+      const review_auto_fix = ["P0", "P1", "P2", "P3"].filter(s => sevBoxes[s].checked);
+      const result = await post(`/api/projects/${project.id}`, {name:name.value, check_cmd:check.value, review_auto_fix});
       await loadObjectiveData(); renderLevels(); toast("Project saved"); editProject(result);
     } catch (e) { error.textContent = e.message; save.disabled = false; }
   };

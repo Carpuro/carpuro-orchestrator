@@ -39,7 +39,7 @@ function trailView(events) {
     summary.append(event.agent ? logo(event.agent, "sm") : el("span", "trail-icon", icons[event.actor] || "*"),
                    el("b", null, event.actor), el("span", "trail-summary", event.summary));
     const verdict = (event.data || {}).verdict;
-    if (verdict) summary.append(el("span", "pill " + (verdict === "APPROVE" ? "s-ok" : "s-bad"), verdict));
+    if (verdict) summary.append(el("span", "pill " + (verdict === "APPROVE" || verdict === "APPROVE_WITH_FOLLOWUPS" ? "s-ok" : "s-bad"), verdict));
     const time = el("time", "muted", new Date(event.created_at).toLocaleString());
     time.dateTime = event.created_at; summary.append(time);
     entry.append(summary, el("pre", "trail-body", event.body || "No additional details."));
@@ -206,6 +206,7 @@ function renderDetail() {
       (d.readiness?.behind > 0 || d.readiness?.conflicts?.length || d.merge_conflicts?.length) &&
       d.readiness?.checks?.some(c => c.key === "commits" && c.state === "ok")) box.append(mergeRecoveryBox(d));
   if (d.status === "awaiting_approval" && !d.running) box.append(decisionBox(d));
+  if (d.followups?.length) box.append(followupsBox(d));
 
   const tabs = el("div", "tabs");
   for (const [key, name] of [["spec", "Spec"], ["trail", "Trail"], ["diff", "Diff"], ["review", `Review${reviews.length ? "" : " (none)"}`],
@@ -238,6 +239,45 @@ function renderDetail() {
     const log = pool.find(l => l.name === current);
     box.append(textView(log ? log.text : (tab === "checks" ? "No check command for this task." : "No logs yet.")));
   }
+}
+
+function followupsBox(d) {
+  const wrap = el("div", "followups-box");
+  wrap.append(el("b", null, "Follow-up suggestions"));
+  const note = el("div", "err");
+  for (const item of d.followups || []) {
+    const row = el("div", "followup-item");
+    row.append(el("span", "pill s-idle", item.severity), el("span", "followup-text", item.text));
+    const acts = el("span", "followup-actions");
+    if (item.status === "open") {
+      const createBtn = el("button", "btn sm primary", "Create backlog item");
+      const dismissBtn = el("button", "btn sm", "Dismiss");
+      const run = async (action) => {
+        createBtn.disabled = dismissBtn.disabled = true; note.textContent = "";
+        try {
+          await post(`/api/tasks/${d.id}/followups/${item.id}/${action}`, {});
+          toast(action === "backlog" ? "Backlog item created" : "Follow-up dismissed");
+          await refresh();
+        } catch (e) {
+          note.textContent = e.message;
+          createBtn.disabled = dismissBtn.disabled = false;
+        }
+      };
+      createBtn.onclick = () => run("backlog");
+      dismissBtn.onclick = () => run("dismiss");
+      acts.append(createBtn, dismissBtn);
+    } else if (item.status === "created") {
+      const link = el("button", "btn sm ghost", `Backlog item ${item.backlog_task_id || ""}`.trim());
+      if (item.backlog_task_id) link.onclick = () => select(item.backlog_task_id);
+      acts.append(link);
+    } else {
+      acts.append(el("span", "pill s-idle", "Dismissed"));
+    }
+    row.append(acts);
+    wrap.append(row);
+  }
+  wrap.append(note);
+  return wrap;
 }
 
 function mergeRecoveryBox(d) {

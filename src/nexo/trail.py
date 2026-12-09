@@ -88,7 +88,7 @@ def _backfill(conn, row):
                     continue
                 data = {"round": round_}
                 if role == "review":
-                    verdicts = re.findall(r"VERDICT:\s*(APPROVE|CHANGES)", text, re.I)
+                    verdicts = re.findall(r"VERDICT:\s*(APPROVE_WITH_FOLLOWUPS|APPROVE|CHANGES)\b", text, re.I)
                     data["verdict"] = verdicts[-1].upper() if verdicts else "UNKNOWN"
                     record("reviewer", "verdict", f"Review: {data['verdict']} (recovered)", text, data, row["reviewer"])
                 elif role == "check":

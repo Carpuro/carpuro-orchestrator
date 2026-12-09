@@ -512,6 +512,7 @@ def _detail(task_id: str) -> dict | None:
             text = path.read_text(encoding="utf-8", errors="replace")
             logs.append({"name": path.name, "text": connections.redact(text[-MAX_LOG_CHARS:], secret_values)})
     data["trail"] = trail.events(row["id"])
+    data["followups"] = store.followups(row["id"])
     if data["running"] and row["status"].startswith(("working", "auto-resolving")):
         started = next((event for event in reversed(data["trail"])
                         if event["actor"] == "worker" and event["kind"] == "started"
@@ -762,7 +763,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Nexo is restarting")
             if path == "/api/projects":
                 return self._json(201, _queue_project(projects.create(body.get("name", ""), body.get("repos"),
-                                                                     body.get("check_cmd", ""), body.get("roles"))))
+                                                                     body.get("check_cmd", ""), body.get("roles"),
+                                                                     body.get("review_auto_fix"))))
             project_action = re.fullmatch(r"/api/projects/([0-9a-f]{8})/(archive|restore|delete)", path)
             if project_action:
                 project_id, action = project_action.groups()
@@ -859,6 +861,12 @@ class Handler(BaseHTTPRequestHandler):
             backlog_action = re.fullmatch(r"/api/tasks/([0-9a-f]{4,32})/(ready|unready|priority)", path)
             if backlog_action:
                 return self._json(200, _backlog_action(backlog_action.group(1), backlog_action.group(2), body))
+            followup_action = re.fullmatch(r"/api/tasks/([0-9a-f]{4,32})/followups/([0-9a-f]{4,32})/(backlog|dismiss)", path)
+            if followup_action:
+                tid, fid, action = followup_action.groups()
+                if action == "backlog":
+                    return self._json(201, graph.create_followup_backlog(tid, fid))
+                return self._json(200, graph.dismiss_followup(tid, fid))
             queue_project = re.fullmatch(r"/api/projects/([0-9a-f]{8})/queue", path)
             if queue_project:
                 project = projects.get(queue_project.group(1))

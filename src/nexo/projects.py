@@ -8,16 +8,35 @@ import sqlite3
 
 from . import store, work
 
+SEVERITIES = ("P0", "P1", "P2", "P3")
+DEFAULT_AUTO_FIX = ["P0", "P1"]
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS projects (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, repos TEXT NOT NULL,
     check_cmd TEXT NOT NULL DEFAULT '', roles TEXT NOT NULL DEFAULT '{}',
+    review_auto_fix TEXT NOT NULL DEFAULT '["P0","P1"]',
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS project_tombstones (
     repo TEXT PRIMARY KEY, project_id TEXT NOT NULL
 );
 """
+
+
+def _normalize_severities(value) -> list[str]:
+    if value is None:
+        return list(DEFAULT_AUTO_FIX)
+    if not isinstance(value, list) or any(not isinstance(v, str) for v in value):
+        raise ValueError("review_auto_fix must be a list of severities (P0-P3)")
+    normalized = []
+    for item in value:
+        sev = item.strip().upper()
+        if sev not in SEVERITIES:
+            raise ValueError(f"Unknown severity '{item}' (expected P0, P1, P2, or P3)")
+        if sev not in normalized:
+            normalized.append(sev)
+    return sorted(normalized, key=SEVERITIES.index)
 
 
 def repo_key(repo: str) -> str:
@@ -29,18 +48,29 @@ def _decode(row) -> dict:
     for key in ("repos", "roles"):
         data[key] = json.loads(data[key])
     data["archived"] = bool(data["archived"])
+    raw_fix = data.get("review_auto_fix")
+    try:
+        parsed = json.loads(raw_fix) if raw_fix else list(DEFAULT_AUTO_FIX)
+        data["review_auto_fix"] = _normalize_severities(parsed)
+    except (ValueError, TypeError):
+        data["review_auto_fix"] = list(DEFAULT_AUTO_FIX)
     return data
 
 
 def _init(conn) -> None:
     conn.executescript(work.SCHEMA + SCHEMA)
     work._migrate(conn)
-    if "archived" not in {r[1] for r in conn.execute("PRAGMA table_info(projects)")}:
-        try:
-            conn.execute("ALTER TABLE projects ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
-        except sqlite3.OperationalError as exc:
-            if "duplicate column name" not in str(exc):
-                raise
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(projects)")}
+    for name, col_def in (
+        ("archived", "INTEGER NOT NULL DEFAULT 0"),
+        ("review_auto_fix", "TEXT NOT NULL DEFAULT '[\"P0\",\"P1\"]'"),
+    ):
+        if name not in cols:
+            try:
+                conn.execute(f"ALTER TABLE projects ADD COLUMN {name} {col_def}")
+            except sqlite3.OperationalError as exc:
+                if "duplicate column name" not in str(exc):
+                    raise
 
 
 def _seed(conn) -> None:
@@ -79,9 +109,14 @@ def for_repo(repo: str) -> dict | None:
     return next((p for p in all_projects(include_archived=True) if any(repo_key(r) == repo_key(repo) for r in p["repos"])), None)
 
 
+def auto_fix_severities(repo: str) -> list[str]:
+    project = for_repo(repo)
+    return list(project["review_auto_fix"]) if project else list(DEFAULT_AUTO_FIX)
+
+
 def update(project_id: str, body: dict) -> dict:
     """Edit reusable settings without changing repository ownership or project identity."""
-    unknown = set(body) - {"name", "check_cmd", "roles"}
+    unknown = set(body) - {"name", "check_cmd", "roles", "review_auto_fix"}
     if unknown:
         raise ValueError(f"Unknown project settings: {sorted(unknown)}")
     with store.connect() as conn:
@@ -95,18 +130,22 @@ def update(project_id: str, body: dict) -> dict:
             raise ValueError("Project name is required")
         if not isinstance(data["check_cmd"], str) or not isinstance(data["roles"], dict):
             raise ValueError("Invalid project settings")
-        conn.execute("UPDATE projects SET name=?, check_cmd=?, roles=? WHERE id=?",
-                     (data["name"].strip(), data["check_cmd"], json.dumps(data["roles"]), project_id))
+        review_auto_fix = _normalize_severities(data.get("review_auto_fix"))
+        conn.execute("UPDATE projects SET name=?, check_cmd=?, roles=?, review_auto_fix=? WHERE id=?",
+                     (data["name"].strip(), data["check_cmd"], json.dumps(data["roles"]),
+                      json.dumps(review_auto_fix), project_id))
         return _decode(conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone())
 
 
-def create(name: str, repos: list, check_cmd: str = "", roles: dict | None = None) -> dict:
+def create(name: str, repos: list, check_cmd: str = "", roles: dict | None = None,
+           review_auto_fix: list[str] | None = None) -> dict:
     if not isinstance(name, str) or not name.strip():
         raise ValueError("Project name is required")
     if not isinstance(repos, list) or not repos or any(not isinstance(r, str) or not r.strip() for r in repos):
         raise ValueError("Project repos must be a nonempty list of paths")
     if not isinstance(check_cmd, str) or (roles is not None and not isinstance(roles, dict)):
         raise ValueError("Invalid project settings")
+    auto_fix = _normalize_severities(review_auto_fix)
     repos = list({repo_key(r): r.strip() for r in repos}.values())
     project_id = store.new_id()
     with store.connect() as conn:
@@ -115,8 +154,11 @@ def create(name: str, repos: list, check_cmd: str = "", roles: dict | None = Non
         known = {repo_key(r) for row in conn.execute("SELECT repos FROM projects") for r in json.loads(row[0])}
         if any(repo_key(r) in known for r in repos):
             raise ValueError("Repository already belongs to a project")
-        conn.execute("INSERT INTO projects (id, name, repos, check_cmd, roles, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                     (project_id, name.strip(), json.dumps(repos), check_cmd, json.dumps(roles or {}), store._now()))
+        conn.execute(
+            "INSERT INTO projects (id, name, repos, check_cmd, roles, review_auto_fix, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (project_id, name.strip(), json.dumps(repos), check_cmd, json.dumps(roles or {}),
+             json.dumps(auto_fix), store._now()),
+        )
         conn.executemany("DELETE FROM project_tombstones WHERE repo=?", [(repo_key(r),) for r in repos])
     return get(project_id)
 
