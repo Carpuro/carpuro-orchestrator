@@ -1,0 +1,97 @@
+/* Layout roles. State and objective colors are independent of agent branding. */
+:root {
+  --objective-color: var(--indigo-9);
+  --objective-tint: var(--indigo-a3);
+}
+:is(header, .list, .chat-panel, .chat-composer, .agent-library, .ctx-side, .howto, .c-left, .c-right, .ws-explorer) {
+  background: var(--surface-1);
+  border-color: var(--border);
+}
+:is(.detail, .models, .ctx-graph, .ws-editor, .chat-messages) { background: var(--bg); }
+#agentsView { background: var(--bg); }
+:is(.agent, .card, .task-header, .objective-card, .objective-draft, .readiness, .work-summary-box,
+  .install-card, .fact, .layer-item, .work-msg, .chat-bubble, .fl, .tasktext) {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-2);
+  box-shadow: var(--shadow-card);
+  padding: var(--space-3) var(--space-4);
+}
+:is(.agent, .objective-card):hover { background: var(--surface-2-hover); border-color: var(--border-strong); }
+.objective-board { gap: var(--space-3); }
+.objective-column { background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--radius-3); padding: var(--space-2); }
+.objective-column .objective-card { padding: var(--space-3); }
+/* Nested content uses a surface change or a divider, instead of a second frame. */
+.card > .item, .install-card .install-line, .readiness .readiness-row, .work-summary-box .work-msg,
+.objective-draft .decide, dialog .decide, .agent .usage, .backlog-row, .level-items {
+  border: 0; box-shadow: none;
+}
+.card > .item { background: var(--surface-1); border-radius: var(--radius-1); }
+.readiness .readiness-row + .readiness-row { border-top: 1px solid var(--border); }
+.agent-library-list { background: var(--surface-1); }
+.agent-library-detail { background: var(--bg); padding: var(--space-6); }
+.agent-watermark { filter: grayscale(1); opacity: .06; }
+.logo { background: var(--surface-1); border-color: var(--border); border-radius: var(--radius-1); }
+.monogram { color: var(--text); }
+.btn, input, select, textarea, .seg, .level-tab { border-radius: var(--radius-1); }
+.btn { padding: var(--space-1) var(--space-3); }
+.btn:hover, .library-row:hover { background: var(--surface-2-hover); }
+.btn.primary:hover { background: var(--indigo-10); }
+.btn.ok:hover { background: var(--green-10); }
+.btn.ghost { background: transparent; }
+.btn.primary, .btn.ok { color: var(--solid-ink); }
+.tab.on, .library-tabs button.on, .step.current, .l-verdict { color: var(--accent-text); }
+/* Secondary copy stays at Slate 11. Step 10 is reserved for tertiary metadata. */
+.small, .muted, .work-meta, .task .m, .card .why, .objective-row-count { color: var(--text-2); }
+dialog, .ctx-tip, .toast, .agent-clone {
+  background: var(--surface-3); color: var(--text); border: 1px solid var(--border-strong);
+  border-radius: var(--radius-3); box-shadow: var(--shadow-raised);
+}
+.agent-clone { box-shadow: var(--shadow-raised) !important; background: var(--surface-3) !important; }
+.ctx-tip, .toast { padding: var(--space-2) var(--space-3); }
+.s-review { color: var(--review); background: var(--review-bg); }
+.pill:is(.s-run, .s-review, .s-wait, .s-ok, .s-bad)::before { margin-right: var(--space-1); }
+.pill.s-run::before { content: '↻'; }
+.pill.s-review::before { content: '◇'; }
+.pill.s-wait::before { content: '◷'; }
+.pill.s-ok::before { content: '✓'; }
+.pill.s-bad::before { content: '!'; }
+[data-state] { --state-bg: transparent; --state-edge: var(--border); --state-text: var(--text-2); }
+[data-state]:is([data-state="working"], [data-state="checking"], [data-state="queued"], [data-state="editing"], [data-state="starting"], [data-state="active"], [data-state="running"]) {
+  --state-bg: var(--running-bg); --state-edge: var(--running-edge); --state-text: var(--running);
+}
+[data-state]:is([data-state="reviewing"], [data-state="in review"], [data-state="submitted"]) {
+  --state-bg: var(--review-bg); --state-edge: var(--review-edge); --state-text: var(--review);
+}
+[data-state]:is([data-state="awaiting_approval"], [data-state="awaiting approval"], [data-state="ready to merge"]) {
+  --state-bg: var(--approval-bg); --state-edge: var(--approval-edge); --state-text: var(--approval);
+}
+[data-state]:is([data-state="merged"], [data-state="done"]) {
+  --state-bg: var(--merged-bg); --state-edge: var(--merged-edge); --state-text: var(--merged);
+}
+[data-state]:is([data-state="failed"], [data-state="error"], [data-state="merge_failed"], [data-state="stalled"], [data-state="orphaned"], [data-state="missing"]) {
+  --state-bg: var(--failed-bg); --state-edge: var(--failed-edge); --state-text: var(--failed);
+}
+:is(.task, .work-row, .objective-card, .task-header)[data-state] {
+  background: linear-gradient(var(--state-bg), var(--state-bg)), var(--surface-2);
+  border: 1px solid var(--border); border-left: 3px solid var(--state-edge);
+  border-radius: var(--radius-2); box-shadow: var(--shadow-card);
+}
+:is(.task, .work-row)[data-state] { margin: var(--space-1) 0; padding: var(--space-2) var(--space-3); }
+:is(.task, .work-row).sel { outline: 2px solid var(--accent); outline-offset: -2px; }
+:is(.task, .work-row, .objective-card)[data-state]:hover { border-color: var(--border-strong); border-left-color: var(--state-edge); }
+.objective-row { border-radius: var(--radius-1); padding: var(--space-2); gap: var(--space-1) var(--space-2); }
+.objective-row-title::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: var(--space-2); background: var(--objective-color); }
+.objective-main { background: linear-gradient(120deg, var(--objective-tint), transparent 55%) no-repeat, var(--bg); background-size: 100% 160px; }
+.objective-main h2 { border-left: 3px solid var(--objective-color); padding-left: var(--space-3); }
+.objective-card { border-right: 3px solid var(--objective-color) !important; }
+.objective-row progress, .objective-main progress { accent-color: var(--objective-color); background: var(--surface-2); border: 0; border-radius: var(--radius-1); overflow: hidden; }
+.objective-row progress::-webkit-progress-bar, .objective-main progress::-webkit-progress-bar { background: var(--surface-2); }
+.objective-row progress::-webkit-progress-value, .objective-main progress::-webkit-progress-value { background: var(--objective-color); }
+.objective-row progress::-moz-progress-bar, .objective-main progress::-moz-progress-bar { background: var(--objective-color); }
+.task-alert, .decide { border: 0; border-left: 3px solid var(--approval-edge); border-radius: var(--radius-2); }
+.task-alert.failed { border-left-color: var(--failed-edge); }
+.ws-terminal, .ws-terminal button, .ws-terminal select { background: var(--surface-1); color: var(--text); border-color: var(--border); }
+.ws-termbar { border-color: var(--border); }
+.ltag { color: var(--text); background: var(--surface-2) !important; border: 1px solid var(--border); }
+.acard .badge { color: var(--merged); background: var(--merged-bg); }

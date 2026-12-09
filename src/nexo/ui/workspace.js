@@ -167,11 +167,18 @@ async function newWorkspaceTerminal() {
   wsAttachTerminal(session); wsSelectTerminal(session.id); wsRenderTerminalTabs();
 }
 
+function wsTerminalTheme() {
+  const css = getComputedStyle(document.documentElement);
+  const color = token => css.getPropertyValue(token).trim();
+  return { background: color('--surface-1'), foreground: color('--text'),
+    cursor: color('--accent-text'), selectionBackground: color('--indigo-a5') };
+}
+
 function wsAttachTerminal(session) {
   const pane = el("div", "ws-term-pane"); pane.hidden = true; $("wsTermHost").append(pane);
   const terminal = new Terminal({ cursorBlink: true, fontSize: 13, lineHeight: 1.2,
     fontFamily: '"Cascadia Code", Consolas, monospace', scrollback: 5000,
-    theme: { background: "#141413", foreground: "#ecebe6", cursor: "#7c9cff", selectionBackground: "#354367" } });
+    theme: wsTerminalTheme() });
   const tab = { ...session, pane, terminal, cursor: 0, queue: Promise.resolve(), stopped: false, size: "" };
   wsSessions.set(session.id, tab); terminal.open(pane);
   terminal.onData(data => {
@@ -253,6 +260,9 @@ function wsRenderTerminalTabs() {
 }
 
 function initWorkspace() {
+  window.addEventListener('nexo-theme-change', () => {
+    for (const tab of wsSessions.values()) tab.terminal.options.theme = wsTerminalTheme();
+  });
   $("wsDiffToggle").onclick = () => { if (wsSelectedPath) wsOpenDiff(wsSelectedPath).catch(e => wsMessage(e.message)); };
   $("wsFileToggle").onclick = () => { if (wsSelectedPath) wsOpenFile(wsSelectedPath).catch(e => wsMessage(e.message)); };
   $("wsTarget").onchange = async e => {

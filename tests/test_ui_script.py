@@ -10,6 +10,52 @@ PAGE = Path(__file__).resolve().parents[1] / "src" / "nexo" / "ui" / "index.html
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_theme_storage_system_changes_and_objective_colors():
+    from nexo.proc import HIDDEN
+
+    theme = PAGE.with_name("theme.js").read_text(encoding="utf-8")
+    interface = PAGE.with_name("interface.js").read_text(encoding="utf-8")
+    palette = "function objectivePalette" + interface.split("function objectivePalette", 1)[1].split("const objectiveDrafts", 1)[0]
+    script = r'''
+const assert = require('node:assert/strict'), vm = require('node:vm');
+function boot(stored, blocked = false) {
+  const listeners = {}, events = [], writes = [];
+  const system = {matches:true, addEventListener(_, fn){this.change=fn;}};
+  const root = {dataset:{}};
+  const window = {matchMedia:()=>system, addEventListener(k,fn){listeners[k]=fn;}, dispatchEvent(e){events.push(e.type);}};
+  const localStorage = {getItem(){if(blocked)throw Error('blocked');return stored;},
+    setItem(k,v){if(blocked)throw Error('blocked');writes.push([k,v]);}};
+  vm.runInNewContext(THEME, {window,document:{documentElement:root},localStorage,Event:class{constructor(type){this.type=type;}}});
+  return {window,root,system,events,writes,listeners};
+}
+for (const stored of [null,'garbage','system']) {
+  const t=boot(stored); assert.equal(t.root.dataset.theme,'system'); assert.equal(t.window.nexoTheme.isDark(),true);
+  t.system.matches=false; t.system.change(); assert.equal(t.window.nexoTheme.isDark(),false);
+  assert.equal(t.events.length,2);
+}
+for (const choice of ['light','dark']) {
+  const t=boot(choice); assert.equal(t.root.dataset.theme,choice);
+  t.system.change(); assert.equal(t.events.length,1);
+  t.window.nexoTheme.set('system'); assert.equal(t.root.dataset.theme,'system');
+  assert.deepEqual(t.writes,[['nexo.theme','system']]);
+  t.listeners.storage({key:'nexo.theme',newValue:'light'}); assert.equal(t.root.dataset.theme,'light');
+  t.listeners.storage({key:null,newValue:null}); assert.equal(t.root.dataset.theme,'system');
+}
+const blocked=boot(null,true); blocked.window.nexoTheme.set('dark'); assert.equal(blocked.root.dataset.theme,'dark');
+assert.equal(objectivePalette({id:'a',title:'O1 Reliability'}),'indigo');
+assert.equal(objectivePalette({id:'b',title:'O2 Tokens'}),'violet');
+assert.equal(objectivePalette({id:'c',title:'O3 Live'}),'green');
+assert.equal(objectivePalette({id:'d',title:'O4 Planning'}),'amber');
+assert.equal(objectivePalette({id:'e',title:'O5 Later'}),'indigo');
+assert.equal(objectivePalette({id:'stable',title:'Untitled'}),objectivePalette({id:'stable',title:'Renamed'}));
+'''
+    import json
+    script = "const THEME = " + json.dumps(theme) + ";\n" + palette + script
+    proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_objective_planning_polling_cancel_and_inline_errors():
     from nexo.proc import HIDDEN
     interface = PAGE.with_name("interface.js").read_text(encoding="utf-8")

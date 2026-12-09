@@ -79,6 +79,7 @@ function renderNavigationDraft() {
 
 function openNavigationSettings() {
   $("appMenu").open = false;
+  $("themeSelect").value = window.nexoTheme.get();
   navigationDraft = navigationSettings.items.map(item => ({ ...item }));
   $("navSettingsError").textContent = ""; renderNavigationDraft(); $("navSettingsDlg").showModal();
 }
@@ -188,6 +189,11 @@ async function saveAgentSetup() {
 }
 
 function initInterface() {
+  $("themeSelect").onchange = event => window.nexoTheme.set(event.target.value);
+  window.addEventListener('nexo-theme-change', () => {
+    $("themeSelect").value = window.nexoTheme.get();
+    if (view === "context" && typeof draw === "function") draw();
+  });
   for (const [key, id] of Object.entries(NAV_IDS)) navigationButtons[key] = $(id);
   api("/api/navigation").then(data => { navigationDefaults = data.defaults; applyNavigation({ items: data.items }); })
     .catch(() => applyNavigation(navigationSettings));
@@ -426,8 +432,11 @@ function renderLibraryDetail() {
 // Claude/Codex/Kimi sessions) and running Nexo tasks. The board shows how many
 // there are and the live state of each; clicking one opens its full panel.
 let workItems = [], workSummary = null, workCoord = { claims: [], messages: [] }, selectedWork = null;
-const WORK_STATE_CLASS = (s) => s === "editing" || s === "starting" || /^working|reviewing|checking|queued/.test(s) ? "s-run pulse"
-  : s === "ready to merge" || s === "awaiting approval" ? "s-ok" : s === "in review" ? "s-wait" : /^idle/.test(s) ? "s-idle" : ["missing", "stalled", "orphaned"].includes(s) ? "s-bad" : "s-idle";
+const WORK_STATE_CLASS = (s) => /review/.test(s) || s === "submitted" ? "s-review"
+  : s === "editing" || s === "starting" || /^(working|checking|queued)/.test(s) ? "s-run pulse"
+  : ["ready to merge", "awaiting approval", "awaiting_approval"].includes(s) ? "s-wait"
+  : ["merged", "done"].includes(s) ? "s-ok"
+  : ["missing", "stalled", "orphaned", "failed", "error", "merge_failed"].includes(s) ? "s-bad" : "s-idle";
 
 async function loadWorkBoard() {
   const [data, coordData] = await Promise.all([api("/api/workers"), api("/api/coord").catch(() => workCoord)]);
@@ -566,6 +575,20 @@ async function editObjective(project, objective = null) {
 }
 // Objective workspace. Keep the detail node stable while polling the board.
 let selectedObjective = null, objectiveDrag = false, objectiveLoad = 0;
+
+function objectivePalette(objective) {
+  const number = /^O(\d+)\b/i.exec(objective.title || "");
+  // Numbered objectives keep their color even when renamed or reordered.
+  const seed = number ? Math.max(0, Number(number[1]) - 1) :
+    [...String(objective.id)].reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0, 0);
+  return ["indigo", "violet", "green", "amber"][seed % 4];
+}
+
+function colorObjective(node, objective) {
+  const color = objectivePalette(objective);
+  node.style.cssText = (node.style.cssText || "") + `;--objective-color:var(--${color}-9);--objective-tint:var(--${color}-a3)`;
+}
+
 const objectiveDrafts = new Map();
 const objectivePlans = new Map();
 const discardedPlanJobs = new Set();
@@ -697,6 +720,7 @@ function renderObjectivePage() {
   if (!objective) return;
   detailTarget();
   const root = $("objectiveMain"), scroll = root.scrollTop; root.replaceChildren();
+  colorObjective(root, objective);
   const project = projectData.find(p => p.id === objective.project_id), items = objectiveItems(objective);
   const button = (parent, text, action) => {
     const b = el("button", "btn sm", text); b.type = "button";
@@ -743,6 +767,7 @@ function renderObjectivePage() {
     group.append(el(name === "Discarded" ? "summary" : "h4", null, `${name} · ${columnItems.length}`));
     for (const item of columnItems) {
       const card = el("div", "objective-card"); card.dataset.id = item.id; card.tabIndex = 0;
+      card.dataset.state = item.activity?.state || item.status;
       card.setAttribute("role", "button");
       card.append(el("b", "objective-card-title", item.title || item.intent || firstLine(item.task || "")));
       const meta = el("div", "meta"); if (item.agent) meta.append(logo(item.agent, "sm")); if (item.reviewer) meta.append(logo(item.reviewer, "sm"));
@@ -844,6 +869,7 @@ async function loadHistory() {
 function workRow(item) {
   const st = item.activity.state;
   const row = el("button", "work-row" + (selectedWork === item.id ? " sel" : ""));
+  row.dataset.state = st;
   const text = el("span", "work-text");
   text.append(el("span", "work-intent", item.intent));
   const meta = el("span", "work-meta");
@@ -870,6 +896,7 @@ function workRow(item) {
 
 function taskRow(t) {
   const b = el("button", "task" + (t.id === selected ? " sel" : ""));
+  b.dataset.state = t.status;
   b.append(el("span", "t", t.title || firstLine(t.task)));
   const m = el("span", "m");
   m.append(el("span", "pill " + statusClass(t), label(t.status)), agentPair(t));
@@ -914,6 +941,7 @@ function backlogRow(t, pending) {
 
 function historyRow(w) {
   const row = el("button", "work-row" + (selectedWork === w.id ? " sel" : ""));
+  row.dataset.state = w.status;
   const text = el("span", "work-text");
   text.append(el("span", "work-intent", w.intent), el("span", "work-meta", `agent work · ${w.status} ${ago(w.updated_at)}`));
   row.append(logo(w.agent, "sm"), text, el("span", "pill " + (w.status === "merged" ? "s-ok" : "s-idle"), w.status));
@@ -1050,6 +1078,7 @@ function renderLevels() {
       for (const objective of sortedObjectives(project)) {
         const p = objective.progress;
         const button = el("button", "objective-row");
+        colorObjective(button, objective);
         button.append(el("span", "objective-row-title", objective.title), el("span", "objective-row-count", `${p.done}/${p.total}`));
         button.title = `${objective.title} · criteria ${p.criteria_met}/${p.criteria_total} · ${objective.status}`;
         button.onclick = () => openObjective(objective.id); items.append(button);
