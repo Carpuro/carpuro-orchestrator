@@ -342,6 +342,10 @@ def review_feedback(state: TaskState) -> TaskState:
 def gate(state: TaskState) -> TaskState:
     """Decide auto-merge before pausing. Kept separate from `approval` so a
     resumed approval never re-evaluates (and overrides) the owner's decision."""
+    from . import queueing
+    queueing.rebase_pending(task_id=state["task_id"], idle=True)
+    if store.get(state["task_id"])["rebase_state"] == "needs conflict resolution":
+        return {"decision": {"stop_conflicts": True}}
     if state.get("worker_exit", 0) != 0:
         _finish(state, "failed", note=state.get("worker_summary") or "Worker failed")
         return {"decision": {"stop_conflicts": True}}
@@ -452,6 +456,8 @@ def merge(state: TaskState) -> TaskState:
     auto = state.get("decision", {}).get("auto")
     _finish(state, "merged", note="auto-merged (review approved, checks passed)" if auto else None,
             merge_conflicts="[]", superseded_work=json.dumps(superseded))
+    from . import queueing
+    queueing.after_merge(str(repo), state["task_id"])
     trail.safe_add(_subject(state), "orchestrator", "merge",
                    f"Auto-merged into {state['base']} (review approved, checks passed)" if auto else f"Merged into {state['base']}",
                    data={"round": state["round"]})
@@ -850,7 +856,7 @@ def recover(task_id: str, action: str) -> None:
         repo, wt = Path(row["repo"]), Path(row["worktree"])
         gitops.recover_task_merge(repo, row["branch"])
         files = gitops.prepare_task_merge(wt, row["base"])
-        store.update(task_id, merge_conflicts=json.dumps(files))
+        store.update(task_id, merge_conflicts=json.dumps(files), rebase_state=None, rebase_pending=0)
         trail.safe_add(f"task:{task_id}", "owner", "decision", f"Owner: {action}",
                        data={"round": state.get("round", 0), "action": action})
         if action == "rebase" and not files:

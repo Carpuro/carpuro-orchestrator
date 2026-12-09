@@ -778,6 +778,7 @@ function renderObjectivePage() {
       if (item.readiness) card.append(el("span", "pill " + (item.readiness.ready ? "s-ok" : "s-wait"), item.readiness.ready ? "Ready to merge" : item.readiness.summary || "Needs checks"));
       else card.append(el("span", "pill " + (item.status === "ready" && !item.blocked_by?.length ? "s-ok" : "s-idle"), item.blocked_by?.length ? "Blocked" : item.status === "ready" ? "Ready to run" : item.status === "backlog" ? "Not marked Ready" : "Readiness pending"));
       for (const title of item.blocked_by || []) card.append(el("p", "muted", `🔒 blocked by ${title}`));
+      if (item.kind === "task") appendQueuePlan(card, item);
       card.onclick = () => {
         if (objectiveDrag) return;
         if (item.kind === "task") { selected = item.id; selectedWork = null; tab = null; openLog = null; loadDetail(); }
@@ -902,8 +903,18 @@ function taskRow(t) {
   m.append(el("span", null, ago(t.updated_at)));
   b.append(m);
   if (t.attention) b.append(el("span", "attention-reason", t.attention.text));
+  appendQueuePlan(b, t);
   b.onclick = () => select(t.id);
   return b;
+}
+
+function appendQueuePlan(row, task) {
+  if (task.files_unknown) row.append(el("div", "muted", "files unknown"));
+  if (task.queue_waiting) row.append(el("div", "muted", task.queue_waiting));
+  if (task.rebase_state === "needs conflict resolution") row.append(el("div", "muted", "needs conflict resolution"));
+  for (const hit of task.may_conflict || []) {
+    row.append(el("div", "muted", `may conflict with ${hit.title} on ${hit.files.join(", ")}`));
+  }
 }
 
 const pendingTask = t => ["backlog", "ready"].includes(t.status);
@@ -933,6 +944,7 @@ function backlogRow(t, pending) {
   if (t.target_date) controls.append(el("span", "chip", t.target_date));
   row.append(controls);
   for (const title of t.blocked_by || []) row.append(el("div", "muted", `blocked by ${title}`));
+  appendQueuePlan(row, t);
   return row;
 }
 
@@ -987,7 +999,22 @@ function projectQueue(project, rerender) {
   };
   const state = el("span", `pill ${enabled ? "s-ok" : "s-idle"}`, `Queue ${enabled ? "ON" : "OFF"}`);
   control.append(toggle, state); row.append(control);
-  row.append(el("span", null, `Next: ${project.queue_next?.title || "none"}`));
+  const parallelLabel = el("label", "project-queue", "Workers ");
+  const parallel = el("select"); parallel.setAttribute("aria-label", "Maximum parallel tasks");
+  for (const n of [1, 2, 3, 4]) { const option = el("option", null, String(n)); option.value = String(n); parallel.append(option); }
+  parallel.value = String(project.max_parallel || 2);
+  parallel.onchange = async () => {
+    parallel.disabled = true;
+    try { await post(`/api/projects/${project.id}/queue`, {max_parallel:Number(parallel.value)}); await loadObjectiveData(); rerender(); }
+    catch (e) { parallel.value = String(project.max_parallel || 2); toast(e.message); }
+    finally { parallel.disabled = false; }
+  };
+  parallelLabel.append(parallel); row.append(parallelLabel);
+  const next = project.queue_next;
+  const overlap = next?.may_conflict?.[0];
+  const waiting = next?.queue_waiting || (overlap && project.queue_running >= (project.max_parallel || 2)
+    ? `waiting: shares ${overlap.files.map(f => f.split("/").pop()).join(", ")} with ${overlap.title}` : "");
+  row.append(el("span", null, `Running ${project.queue_running || 0}/${project.max_parallel || 2} · next: ${next?.title || "none"}${waiting ? ` (${waiting})` : ""}`));
   if (!enabled && project.queue_ready_count > 0) {
     const hint = el("span", "queue-waiting", `Queue is off: ${project.queue_ready_count} ready tasks waiting · `);
     const turnOn = el("button", "btn sm", "Turn on");

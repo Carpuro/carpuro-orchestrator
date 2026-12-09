@@ -13,7 +13,8 @@ from . import config
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS project_queue (
     project_id TEXT PRIMARY KEY,
-    queue_enabled INTEGER NOT NULL DEFAULT 1
+    queue_enabled INTEGER NOT NULL DEFAULT 1,
+    max_parallel INTEGER NOT NULL DEFAULT 2 CHECK(max_parallel BETWEEN 1 AND 4)
 );
 CREATE TABLE IF NOT EXISTS task_events (
     id TEXT PRIMARY KEY,
@@ -47,6 +48,8 @@ CREATE TABLE IF NOT EXISTS tasks (
 
 # Columns added after v0.3; existing databases are migrated on connect.
 EXTRA_COLUMNS = {
+    "rebase_pending": "INTEGER DEFAULT 0",
+    "rebase_state": "TEXT",
     "priority": "INTEGER",
     "depends_on": "TEXT",
     "estimate": "TEXT",
@@ -69,6 +72,7 @@ EXTRA_COLUMNS = {
 
 FIELDS = ("status", "verdict", "note", "rounds", "check_status", "worker_seconds", "finished_at", "agent", "model", "options", "merge_conflicts", "auto_resolve_attempts", "superseded_work", "objective_id")
 FIELDS += ("priority", "depends_on", "estimate", "target_date", "acceptance")
+FIELDS += ("rebase_pending", "rebase_state")
 
 
 def _now() -> str:
@@ -76,6 +80,12 @@ def _now() -> str:
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
+    if "max_parallel" not in {r[1] for r in conn.execute("PRAGMA table_info(project_queue)")}:
+        try:
+            conn.execute("ALTER TABLE project_queue ADD COLUMN max_parallel INTEGER NOT NULL DEFAULT 2")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc):
+                raise
     existing = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
     for name, kind in EXTRA_COLUMNS.items():
         if name not in existing:
@@ -179,10 +189,21 @@ def queue_enabled(project_id: str, enabled: bool | None = None) -> bool:
         if enabled is not None:
             if type(enabled) is not bool:
                 raise ValueError("queue_enabled must be a boolean")
-            conn.execute("INSERT INTO project_queue VALUES (?, ?) ON CONFLICT(project_id) "
+            conn.execute("INSERT INTO project_queue (project_id, queue_enabled) VALUES (?, ?) ON CONFLICT(project_id) "
                          "DO UPDATE SET queue_enabled=excluded.queue_enabled", (project_id, int(enabled)))
         row = conn.execute("SELECT queue_enabled FROM project_queue WHERE project_id=?", (project_id,)).fetchone()
         return bool(row[0]) if row else True
+
+
+def max_parallel(project_id: str, value: int | None = None) -> int:
+    if value is not None and (type(value) is not int or not 1 <= value <= 4):
+        raise ValueError("max_parallel must be an integer between 1 and 4")
+    with connect() as conn:
+        if value is not None:
+            conn.execute("INSERT INTO project_queue (project_id, queue_enabled, max_parallel) VALUES (?, 1, ?) "
+                         "ON CONFLICT(project_id) DO UPDATE SET max_parallel=excluded.max_parallel", (project_id, value))
+        row = conn.execute("SELECT max_parallel FROM project_queue WHERE project_id=?", (project_id,)).fetchone()
+        return row[0] if row else 2
 
 
 def reorder(task_id: str, repos: list[str], body: dict) -> None:

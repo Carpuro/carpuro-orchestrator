@@ -24,7 +24,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import advisor, agents, availability, bench, config, connections, context, gitops, graph, insights, navigation, planner, roles, store, terminals, trail, usage, work, workspace
-from . import coord, mergeflow, review
+from . import coord, mergeflow, review, queueing
 from . import __version__
 from . import runtime, settings
 from . import chat, projects, objectives
@@ -142,6 +142,8 @@ def _plan_job(objective_id: str, job_id: str) -> dict | None:
 
 def _row(row) -> dict:
     data = dict(row)
+    if row["status"] not in queueing.CLOSED:
+        data.update(queueing.plan(row, store.all_tasks(-1)))
     with _active_lock:
         data["running"] = row["id"] in _active
     if row["status"] in ATTENTION_STATUSES and not data["running"]:
@@ -279,11 +281,15 @@ def _queue_candidates(rows):
 def _queue_project(project):
     data = dict(project)
     data["queue_enabled"] = not data.get("archived") and store.queue_enabled(data["id"])
+    data["max_parallel"] = store.max_parallel(data["id"])
     repos = {projects.repo_key(r) for r in data["repos"]}
     rows = store.all_tasks(-1)
     data["queue_ready_count"] = sum(r["status"] == "ready" and projects.repo_key(r["repo"]) in repos for r in rows)
     candidates = [r for r in _queue_candidates(rows) if projects.repo_key(r["repo"]) in repos]
-    data["queue_next"] = {"id": candidates[0]["id"], "title": candidates[0]["title"] or candidates[0]["task"].splitlines()[0]} if candidates else None
+    data["queue_running"] = sum((r["status"] in queueing.BUSY or r["id"] in _active)
+                                and projects.repo_key(r["repo"]) in repos for r in rows)
+    data["queue_next"] = {"id": candidates[0]["id"], "title": queueing.title(candidates[0]),
+                          **queueing.plan(candidates[0], rows)} if candidates else None
     return data
 
 
@@ -314,20 +320,24 @@ def _backlog_action(task_id: str, action: str, body: dict) -> dict:
 
 
 def _queue_tick(objective_id: str | None = None) -> list[str]:
-    """Start at most one eligible task per idle repository, using persisted state."""
+    """Fill each repository's slots; overlaps only inform merge planning."""
     started = []
     with _active_lock:
         if _restart_pending:
             return started
         rows = store.all_tasks(-1)
-        busy = {projects.repo_key(r["repo"]) for r in rows if r["id"] in _active or r["status"] in
-                ("queued", "preparing", "working", "committing", "checking", "reviewing", "auto-resolving", "merging", "awaiting_approval")}
+        busy = {}
+        for r in rows:
+            if r["id"] in _active or r["status"] in queueing.BUSY:
+                key = projects.repo_key(r["repo"])
+                busy[key] = busy.get(key, 0) + 1
         for row in _queue_candidates(rows):
             if objective_id and row["objective_id"] != objective_id:
                 continue
             repo = projects.repo_key(row["repo"])
             project = projects.for_repo(row["repo"])
-            if (repo in busy or (project and project.get("archived"))
+            limit = store.max_parallel(project["id"]) if project else 2
+            if (busy.get(repo, 0) >= limit or queueing.quota_wait(row) or (project and project.get("archived"))
                     or (not objective_id and project and not store.queue_enabled(project["id"]))):
                 continue
             try:
@@ -346,7 +356,7 @@ def _queue_tick(objective_id: str | None = None) -> list[str]:
             except Exception:
                 store.update(row["id"], status="ready")
                 raise
-            busy.add(repo)
+            busy[repo] = busy.get(repo, 0) + 1
             started.append(row["id"])
             if objective_id:
                 break
@@ -356,6 +366,7 @@ def _queue_tick(objective_id: str | None = None) -> list[str]:
 def _queue_runner(stop: threading.Event) -> None:
     while not stop.wait(10):
         try:
+            queueing.rebase_pending()
             _queue_tick()
         except Exception:
             traceback.print_exc()
@@ -786,10 +797,13 @@ class Handler(BaseHTTPRequestHandler):
                 project = projects.get(queue_project.group(1))
                 if not project:
                     return self._error(404, "Project not found")
-                if type(body.get("queue_enabled")) is not bool:
+                if "queue_enabled" in body and type(body["queue_enabled"]) is not bool:
                     raise ValueError("queue_enabled must be a boolean")
+                if "max_parallel" in body and (type(body["max_parallel"]) is not int or not 1 <= body["max_parallel"] <= 4):
+                    raise ValueError("max_parallel must be an integer between 1 and 4")
                 with _active_lock:
                     store.queue_enabled(project["id"], body.get("queue_enabled"))
+                    store.max_parallel(project["id"], body.get("max_parallel"))
                 return self._json(200, _queue_project(project))
             if path == "/api/usage-policy":
                 return self._json(200, usage.save_policy(body.get("reserve_percent", 20), body.get("conserve_percent", 70),
