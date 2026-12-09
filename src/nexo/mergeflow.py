@@ -67,7 +67,7 @@ def item_readiness(item: dict, *, task: bool = False) -> dict:
     def add(key, state, label, detail="", action=None):
         checks.append({"key": key, "state": state, "label": label, "detail": detail, "action": action})
 
-    if item["status"] not in (("awaiting_approval", "merge_failed") if task else ("active", "submitted")):
+    if item["status"] not in (("awaiting_approval", "merge_failed", "error", "failed") if task else ("active", "submitted")):
         return {"id": item["id"], "status": item["status"], "ready": False, "already_merged": item["status"] == "merged",
                 "checks": [], "summary": f"Work is {item['status']}"}
 
@@ -118,7 +118,7 @@ def item_readiness(item: dict, *, task: bool = False) -> dict:
     else:
         add("conflicts", "ok", "No conflicts with " + item["base"])
     if behind:
-        add("behind", "warn" if not conflicts else "fail", f"Behind {item['base']} by {behind} commit{'s' if behind != 1 else ''}",
+        add("behind", "fail" if task or conflicts else "warn", f"Behind {item['base']} by {behind} commit{'s' if behind != 1 else ''}",
             "Rebase to test it against the latest code.", "rebase")
     elif task:
         add("behind", "ok", f"Up to date with {item['base']}")
@@ -126,6 +126,10 @@ def item_readiness(item: dict, *, task: bool = False) -> dict:
     if not task and item["status"] != "submitted":
         add("submitted", "warn", "Not submitted yet", "The agent is still working; merge when it submits.")
 
+    if task:
+        status = item.get("check_status")
+        add("checks", "fail" if status == "failed" else "ok" if status == "passed" else "warn",
+            "Checks: " + (status or "not configured"))
     fails = [c for c in checks if c["state"] == "fail"]
     warns = [c for c in checks if c["state"] == "warn"]
     ready = not fails and (task or item["status"] == "submitted")

@@ -215,11 +215,12 @@ const promptIndex=root.children.findIndex(n=>n.cls==='tasktext task-spec');
 assert.equal(promptIndex,tabsIndex+1); assert.equal(root.children[promptIndex].text,detail.task);
 for (const [status,expected] of [
  ['working',['actions','group','note']],
- ['failed',['actions','group','attention','task-recovery']],
+ ['failed',['actions','group','attention','readiness','note','task-recovery','merge-recovery']],
  ['merge_failed',['actions','group','readiness','note','merge-recovery']],
- ['awaiting_approval',['actions','group','note','readiness','note','decision']]
+ ['awaiting_approval',['actions','group','note','readiness','note','merge-recovery','decision']]
 ]) {
- Object.assign(detail,{status,group_id:'g',note:'Status note',attention:true,merge_conflicts:['src/conflict.py']});
+ Object.assign(detail,{status,group_id:'g',note:'Status note',attention:true,merge_conflicts:['src/conflict.py'],
+   readiness:{checks:[{key:'commits',state:'ok'}]}});
  for (const activeTab of ['trail','spec']) {
   tab=activeTab; renderDetail();
   const index=root.children.findIndex(n=>n.cls==='tabs');
@@ -462,10 +463,10 @@ async function post(url){posts.push(url);}
   await card.children[0].children[2].onclick();
   assert.equal(loads,1);
   const controls=mergeRecoveryBox(task);
-  assert.equal(controls.children[0].textContent,'Rebase & retry merge');
-  assert.equal(controls.children[1].textContent,'Send back to resolve conflicts');
-  await controls.children[0].onclick();
+  assert.equal(controls.children[1].textContent,'Update from main');
+  assert.equal(controls.children[2].textContent,'Resolve conflicts');
   await controls.children[1].onclick();
+  await controls.children[2].onclick();
   assert.deepEqual(posts,['/api/tasks/deadbeef/rebase','/api/tasks/deadbeef/resolve']);
 })().catch(e=>{console.error(e);process.exitCode=1;});
 '''

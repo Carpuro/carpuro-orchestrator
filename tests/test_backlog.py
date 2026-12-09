@@ -355,7 +355,7 @@ def test_merge_automatically_rebases_other_task(backlog_env, tmp_path, monkeypat
         assert second["rebase_state"] == "needs conflict resolution"
         assert json.loads(second["merge_conflicts"]) == ["shared.py"]
         assert REAL_GIT("rev-parse", "HEAD", cwd=wt) == before
-        assert not REAL_GIT("diff", "--name-only", "--diff-filter=U", cwd=wt)
+        assert REAL_GIT("diff", "--name-only", "--diff-filter=U", cwd=wt).strip() == "shared.py"
         assert gitops.current_branch(wt) == second["branch"]
     else:
         assert second["status"] == "awaiting_approval" and second["rebase_state"] == "rebased"
@@ -377,6 +377,14 @@ def test_running_task_rebase_is_deferred_to_safe_boundary(backlog_env, monkeypat
     queueing.after_merge(row["repo"])
     assert store.get(task_id)["rebase_pending"] and not calls
     store.update(task_id, status="reviewing")
-    graph.gate({"task_id": task_id})
+    queueing.rebase_pending(task_id=task_id, idle=True)
+    assert not calls  # still inside a running graph node
+    store.update(task_id, status="awaiting_approval")
+    monkeypatch.setattr(gitops, "has_commits_since", lambda *a: True)
+    def recover(task_id, action, **kwargs):
+        calls.append((action, "main"))
+        store.update(task_id, rebase_pending=0, rebase_state="rebased", status="awaiting_approval")
+    monkeypatch.setattr(graph, "recover", recover)
+    queueing.rebase_pending(task_id=task_id)
     assert ("rebase", "main") in calls
     assert store.get(task_id)["rebase_state"] == "rebased"

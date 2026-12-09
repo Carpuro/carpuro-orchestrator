@@ -132,17 +132,17 @@ def test_task_merge_readiness_and_recovery_api(base_url, repo, action):
     data = call(url)[1]
     assert data["readiness"]["ready"]
     assert {"committed", "base_exists", "conflicts", "behind"} <= {c["key"] for c in data["readiness"]["checks"]}
-    assert call(url + "/" + action, "POST", {})[0] == 400
+    assert call(url + "/" + action, "POST", {})[0] == 202
+    wait_for(task_id, "awaiting_approval")
     (repo / "hello.txt").write_text("owner\n", encoding="utf-8")
     gitops.commit_all(repo, "Owner version")
-    assert call(url + "/approve", "POST", {})[0] == 202
-    wait_for(task_id, "merge_failed")
+    assert call(url + "/approve", "POST", {})[0] == 400
     data = call(url)[1]
     assert not data["readiness"]["ready"]
     assert data["merge_conflicts"] == ["hello.txt"]
     assert call(url + "/" + action, "POST", {})[0] == 202
     wait_for(task_id, "awaiting_approval")
-    assert store.get(task_id)["rounds"] == 2
+    assert store.get(task_id)["rounds"] == 1
     assert gitops.git("status", "--porcelain", cwd=repo) == ""
 
 

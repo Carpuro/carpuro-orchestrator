@@ -28,7 +28,7 @@ from langgraph.types import Command, interrupt
 
 from . import agents, availability, config, connections, context, gitops, store, trail, usage
 from .proc import HIDDEN
-from . import runtime, settings
+from . import runtime
 
 DEFAULT_MAX_ROUNDS = 3
 DEFAULT_TIMEOUT_MIN = 30
@@ -353,9 +353,7 @@ def gate(state: TaskState) -> TaskState:
         from .mergeflow import predict_conflicts
         files = state.get("merge_unresolved") or predict_conflicts(Path(state["repo"]), state["base"], state["branch"])
         if files:
-            if state.get("auto_resolve_attempts", 0) < 2:
-                return {"decision": {"retry_conflicts": True}}
-            _finish(state, "merge_failed", note="Automatic conflict resolution stopped after 2 attempts.",
+            _finish(state, "merge_failed", note="Needs owner: " + ", ".join(files),
                     merge_conflicts=json.dumps(files))
             return {"decision": {"stop_conflicts": True}, "auto_resolving": False}
         store.update(state["task_id"], merge_conflicts="[]", note=None)
@@ -445,10 +443,6 @@ def merge(state: TaskState) -> TaskState:
         body = str(exc) + ("\n\nConflicting files:\n" + "\n".join(f"- {name}" for name in files) if files else "")
         trail.safe_add(_subject(state), "orchestrator", "merge", "Merge failed", body,
                        {"round": state["round"], "conflicts": files})
-        if files and settings.load()["auto_resolve_conflicts"] and state.get("auto_resolve_attempts", 0) < 2:
-            store.update(state["task_id"], merge_conflicts=json.dumps(files), finished_at=None,
-                         note="Resolving merge conflicts automatically")
-            return {"decision": {"retry_conflicts": True}}
         _finish(state, "merge_failed", note=("Resolve merge conflicts before retrying." if files else str(exc)),
                 merge_conflicts=json.dumps(files))
         return {"decision": {}}
@@ -497,19 +491,23 @@ def conflict_feedback(state: TaskState) -> str:
 
 
 def auto_conflict(state: TaskState) -> TaskState:
-    attempt = state.get("auto_resolve_attempts", 0) + 1
-    files = gitops.prepare_task_merge(Path(state["worktree"]), state["base"])
+    """Compatibility for saved graphs: automatic recovery never invokes a worker."""
+    wt = Path(state["worktree"])
+    files = gitops.update_task(wt, state["base"])
     store.update(state["task_id"], merge_conflicts=json.dumps(files))
-    feedback = conflict_feedback(state)
-    trail.safe_add(_subject(state), "orchestrator", "auto_fix", "Automatic conflict resolution triggered",
-                   feedback, {"round": state.get("round", 0), "attempt": attempt,
-                              "next_round": state.get("round", 0) + 1})
-    opts = {**state.get("opts", {}), "auto_merge": False, "auto_fix": False,
-            "max_rounds": max(_max_rounds(state), state.get("round", 0) + 2)}
-    store.update(state["task_id"], auto_resolve_attempts=attempt, finished_at=None,
-                 status=f"auto-resolving conflicts (round {attempt})", options=json.dumps(opts))
-    return {"feedback": feedback, "auto_resolving": True,
-            "auto_resolve_attempts": attempt, "opts": opts, "decision": {}}
+    if files:
+        store.update(state["task_id"], rebase_state="needs conflict resolution")
+        _finish(state, "merge_failed", note="Needs owner: " + ", ".join(files))
+        return {"decision": {"stop_conflicts": True}, "merge_unresolved": files}
+    changes = {}
+    if gitops.merge_pending(wt):
+        gitops.git("-c", "rerere.enabled=true", "rerere", cwd=wt)
+        gitops.commit_all(wt, f"nexo({state['task_id']}): integrate {state['base']}")
+        store.update(state["task_id"], verdict=None)
+        changes = {"review": "", "verdict": None}
+    store.update(state["task_id"], rebase_state=None, rebase_pending=0)
+    return {**checks(state), **changes, "decision": {}, "auto_resolving": False,
+            "merge_unresolved": [], "opts": {**state.get("opts", {}), "auto_merge": False}}
 
 
 def after_merge(state: TaskState) -> Literal["auto_conflict", "__end__"]:
@@ -539,7 +537,7 @@ def build(checkpointer):
     g.add_conditional_edges("approval", after_approval)
     g.add_edge("set_feedback", "work")
     g.add_conditional_edges("merge", after_merge)
-    g.add_edge("auto_conflict", "work")
+    g.add_edge("auto_conflict", "gate")
     g.add_edge("discard", END)
     g.add_edge("finish_empty", END)
     return g.compile(checkpointer=checkpointer)
@@ -748,13 +746,23 @@ def check_decision(task_id: str, action: str) -> sqlite3.Row:
             raise ValueError("Retry/discard requires a failed, error or no_changes task")
         return row
     if action in ("rebase", "resolve"):
-        if row["status"] != "merge_failed":
-            raise ValueError("Recovery requires a merge_failed task")
+        if row["status"] not in ("awaiting_approval", "merge_failed", "failed", "error"):
+            raise ValueError("Task is not available for recovery")
+        if not gitops.has_commits_since(Path(row["worktree"]), row["base"]):
+            raise ValueError("Recovery requires task commits")
         return row
     if row["status"] != "awaiting_approval":
         raise ValueError(f"Task {row['id']} is '{row['status']}', not awaiting approval")
     if action == "approve":
         runtime.require_current()
+        from .mergeflow import predict_conflicts
+        repo = Path(row["repo"])
+        behind = int(gitops.git("rev-list", "--count", f"{row['branch']}..{row['base']}", cwd=repo).strip())
+        files = predict_conflicts(repo, row["base"], row["branch"])
+        if behind or files:
+            raise ValueError(f"Behind {row['base']} by {behind} commits" +
+                             (" · conflicts in " + ", ".join(files) if files else "") +
+                             ". Use Update from main or Resolve conflicts.")
         blocker = gitops.merge_blockers(Path(row["repo"]), row["base"])
         if blocker:
             raise ValueError(f"Cannot merge yet: {blocker}")
@@ -839,8 +847,51 @@ def discard_failed(task_id: str) -> None:
     store.update(task_id, status="rejected", note=left or "Discarded by owner", finished_at=_now())
 
 
-def recover(task_id: str, action: str) -> None:
-    """Recover even old completed merge_failed graph threads in the same worktree."""
+def _resolve_once(state: TaskState, files: list[str]) -> bool:
+    """One cheap, isolated attempt; no task prompt, tools, secrets or retry loop."""
+    import tempfile
+    wt = Path(state["worktree"])
+    snippets = []
+    with tempfile.TemporaryDirectory(prefix="nexo-conflicts-") as folder:
+        isolated = Path(folder)
+        for name in files:
+            source = wt / name
+            if not source.is_file() or source.is_symlink() or b"\0" in source.read_bytes():
+                continue
+            target = isolated / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(source.read_bytes())
+            lines = source.read_text(encoding="utf-8").splitlines()
+            text = "\n".join(lines)
+            spans = []
+            for match in re.finditer(r"(?ms)^<{7} [^\n]*\n.*?^>{7} [^\n]*(?:\n|$)", text):
+                start = text[:match.start()].count("\n")
+                end = start + len(match.group().splitlines())
+                spans.append((max(0, start - 20), min(len(lines), end + 20)))
+            snippets.append(name + "\n" + "\n".join(
+                f"{i + 1}: {lines[i]}" for i in sorted({i for a, b in spans for i in range(a, b)})))
+        if not snippets:
+            return False
+        prompt = ("Resolve only the conflicted hunks below. Preserve both intentions. "
+                  "Read access is limited to the copied conflicted files in this directory. "
+                  "Edit those files only. Do not run git, checks, or inspect other directories.\n\n"
+                  + "\n\n".join(snippets))
+        model = {"claude": "haiku", "codex": "gpt-5.1-codex-mini",
+                 "antigravity": "neon-low"}.get(state["agent"])
+        result = agents.run(agents.get(state["agent"]), "worker", prompt, isolated,
+                            _log(state, "conflict-resolution.log"), timeout=_timeout(state),
+                            opts={"model": model, "permission": "edit"})
+        if result.exit_code != 0:
+            return False
+        for name in files:
+            target = isolated / name
+            if target.is_file() and not target.is_symlink() and target.resolve().is_relative_to(isolated.resolve()):
+                (wt / name).write_bytes(target.read_bytes())
+    return True
+
+
+def recover(task_id: str, action: str, *, automatic: bool = False) -> None:
+    """Update from base without spending tokens unless the owner requests resolve."""
     saver = _saver()
     try:
         graph = build(saver)
@@ -849,32 +900,45 @@ def recover(task_id: str, action: str) -> None:
         row = store.get(task_id)
         if not row or action not in ("rebase", "resolve"):
             raise ValueError("Invalid recovery action")
-        # The HTTP handler has already reserved the task with a transitional status.
-        if row["status"] not in ("merge_failed", "rebase…", "resolve…"):
-            raise ValueError("Recovery requires a merge_failed task")
-        state.update({k: row[k] for k in ("repo", "base", "branch", "worktree")})
+        if row["status"] not in ("awaiting_approval", "merge_failed", "failed", "error", "rebase…", "resolve…"):
+            raise ValueError("Task is not available for recovery")
+        state.update({k: row[k] for k in ("repo", "base", "branch", "worktree", "agent", "reviewer", "task")})
+        state.update(task_id=task_id, round=state.get("round", row["rounds"] or 0),
+                     opts={**store.options(row), "auto_merge": False, "auto_fix": False},
+                     auto_resolving=False, decision={}, merge_unresolved=[])
         repo, wt = Path(row["repo"]), Path(row["worktree"])
         gitops.recover_task_merge(repo, row["branch"])
-        files = gitops.prepare_task_merge(wt, row["base"])
-        store.update(task_id, merge_conflicts=json.dumps(files), rebase_state=None, rebase_pending=0)
-        trail.safe_add(f"task:{task_id}", "owner", "decision", f"Owner: {action}",
-                       data={"round": state.get("round", 0), "action": action})
-        if action == "rebase" and not files:
-            gitops.commit_all(wt, f"nexo({task_id}): integrate {row['base']} for recovery")
-            result = merge(state)
-            if result.get("decision", {}).get("retry_conflicts"):
-                graph.update_state(thread, result, as_node="merge")
-                graph.invoke(None, thread)
+        previous_patch = gitops.task_patch_id(wt, row["base"])
+        files = gitops.update_task(wt, row["base"])
+        store.update(task_id, rebase_pending=0, merge_conflicts=json.dumps(files))
+        trail.safe_add(f"task:{task_id}", "orchestrator" if automatic else "owner", "rebase",
+                       "Update from main", data={"action": action, "automatic": automatic, "conflicts": files})
+        if files and action == "resolve" and not automatic:
+            store.update(task_id, status="resolving conflicts", auto_resolve_attempts=1)
+            try:
+                if _resolve_once(state, files):
+                    files = gitops.unresolved_markers(wt)
+            except Exception as exc:
+                trail.safe_add(f"task:{task_id}", "orchestrator", "error",
+                               "Conflict attempt stopped; needs owner", str(exc))
+        if files:
+            store.update(task_id, status="merge_failed", rebase_state="needs conflict resolution",
+                         note="Needs owner: " + ", ".join(files), merge_conflicts=json.dumps(files))
             return
-        feedback = conflict_feedback(state)
-        opts = {**state.get("opts", store.options(row)), "auto_merge": False}
-        opts["max_rounds"] = max(int(opts.get("max_rounds", DEFAULT_MAX_ROUNDS)), state.get("round", 0) + 1)
-        store.update(task_id, note=None, finished_at=None, verdict=None, check_status=None,
-                     merge_conflicts=json.dumps(files), options=json.dumps(opts))
-        # Explicit owner recovery always gets a new round, even at the normal
-        # revision limit. Resume after set_feedback to avoid that limit's gate.
-        graph.update_state(thread, {"feedback": feedback, "decision": {}, "opts": opts,
-                                    "auto_resolving": False, "merge_unresolved": []}, as_node="set_feedback")
+        integrated = gitops.merge_pending(wt)
+        if integrated:
+            gitops.git("-c", "rerere.enabled=true", "rerere", cwd=wt)
+            gitops.commit_all(wt, f"nexo({task_id}): integrate {row['base']}")
+        if integrated or previous_patch != gitops.task_patch_id(wt, row["base"]):
+            # Conflict resolutions change the reviewed patch; invalidate that verdict.
+            state.update(review="", verdict=None)
+            store.update(task_id, verdict=None)
+        state.update(checks(state))
+        state["diff_stat"] = gitops.diff_stat(wt, row["base"])
+        store.update(task_id, merge_conflicts="[]", rebase_state="rebased", finished_at=None,
+                     note=None if state.get("check_ok") is not False else "Checks failed after update")
+        # Resume directly at approval: no worker/reviewer or automatic merge rounds.
+        graph.update_state(thread, state, as_node="gate")
         graph.invoke(None, thread)
     except Exception as exc:
         store.update(task_id, status="merge_failed", note=str(exc))
