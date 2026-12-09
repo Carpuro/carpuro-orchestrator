@@ -12,13 +12,15 @@ not model quality), and compare-mode runs that were rejected because the owner
 merged a sibling run instead (not chosen is not the same as wrong).
 
 A candidate needs MIN_SAMPLES outcomes before it can be recommended.
+`by_kind` repeats the worker and reviewer ranking per task kind (routing.classify)
+so automatic routing can prefer the model that does best on similar work.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
 
-from . import store
+from . import routing, store
 
 MIN_SAMPLES = 3
 SUCCESS = {"merged"}
@@ -56,19 +58,17 @@ def scoreboard() -> dict:
     worker = defaultdict(lambda: {"n": 0, "ok": 0, "first_try": 0, "seconds": 0.0, "bench_n": 0, "bench_ok": 0})
     reviewer = defaultdict(lambda: {"n": 0, "agree": 0})
     planner = defaultdict(lambda: {"n": 0, "ok": 0})
+    worker_kind = defaultdict(lambda: defaultdict(lambda: {"n": 0, "ok": 0, "first_try": 0, "seconds": 0.0,
+                                                           "bench_n": 0, "bench_ok": 0}))
+    reviewer_kind = defaultdict(lambda: defaultdict(lambda: {"n": 0, "agree": 0}))
 
     for row in rows:
         opts = store.options(row)
+        kind = opts.get("kind") or routing.classify(row["task"])
         ok = _worker_success(row, opts)
         if ok is not None:
-            w = worker[_key(row["agent"], row["model"])]
-            w["n"] += 1
-            w["ok"] += ok
-            w["first_try"] += bool(ok and (row["rounds"] or 1) == 1)
-            w["seconds"] += row["worker_seconds"] or 0.0
-            if opts.get("bench"):
-                w["bench_n"] += 1
-                w["bench_ok"] += ok
+            for w in (worker[_key(row["agent"], row["model"])], worker_kind[kind][_key(row["agent"], row["model"])]):
+                _add_worker(w, row, opts, ok)
             if opts.get("planner"):
                 p = planner[opts["planner"]]
                 p["n"] += 1
@@ -77,18 +77,37 @@ def scoreboard() -> dict:
         if row["reviewer"] and row["verdict"] in ("APPROVE", "APPROVE_WITH_FOLLOWUPS", "CHANGES") and row["status"] != "awaiting_approval":
             approved = row["verdict"] in ("APPROVE", "APPROVE_WITH_FOLLOWUPS")
             good = row["status"] in SUCCESS and row["check_status"] != "failed"
-            r = reviewer[_key(row["reviewer"], row["reviewer_model"])]
-            r["n"] += 1
-            r["agree"] += approved == good
+            for r in (reviewer[_key(row["reviewer"], row["reviewer_model"])],
+                      reviewer_kind[kind][_key(row["reviewer"], row["reviewer_model"])]):
+                r["n"] += 1
+                r["agree"] += approved == good
 
     return {
         "worker": _rank({k: _worker_score(v) for k, v in worker.items()}),
-        "reviewer": _rank({k: {"n": v["n"], "agreement": v["agree"] / v["n"],
-                               "score": round(100 * v["agree"] / v["n"], 1)} for k, v in reviewer.items()}),
+        "reviewer": _rank({k: _reviewer_score(v) for k, v in reviewer.items()}),
         "planner": _rank({k: {"n": v["n"], "success": v["ok"] / v["n"],
                               "score": round(100 * v["ok"] / v["n"], 1)} for k, v in planner.items()}),
+        "by_kind": {
+            "worker": {kind: _rank({k: _worker_score(v) for k, v in stats.items()}) for kind, stats in worker_kind.items()},
+            "reviewer": {kind: _rank({k: _reviewer_score(v) for k, v in stats.items()})
+                         for kind, stats in reviewer_kind.items()},
+        },
         "min_samples": MIN_SAMPLES,
     }
+
+
+def _add_worker(w: dict, row, opts: dict, ok: bool) -> None:
+    w["n"] += 1
+    w["ok"] += ok
+    w["first_try"] += bool(ok and (row["rounds"] or 1) == 1)
+    w["seconds"] += row["worker_seconds"] or 0.0
+    if opts.get("bench"):
+        w["bench_n"] += 1
+        w["bench_ok"] += ok
+
+
+def _reviewer_score(v: dict) -> dict:
+    return {"n": v["n"], "agreement": v["agree"] / v["n"], "score": round(100 * v["agree"] / v["n"], 1)}
 
 
 def _worker_score(v: dict) -> dict:

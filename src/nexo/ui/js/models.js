@@ -1,17 +1,45 @@
 /* ---------------- models view ---------------- */
 const ROLE_INFO = {
-  advisor: ["🧠", "Advisor", "Recommends settings while you write a task. Runs after every typing pause, so pick a fast, cheap model."],
+  advisor: ["🧠", "Advisor", "Recommends settings while you write a task. Auto uses the fastest model with ok quota; “Think harder” escalates."],
   planner: ["🧭", "Planner", "Turns your rough request into precise instructions. Scored by the success of the tasks it planned."],
   worker: ["🛠️", "Worker", "Writes the code. Score = 60% success + 25% first-try + 15% speed (plus hidden-test benchmark)."],
   reviewer: ["🔍", "Reviewer", "Checks the diff. Score = how often its verdict matched the final outcome and the checks."],
 };
+
+const AUTO_ROLES = ["advisor", "worker", "reviewer"];
+let routePreview = {};
 
 async function loadBoard() {
   try {
     [board, rolesCfg] = await Promise.all([api("/api/scoreboard"), api("/api/roles"), loadUsage(true)]);
     if (!Object.keys(models).length) models = await api("/api/models");
     renderModels();
+    loadRoutePreview();
   } catch (e) { toast(e.message); }
+}
+
+async function loadRoutePreview() {
+  try { routePreview = await api("/api/routing/preview"); renderModels(); } catch (e) { routePreview = {}; }
+}
+
+function roleModeBox(role) {
+  const cur = rolesCfg[role], mode = cur.mode || "fixed";
+  const box = el("div", "role-mode");
+  const seg = el("div", "seg");
+  for (const [value, text] of [["auto", "Auto"], ["fixed", "Fixed"]]) {
+    const b = el("button", value === mode ? "on" : "", text); b.type = "button";
+    b.title = value === "auto" ? "Nexo picks per task (quality, quota, cost); the default below is the fallback." : "Always use the default below.";
+    b.onclick = () => { if (value !== mode) saveRole(role, cur.agent, cur.model, cur.effort, value); };
+    seg.append(b);
+  }
+  box.append(seg);
+  const next = routePreview[role];
+  const line = el("div", "muted route-preview");
+  if (next && next.agent) line.textContent = `Next task would use: ${NAMES[next.agent] || next.agent} · ${modelLabel(next.model)}${next.effort ? " / " + next.effort : ""} (${next.reason})`;
+  else if (next && next.error) line.textContent = `Preview unavailable: ${next.error}`;
+  else line.textContent = "Next task would use: …";
+  box.append(line);
+  return box;
 }
 
 function renderModels() {
@@ -36,6 +64,7 @@ function renderModels() {
     const edit = el("button", "btn sm ghost", "Change"); edit.onclick = () => editRole(role, card);
     c.append(el("span", "spacer"), edit);
     card.append(c);
+    if (AUTO_ROLES.includes(role)) card.append(roleModeBox(role));
 
     const list = board[role] || [];
     if (role === "advisor") { grid.append(card); card.append(el("div", "muted", "Not scored: its advice is only applied when you press Apply. Haiku answers in about 7–15 s.")); continue; }
@@ -100,8 +129,15 @@ function usagePolicyBox() {
   box.append(fields, save); return box;
 }
 
-async function saveRole(role, agent, model, effort) {
-  try { rolesCfg = await post("/api/roles", { role, agent, model, effort }); toast(`${ROLE_INFO[role][1]} default → ${NAMES[agent]} · ${modelLabel(model)}`); renderModels(); }
+async function saveRole(role, agent, model, effort, mode) {
+  try {
+    const body = { role, agent, model, effort };
+    if (mode) body.mode = mode;
+    await post("/api/roles", body);
+    rolesCfg = await api("/api/roles");
+    toast(mode ? `${ROLE_INFO[role][1]}: ${mode === "auto" ? "Auto" : "Fixed"}` : `${ROLE_INFO[role][1]} default → ${NAMES[agent]} · ${modelLabel(model)}`);
+    renderModels(); loadRoutePreview();
+  }
   catch (e) { toast(e.message); }
 }
 

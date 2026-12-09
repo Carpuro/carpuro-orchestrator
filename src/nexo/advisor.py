@@ -254,11 +254,18 @@ def local(task: str, repo: str, title: str = "", current: dict | None = None) ->
             "warnings": warnings, "questions": [], "facts": {k: facts.get(k) for k in ("stack", "checks", "branch", "dirty")}}
 
 
-def ai(task: str, repo: str, title: str = "", current: dict | None = None) -> dict:
-    """Refine the local advice with the advisor role. Cached per input."""
+def ai(task: str, repo: str, title: str = "", current: dict | None = None, think_harder: bool = False) -> dict:
+    """Refine the local advice with the advisor role. Cached per input.
+
+    In auto mode the advisor runs on the fastest model with ok quota; the owner's
+    "Think harder" escalates to a stronger model.
+    """
+    from . import routing
+
     draft = local(task, repo, title, current)
-    role = roles.load()["advisor"]
-    key = hashlib.sha256(json.dumps([task, repo, current, role], sort_keys=True).encode()).hexdigest()
+    role = routing.advisor_profile(think_harder)
+    key = hashlib.sha256(json.dumps([task, repo, current, {k: role.get(k) for k in ("agent", "model", "effort")}],
+                                    sort_keys=True).encode()).hexdigest()
     if key in _ai_cache:
         return {**_ai_cache[key], "cached": True}
     snap = availability.snapshot()

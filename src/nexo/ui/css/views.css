@@ -97,3 +97,7 @@ select[multiple] { min-height: 90px; }
   .ctx-main { grid-template-columns: 1fr; grid-template-rows: 55vh auto; }
   .ctx-graph { border-right: 0; border-bottom: 1px solid var(--line); }
 }
+
+.role-mode { display: grid; gap: var(--space-1); margin: var(--space-2) 0; }
+.role-mode .seg { width: auto; max-width: 220px; }
+.route-preview { font-size: 12px; line-height: 1.4; }
