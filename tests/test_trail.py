@@ -113,14 +113,15 @@ def test_conflict_resolution_is_recorded_in_order(repo):
     (repo / "hello.txt").write_text("owner version\n", encoding="utf-8")
     gitops.commit_all(repo, "Owner adds hello")
     graph.resume(task_id, "approve")
+    graph.recover(task_id, "resolve")
     events = trail.events(task_id)
     failed = next(i for i, e in enumerate(events) if e["summary"] == "Merge failed")
     assert events[failed]["data"]["conflicts"] == ["hello.txt"]
     assert "Conflicting files:\n- hello.txt" in events[failed]["body"]
-    assert events[failed + 1]["kind"] == "auto_fix"
-    assert "hello.txt" in events[failed + 1]["body"]
-    assert events[failed + 2]["kind"] == "started" and events[failed + 2]["round"] == 2
-    assert events[-1]["data"]["verdict"] == "APPROVE"
+    assert events[failed + 1]["kind"] == "rebase"
+    assert events[failed + 1]["data"]["action"] == "resolve"
+    assert not any(e["kind"] == "started" and e["round"] == 2 for e in events)
+    assert store.get(task_id)["verdict"] is None
     assert store.get(task_id)["status"] == "awaiting_approval"
 
 
@@ -141,29 +142,15 @@ def test_advisor_recommended_values_are_readable(repo):
         assert expected in event["body"]
 
 
-def test_recovery_worker_commit_is_in_round_diff(repo, monkeypatch):
-    from nexo import agents, settings
-
-    settings.save({"auto_resolve_conflicts": False})
-    task_id = graph.start("Create hello.txt RESOLVE_REBASE", repo, "fake", "fake")
+def test_zero_token_recovery_records_update_without_a_worker_round(repo, monkeypatch):
+    from nexo import agents
+    task_id = graph.start("Create hello.txt", repo, "fake", "fake")
     (repo / "hello.txt").write_text("owner version\n", encoding="utf-8")
     gitops.commit_all(repo, "Owner adds hello")
     graph.resume(task_id, "approve")
-    original = agents.run
-
-    def run(agent, role, prompt, cwd, *args, **kwargs):
-        result = original(agent, role, prompt, cwd, *args, **kwargs)
-        if role == "worker":
-            # Simulate legacy recovery workers that committed before returning.
-            gitops.commit_all(cwd, "Legacy recovery worker commit")
-        return result
-
-    monkeypatch.setattr(agents, "run", run)
+    monkeypatch.setattr(agents, "run", lambda *a, **k: pytest.fail("No worker round expected"))
     graph.recover(task_id, "resolve")
-    event = next(e for e in trail.events(task_id)
-                 if e["actor"] == "worker" and e["kind"] == "finished" and e["round"] == 2)
-    assert "hello.txt" in event["body"]
-    assert "1 insertion" in event["data"]["diff_stat"]
-    assert "1 deletion" in event["data"]["diff_stat"]
-    assert "No files changed" not in event["summary"]
+    events = trail.events(task_id)
+    assert any(e["kind"] == "rebase" and e["summary"] == "Update from main" for e in events)
+    assert not any(e["actor"] == "worker" and e["round"] == 2 for e in events)
     assert store.get(task_id)["status"] == "awaiting_approval"

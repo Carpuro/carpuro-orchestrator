@@ -112,7 +112,7 @@ def test_failed_real_merge_is_aborted(repo, monkeypatch, fallback):
         gitops.git("rev-parse", "--verify", "MERGE_HEAD", cwd=repo)
 
 
-def test_rebase_retry_merges_stale_nonconflicting_task(repo):
+def test_update_returns_stale_nonconflicting_task_for_approval(repo):
     task_id = graph.start("Create hello.txt", repo, "fake", None)
     (repo / "new.txt").write_text("new base\n", encoding="utf-8")
     gitops.commit_all(repo, "Advance base")
@@ -120,8 +120,8 @@ def test_rebase_retry_merges_stale_nonconflicting_task(repo):
     store.update(task_id, status="merge_failed")
     graph.check_decision(task_id, "rebase")
     graph.recover(task_id, "rebase")
-    assert store.get(task_id)["status"] == "merged"
-    assert (repo / "hello.txt").exists()
+    assert store.get(task_id)["status"] == "awaiting_approval"
+    assert not (repo / "hello.txt").exists()
     assert (repo / "new.txt").exists()
 
 
@@ -135,30 +135,19 @@ def test_recovery_prepares_markers_before_worker_and_completes_merge(repo, monke
     wt = Path(row["worktree"])
     main_head = gitops.git("rev-parse", "HEAD", cwd=repo)
     worker_head = gitops.git("rev-parse", "HEAD", cwd=wt).strip()
-    prompts = []
-    original = agents.run
-
-    def run(agent, role, prompt, *args, **kwargs):
-        if role == "worker":
-            prompts.append(prompt)
-            assert gitops.merge_pending(wt)
-            assert "<<<<<<<" in (wt / "hello.txt").read_text()
-            assert "owner version" in (wt / "hello.txt").read_text()
-            assert "hello.txt" in prompt and "Resolve the markers, do not run git" in prompt
-            assert "you may run git" not in prompt.lower()
-        return original(agent, role, prompt, *args, **kwargs)
-
+    def run(*args, **kwargs):
+        pytest.fail("Both-added conflicts must not invoke an agent")
     monkeypatch.setattr(agents, "run", run)
     graph.recover(task_id, action)
     row = store.get(task_id)
-    assert len(prompts) == 1
-    assert row["status"] == "awaiting_approval" and row["rounds"] == 2
-    assert Path(row["worktree"]) == wt and row["verdict"] == "APPROVE"
+    assert row["status"] == "awaiting_approval" and row["rounds"] == 1
+    assert Path(row["worktree"]) == wt and row["verdict"] is None
     assert not gitops.merge_pending(wt)
     assert gitops.git("status", "--porcelain", cwd=wt) == ""
     parents = gitops.git("rev-list", "--parents", "-n", "1", "HEAD", cwd=wt).split()
     assert parents[1:] == [worker_head, main_head.strip()]
-    assert (wt / "hello.txt").read_text() == "resolved: owner and worker\n"
+    assert "owner version" in (wt / "hello.txt").read_text()
+    assert "hello" in (wt / "hello.txt").read_text()
     assert gitops.git("rev-parse", "HEAD", cwd=repo) == main_head
     assert gitops.git("status", "--porcelain", cwd=repo) == ""
     graph.resume(task_id, "approve")
@@ -180,7 +169,7 @@ def test_legacy_unfinished_task_merge_can_be_recovered(repo):
         saver.conn.close()
     graph.recover(task_id, "resolve")
     assert store.get(task_id)["status"] == "awaiting_approval"
-    assert store.get(task_id)["rounds"] == 11
+    assert store.get(task_id)["rounds"] == 1  # updates never start a worker round
     assert gitops.git("status", "--porcelain", cwd=repo) == ""
     with pytest.raises(gitops.GitError):
         gitops.git("rev-parse", "--verify", "MERGE_HEAD", cwd=repo)

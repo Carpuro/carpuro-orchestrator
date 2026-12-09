@@ -731,7 +731,7 @@ function objectiveItems(objective) {
 }
 
 function objectiveColumn(item) {
-  if (["rejected", "discarded", "cancelled", "abandoned", "reassigned"].includes(item.status)) return "Discarded";
+  if (["rejected", "discarded", "cancelled", "abandoned", "archived", "superseded", "reassigned"].includes(item.status)) return "Discarded";
   if (["merged", "done", "no_changes"].includes(item.status)) return "Done";
   if (item.status === "backlog") return "Backlog";
   if (item.status === "ready") return "Ready";
@@ -1499,8 +1499,7 @@ async function openRecoverySettings() {
     const settings = await api("/api/settings");
     const dlg = el("dialog"), form = el("div", "decide");
     form.append(el("h2", null, "Recovery & idle settings"));
-    const auto = el("input"); auto.type = "checkbox"; auto.checked = settings.auto_resolve_conflicts;
-    const label = el("label"); label.append(auto, " Resolve merge conflicts automatically (max 2 attempts)"); form.append(label);
+    form.append(el("div", "muted", "Updates from main try Git conflict recovery automatically without tokens. Resolve conflicts allows one agent attempt."));
     const inputs = {};
     for (const [key, title] of [["idle_minutes", "Idle after (minutes)"], ["stalled_minutes", "Stalled after (minutes)"], ["orphaned_minutes", "Orphaned after (minutes)"]]) {
       const input = el("input"); input.type = "number"; input.min = "1"; input.value = settings[key];
@@ -1510,7 +1509,7 @@ async function openRecoverySettings() {
     close.onclick = () => dlg.close();
     save.onclick = async () => {
       try {
-        const values = {auto_resolve_conflicts: auto.checked};
+        const values = {};
         for (const [key, input] of Object.entries(inputs)) values[key] = Number(input.value);
         await post("/api/settings", values); dlg.close(); await loadWorkBoard();
       } catch (e) { error.textContent = e.message; }
@@ -1549,7 +1548,9 @@ function workerControls(item) {
         } catch (e) { error.textContent = e.message; transfer.disabled = false; }
       };
       cancel.onclick = () => dialog.close();
-      form.append(el("h2", null, "Reassign worker"), agent, handoff, error, transfer, cancel);
+      form.append(el("h2", null, "Reassign worker"),
+        el("p", "muted", `Starts a Nexo task on this worktree. Stop any external ${NAMES[item.agent] || item.agent} session still editing it to avoid collisions.`),
+        agent, handoff, error, transfer, cancel);
       dialog.append(form); document.body.append(dialog);
       dialog.onclose = () => { dialog.remove(); reassign.disabled = false; }; dialog.showModal();
     } catch (e) { note.textContent = e.message; reassign.disabled = false; }
