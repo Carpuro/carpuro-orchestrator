@@ -35,6 +35,84 @@ def test_seed_from_tasks_and_work_is_idempotent(tmp_path):
     assert projects.for_repo(str(tmp_path / "two"))["roles"] == {}
 
 
+@pytest.mark.parametrize("state", ["backlog", "ready", "queued", "working", "awaiting_approval"])
+def test_project_delete_refused_with_open_tasks(base_url, tmp_path, state):
+    task(tmp_path, status=state)
+    project = projects.all_projects()[0]
+    status, result = call(f"{base_url}/api/projects/{project['id']}/delete", "POST", {"confirm_name": project["name"]})
+    assert status == 400 and "open tasks" in result["error"] and "Archive" in result["error"]
+    assert projects.get(project["id"])
+
+
+def test_project_delete_refused_with_open_work_and_active_objectives(base_url, tmp_path):
+    work_item(tmp_path)
+    project = projects.all_projects()[0]
+    obj = objectives.save({"project_id": project["id"], "title": "Still active"})
+    url = f"{base_url}/api/projects/{project['id']}/delete"
+    status, result = call(url, "POST", {"confirm_name": project["name"]})
+    assert status == 400 and "open work" in result["error"] and "active objectives" in result["error"]
+    work._exec("UPDATE work SET status='merged'")
+    assert call(url, "POST", {"confirm_name": project["name"]})[0] == 400
+    assert objectives.get(obj["id"])
+
+
+def test_project_delete_keeps_history_and_files_without_reseeding(base_url, tmp_path):
+    tid = task(tmp_path, status="merged")
+    wid = work_item(tmp_path)
+    work._exec("UPDATE work SET status='merged'")
+    project = projects.all_projects()[0]
+    obj = objectives.save({"project_id": project["id"], "title": "Finished", "status": "done",
+                           "link_tasks": [tid], "link_work": [wid]})
+    store.queue_enabled(project["id"], False)
+    marker = tmp_path / "keep.txt"
+    marker.write_text("keep", encoding="utf-8")
+    url = f"{base_url}/api/projects/{project['id']}/delete"
+    assert call(url, "POST", {"confirm_name": project["name"]}, token=None)[0] == 401
+    assert call(url, "POST", {})[0] == 400
+    assert call(url, "POST", {"confirm_name": project["name"]})[0] == 200
+    assert not projects.all_projects(include_archived=True)
+    assert not projects.get(project["id"]) and not objectives.get(obj["id"])
+    assert store.get(tid)["status"] == "merged" and store.get(tid)["objective_id"] is None
+    assert work.get(wid)["status"] == "merged" and work.get(wid)["objective_id"] is None
+    with store.connect() as conn:
+        assert not conn.execute("SELECT * FROM project_queue WHERE project_id=?", (project["id"],)).fetchone()
+    assert marker.read_text(encoding="utf-8") == "keep"
+
+
+def test_archived_project_not_reseeded_and_restorable(base_url, tmp_path, monkeypatch):
+    from nexo import server
+    tid = task(tmp_path, status="ready")
+    project = projects.all_projects()[0]
+    obj = objectives.save({"project_id": project["id"], "title": "Resume later", "link_tasks": [tid]})
+    url = f"{base_url}/api/projects/{project['id']}"
+    monkeypatch.setattr(server, "_ensure_available", lambda names: None)
+    started = []
+    monkeypatch.setattr(server, "_in_background", lambda tid, *args: started.append(tid))
+    assert call(url + "/archive", "POST", {})[0] == 200
+    assert projects.all_projects() == []
+    assert len(projects.all_projects(include_archived=True)) == 1
+    assert call(base_url + "/api/projects")[1] == []
+    assert call(base_url + "/api/projects?archived=1")[1][0]["archived"] is True
+    assert objectives.get(obj["id"])["status"] == "active"
+    assert server._queue_tick() == [] and server._queue_tick(obj["id"]) == [] and not started
+    assert call(url + "/restore", "POST", {})[0] == 200
+    assert projects.all_projects()[0]["id"] == project["id"]
+    assert not projects.get(project["id"])["archived"]
+    assert objectives.get(obj["id"])["tasks"][0]["id"] == tid
+
+
+def test_project_queue_ready_count_includes_dependency_blocked_items(base_url, tmp_path):
+    task(tmp_path, status="ready")
+    task(tmp_path, "abc54321", "ready")
+    store.update("abc54321", depends_on=json.dumps(["not-merged"]))
+    task(tmp_path / "other", "aaa11111", "ready")
+    project = projects.for_repo(str(tmp_path))
+    store.queue_enabled(project["id"], False)
+    result = call(f"{base_url}/api/projects/{project['id']}")[1]
+    assert result["queue_enabled"] is False and result["queue_ready_count"] == 2
+    assert result["queue_next"]["id"] == "abc12345"
+
+
 def test_progress_edit_unlink_and_atomic_validation(tmp_path):
     tid = task(tmp_path)
     wid = work_item(tmp_path)

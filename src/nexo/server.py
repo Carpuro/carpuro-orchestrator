@@ -11,6 +11,7 @@ import json
 import re
 import secrets
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -23,10 +24,11 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import advisor, agents, availability, bench, config, connections, context, gitops, graph, insights, navigation, planner, roles, store, terminals, trail, usage, work, workspace
-from . import coord, mergeflow, review
+from . import coord, mergeflow, review, queueing
 from . import __version__
 from . import runtime, settings
 from . import chat, projects, objectives
+from .proc import HIDDEN
 
 TOKEN = secrets.token_urlsafe(24)
 MAX_LOG_CHARS = 40_000
@@ -82,6 +84,9 @@ def _refresh_in_background() -> None:
 _active: set[str] = set()
 _active_lock = threading.RLock()
 _restart_pending = False
+_background_lock = threading.Lock()
+_queue_thread: threading.Thread | None = None
+_queue_stop: threading.Event | None = None
 
 # Ephemeral planning results: never create tasks until the owner accepts a draft.
 _plan_jobs: dict[str, dict] = {}
@@ -140,6 +145,8 @@ def _plan_job(objective_id: str, job_id: str) -> dict | None:
 
 def _row(row) -> dict:
     data = dict(row)
+    if row["status"] not in queueing.CLOSED:
+        data.update(queueing.plan(row, store.all_tasks(-1)))
     with _active_lock:
         data["running"] = row["id"] in _active
     if row["status"] in ATTENTION_STATUSES and not data["running"]:
@@ -276,10 +283,16 @@ def _queue_candidates(rows):
 
 def _queue_project(project):
     data = dict(project)
-    data["queue_enabled"] = store.queue_enabled(data["id"])
+    data["queue_enabled"] = not data.get("archived") and store.queue_enabled(data["id"])
+    data["max_parallel"] = store.max_parallel(data["id"])
     repos = {projects.repo_key(r) for r in data["repos"]}
-    candidates = [r for r in _queue_candidates(store.all_tasks(-1)) if projects.repo_key(r["repo"]) in repos]
-    data["queue_next"] = {"id": candidates[0]["id"], "title": candidates[0]["title"] or candidates[0]["task"].splitlines()[0]} if candidates else None
+    rows = store.all_tasks(-1)
+    data["queue_ready_count"] = sum(r["status"] == "ready" and projects.repo_key(r["repo"]) in repos for r in rows)
+    candidates = [r for r in _queue_candidates(rows) if projects.repo_key(r["repo"]) in repos]
+    data["queue_running"] = sum((r["status"] in queueing.BUSY or r["id"] in _active)
+                                and projects.repo_key(r["repo"]) in repos for r in rows)
+    data["queue_next"] = {"id": candidates[0]["id"], "title": queueing.title(candidates[0]),
+                          **queueing.plan(candidates[0], rows)} if candidates else None
     return data
 
 
@@ -310,20 +323,25 @@ def _backlog_action(task_id: str, action: str, body: dict) -> dict:
 
 
 def _queue_tick(objective_id: str | None = None) -> list[str]:
-    """Start at most one eligible task per idle repository, using persisted state."""
+    """Fill each repository's slots; overlaps only inform merge planning."""
     started = []
     with _active_lock:
         if _restart_pending:
             return started
         rows = store.all_tasks(-1)
-        busy = {projects.repo_key(r["repo"]) for r in rows if r["id"] in _active or r["status"] in
-                ("queued", "preparing", "working", "committing", "checking", "reviewing", "auto-resolving", "merging", "awaiting_approval")}
+        busy = {}
+        for r in rows:
+            if r["id"] in _active or r["status"] in queueing.BUSY:
+                key = projects.repo_key(r["repo"])
+                busy[key] = busy.get(key, 0) + 1
         for row in _queue_candidates(rows):
             if objective_id and row["objective_id"] != objective_id:
                 continue
             repo = projects.repo_key(row["repo"])
             project = projects.for_repo(row["repo"])
-            if repo in busy or (not objective_id and project and not store.queue_enabled(project["id"])):
+            limit = store.max_parallel(project["id"]) if project else 2
+            if (busy.get(repo, 0) >= limit or queueing.quota_wait(row) or (project and project.get("archived"))
+                    or (not objective_id and project and not store.queue_enabled(project["id"]))):
                 continue
             try:
                 _ensure_available([row["agent"], row["reviewer"]])
@@ -341,7 +359,7 @@ def _queue_tick(objective_id: str | None = None) -> list[str]:
             except Exception:
                 store.update(row["id"], status="ready")
                 raise
-            busy.add(repo)
+            busy[repo] = busy.get(repo, 0) + 1
             started.append(row["id"])
             if objective_id:
                 break
@@ -351,9 +369,25 @@ def _queue_tick(objective_id: str | None = None) -> list[str]:
 def _queue_runner(stop: threading.Event) -> None:
     while not stop.wait(10):
         try:
+            queueing.rebase_pending()
             _queue_tick()
         except Exception:
             traceback.print_exc()
+
+
+def start_background(httpd: Server) -> threading.Event:
+    """Start pending approvals and one queue runner for this process."""
+    global _queue_thread, _queue_stop
+    with _background_lock:
+        if _queue_thread is None or not _queue_thread.is_alive():
+            run_pending_approve()
+            _queue_stop = threading.Event()
+            _queue_thread = threading.Thread(
+                target=_queue_runner, args=(_queue_stop,), name="nexo-queue", daemon=True,
+            )
+            _queue_thread.start()
+        httpd.queue_stop = _queue_stop
+        return _queue_stop
 
 
 def _detail(task_id: str) -> dict | None:
@@ -382,6 +416,38 @@ def _detail(task_id: str) -> dict | None:
             data["diff"] = gitops.diff(wt, row["base"])[:MAX_DIFF_CHARS]
         except gitops.GitError as exc:
             data["diff_stat"] = str(exc)
+        if data["running"]:
+            try:
+                # Compare the branch's starting point to the working tree so
+                # staged and unstaged edits are counted together with commits.
+                base = gitops.git("merge-base", row["base"], "HEAD", cwd=wt).strip()
+                stats = gitops.git("diff", "--numstat", "--no-renames", base, "--", cwd=wt)
+                added = removed = 0
+                for record in stats.splitlines():
+                    parts = record.split("\t", 2)
+                    if len(parts) == 3:
+                        added += int(parts[0]) if parts[0].isdigit() else 0
+                        removed += int(parts[1]) if parts[1].isdigit() else 0
+                files = work.touched(dict(row))
+                untracked = gitops.git("ls-files", "--others", "--exclude-standard", "-z", cwd=wt)
+                for name in filter(None, untracked.split("\0")):
+                    if name not in files:
+                        continue
+                    # --no-index returns 1 for a difference, including a new
+                    # file. Let Git handle binary files and line counting.
+                    result = subprocess.run(
+                        ["git", "diff", "--no-index", "--numstat", "--", "/dev/null", name],
+                        cwd=wt, capture_output=True, text=True, encoding="utf-8", errors="replace", **HIDDEN,
+                    )
+                    if result.returncode == 1:
+                        for record in result.stdout.splitlines():
+                            parts = record.split("\t", 2)
+                            if len(parts) == 3:
+                                added += int(parts[0]) if parts[0].isdigit() else 0
+                                removed += int(parts[1]) if parts[1].isdigit() else 0
+                data["live_changes"] = {"files": files, "added": added, "removed": removed}
+            except (gitops.GitError, OSError):
+                pass
     log_dir = config.home() / "logs" / row["id"]
     archived = log_dir / "final.diff"
     if not data["diff"] and archived.exists():
@@ -394,6 +460,14 @@ def _detail(task_id: str) -> dict | None:
             text = path.read_text(encoding="utf-8", errors="replace")
             logs.append({"name": path.name, "text": connections.redact(text[-MAX_LOG_CHARS:], secret_values)})
     data["trail"] = trail.events(row["id"])
+    if data["running"] and row["status"].startswith(("working", "auto-resolving")):
+        started = next((event for event in reversed(data["trail"])
+                        if event["actor"] == "worker" and event["kind"] == "started"
+                        and event["round"] == row["rounds"]), None)
+        if started:
+            data["current_round_seconds"] = max(0, (
+                datetime.now(timezone.utc) - datetime.fromisoformat(started["created_at"])
+            ).total_seconds())
     data["logs"] = logs
     return data
 
@@ -462,7 +536,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/tasks":
             return self._json(200, [_row(r) for r in store.all_tasks(200, include_pending=True)])
         if path == "/api/projects":
-            return self._json(200, [_queue_project(p) for p in projects.all_projects()])
+            return self._json(200, [_queue_project(p) for p in projects.all_projects(
+                include_archived="archived" in parse_qs(urlsplit(self.path).query))])
         project = re.fullmatch(r"/api/projects/([0-9a-f]{8})", path)
         if project:
             result = projects.get(project.group(1))
@@ -624,6 +699,17 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/projects":
                 return self._json(201, _queue_project(projects.create(body.get("name", ""), body.get("repos"),
                                                                      body.get("check_cmd", ""), body.get("roles"))))
+            project_action = re.fullmatch(r"/api/projects/([0-9a-f]{8})/(archive|restore|delete)", path)
+            if project_action:
+                project_id, action = project_action.groups()
+                with _active_lock:
+                    project = projects.get(project_id)
+                    if not project:
+                        return self._error(404, "Project not found")
+                    if action == "delete" and body.get("confirm_name") != project["name"]:
+                        raise ValueError("Confirm deletion with the project name")
+                    result = projects.lifecycle(project_id, action)
+                return self._json(200, result)
             project = re.fullmatch(r"/api/projects/([0-9a-f]{8})", path)
             if project:
                 if not projects.get(project.group(1)):
@@ -714,10 +800,13 @@ class Handler(BaseHTTPRequestHandler):
                 project = projects.get(queue_project.group(1))
                 if not project:
                     return self._error(404, "Project not found")
-                if type(body.get("queue_enabled")) is not bool:
+                if "queue_enabled" in body and type(body["queue_enabled"]) is not bool:
                     raise ValueError("queue_enabled must be a boolean")
+                if "max_parallel" in body and (type(body["max_parallel"]) is not int or not 1 <= body["max_parallel"] <= 4):
+                    raise ValueError("max_parallel must be an integer between 1 and 4")
                 with _active_lock:
                     store.queue_enabled(project["id"], body.get("queue_enabled"))
+                    store.max_parallel(project["id"], body.get("max_parallel"))
                 return self._json(200, _queue_project(project))
             if path == "/api/usage-policy":
                 return self._json(200, usage.save_policy(body.get("reserve_percent", 20), body.get("conserve_percent", 70),
@@ -869,7 +958,14 @@ class Server(ThreadingHTTPServer):
         self.ui_files = {name: resources.files("nexo").joinpath(name).read_bytes() for name in names}
         super().__init__(*args, **kwargs)
 
+    def shutdown(self):
+        if getattr(self, "queue_stop", None) is not None:
+            self.queue_stop.set()
+        super().shutdown()
+
     def server_close(self):
+        if getattr(self, "queue_stop", None) is not None:
+            self.queue_stop.set()
         terminals.manager.close_all()
         super().server_close()
 
@@ -885,9 +981,7 @@ def serve(port: int = 8765, open_browser: bool = True) -> None:
         httpd.restart_requested = True
         httpd.shutdown()
     httpd.restart_callback = restart
-    run_pending_approve()
-    queue_stop = threading.Event()
-    threading.Thread(target=_queue_runner, args=(queue_stop,), name="nexo-queue", daemon=True).start()
+    queue_stop = start_background(httpd)
     print(f"nexo dashboard on {url}  (Ctrl+C to stop)")
     if open_browser:
         import webbrowser

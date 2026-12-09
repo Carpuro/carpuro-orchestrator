@@ -67,6 +67,36 @@ def test_task_trail_endpoint(base_url, repo):
     assert call(f"{base_url}/api/tasks/{task_id}")[1]["trail"] == events
 
 
+def test_running_detail_includes_live_worktree_changes_and_round_time(base_url, repo, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from pathlib import Path
+    from nexo import gitops, graph, trail
+
+    task_id = graph.start("Create hello.txt", repo, "fake", "fake")
+    wt = Path(store.get(task_id)["worktree"])
+    (wt / "README.md").write_text("staged\n", encoding="utf-8")
+    gitops.git("add", "README.md", cwd=wt)
+    (wt / "README.md").write_text("staged\nunstaged\n", encoding="utf-8")
+    (wt / "new file.txt").write_text("new\nlines\n", encoding="utf-8")
+    (wt / "binary.dat").write_bytes(b"\0binary")
+    store.update(task_id, status="working (round 2)", rounds=2, worker_seconds=17)
+    event_id = trail.add(f"task:{task_id}", "worker", "started", "Worker round 2 started", data={"round": 2})
+    started = (datetime.now(timezone.utc) - timedelta(seconds=84)).isoformat()
+    with store.connect() as conn:
+        conn.execute("UPDATE task_events SET created_at=? WHERE id=?", (started, event_id))
+    monkeypatch.setattr(server, "_active", {task_id})
+
+    status, detail = call(f"{base_url}/api/tasks/{task_id}")
+    assert status == 200 and detail["running"]
+    assert detail["live_changes"] == {
+        "files": ["README.md", "binary.dat", "hello.txt", "new file.txt"], "added": 5, "removed": 1,
+    }
+    assert 84 <= detail["current_round_seconds"] < 95
+    assert detail["worker_seconds"] == 17  # completed time is separate from this round
+    (wt / "new file.txt").write_text("new\nlines\nagain\n", encoding="utf-8")
+    assert call(f"{base_url}/api/tasks/{task_id}")[1]["live_changes"]["added"] == 6
+
+
 def test_rejects_foreign_host(base_url):
     assert call(base_url + "/api/tasks", host="evil.example.com")[0] == 403
 

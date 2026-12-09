@@ -85,6 +85,7 @@ def run(port: int = 8765) -> None:
             return
         if httpd:
             threading.Thread(target=httpd.serve_forever, name="nexo-server", daemon=True).start()
+            server.start_background(httpd)
             log.info("nexo %s dashboard serving on %s", __version__, url)
 
     try:
