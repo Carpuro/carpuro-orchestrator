@@ -19,26 +19,46 @@ FIELDS = {"project_id", "title", "why", "criteria", "target_date", "status"}
 
 
 def _init(conn) -> None:
-    projects._init(conn)
     conn.executescript(SCHEMA)
+
+
+def tick_criterion(task_id: str, *, conn=None) -> None:
+    """Persist a merged task's criterion in the same transaction as its status."""
+    if conn is None:
+        with store.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            tick_criterion(task_id, conn=conn)
+        return
+    task = conn.execute("SELECT objective_id, options FROM tasks WHERE id=? AND status='merged'", (task_id,)).fetchone()
+    if not task or not task["objective_id"]:
+        return
+    index = json.loads(task["options"] or "{}").get("criterion_index")
+    if type(index) is not int:
+        return
+    row = conn.execute("SELECT criteria FROM objectives WHERE id=?", (task["objective_id"],)).fetchone()
+    if not row:
+        return
+    criteria = json.loads(row["criteria"])
+    if 0 <= index < len(criteria) and not criteria[index]["met"]:
+        criteria[index]["met"] = True
+        conn.execute("UPDATE objectives SET criteria=?, updated_at=? WHERE id=?",
+                     (json.dumps(criteria), store._now(), task["objective_id"]))
+
+
+def _backfill(conn) -> None:
+    """Repair criteria from older versions once when this database opens."""
+    conn.execute("BEGIN IMMEDIATE")
+    for row in conn.execute("SELECT id FROM tasks WHERE status='merged' AND objective_id IS NOT NULL").fetchall():
+        tick_criterion(row["id"], conn=conn)
 
 
 def _detail(conn, row) -> dict:
     data = dict(row)
     data["criteria"] = json.loads(data["criteria"])
     data["tasks"] = [dict(r) for r in conn.execute("SELECT * FROM tasks WHERE objective_id = ?", (data["id"],))]
-    changed = False
     for task in data["tasks"]:
         options = json.loads(task["options"] or "{}")
-        index = options.get("criterion_index")
-        task["criterion_index"] = index
-        if (task["status"] == "merged" and type(index) is int
-                and 0 <= index < len(data["criteria"]) and not data["criteria"][index]["met"]):
-            data["criteria"][index]["met"] = True
-            changed = True
-    if changed:
-        conn.execute("UPDATE objectives SET criteria=?, updated_at=? WHERE id=?",
-                     (json.dumps(data["criteria"]), store._now(), data["id"]))
+        task["criterion_index"] = options.get("criterion_index")
     data["work"] = [dict(r) for r in conn.execute("SELECT id, intent, repo, status FROM work WHERE objective_id = ?", (data["id"],))]
     items = data["tasks"] + data["work"]
     done = sum(r["status"] in ("merged", "done", "no_changes") for r in items)
@@ -50,13 +70,11 @@ def _detail(conn, row) -> dict:
 
 def all_objectives() -> list[dict]:
     with store.connect() as conn:
-        _init(conn)
         return [_detail(conn, r) for r in conn.execute("SELECT * FROM objectives ORDER BY created_at, id")]
 
 
 def get(objective_id: str) -> dict | None:
     with store.connect() as conn:
-        _init(conn)
         row = conn.execute("SELECT * FROM objectives WHERE id = ?", (objective_id,)).fetchone()
         return _detail(conn, row) if row else None
 
@@ -98,7 +116,6 @@ def save(body: dict, objective_id: str | None = None) -> dict:
     objective_id = objective_id or store.new_id()
     repos = {projects.repo_key(r) for r in project["repos"]}
     with store.connect() as conn:
-        _init(conn)
         # Validate all links before changing anything; the entire edit is atomic.
         conn.execute("BEGIN IMMEDIATE")
         for table in ("tasks", "work"):

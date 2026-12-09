@@ -58,13 +58,11 @@ def _iso(dt: datetime) -> str:
 
 def _rows(sql: str, args=()) -> list[dict]:
     with store.connect() as conn:
-        conn.executescript(SCHEMA)
         return [dict(r) for r in conn.execute(sql, args).fetchall()]
 
 
 def _exec(sql: str, args=()) -> None:
     with store.connect() as conn:
-        conn.executescript(SCHEMA)
         conn.execute(sql, args)
 
 
@@ -134,7 +132,6 @@ def release(repo: str, agent: str, claim_id: str | None = None, work_id: str | N
     else:
         sql, args = "UPDATE claims SET released_at = ? WHERE repo = ? AND agent = ? AND released_at IS NULL AND expires_at > ?", (now, str(Path(repo)), agent, now)
     with store.connect() as conn:
-        conn.executescript(SCHEMA)
         return conn.execute(sql, args).rowcount
 
 
@@ -196,5 +193,4 @@ def handoff(work_id: str, agent: str, summary: str) -> dict:
 
 def _exec_note(work_id: str, note: str) -> None:
     with store.connect() as conn:
-        conn.executescript(work.SCHEMA)
         conn.execute("UPDATE work SET note = ?, updated_at = ? WHERE id = ?", (note.strip()[:500], _iso(_now()), work_id))

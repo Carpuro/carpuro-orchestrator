@@ -58,8 +58,7 @@ def _decode(row) -> dict:
 
 
 def _init(conn) -> None:
-    conn.executescript(work.SCHEMA + SCHEMA)
-    work._migrate(conn)
+    conn.executescript(SCHEMA)
     cols = {r[1] for r in conn.execute("PRAGMA table_info(projects)")}
     for name, col_def in (
         ("archived", "INTEGER NOT NULL DEFAULT 0"),
@@ -94,7 +93,6 @@ def _seed(conn) -> None:
 
 def all_projects(*, include_archived: bool = False) -> list[dict]:
     with store.connect() as conn:
-        _init(conn)
         conn.execute("BEGIN IMMEDIATE")
         _seed(conn)
         return [_decode(r) for r in conn.execute("SELECT * FROM projects "
@@ -120,7 +118,6 @@ def update(project_id: str, body: dict) -> dict:
     if unknown:
         raise ValueError(f"Unknown project settings: {sorted(unknown)}")
     with store.connect() as conn:
-        _init(conn)
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
         if not row:
@@ -149,7 +146,6 @@ def create(name: str, repos: list, check_cmd: str = "", roles: dict | None = Non
     repos = list({repo_key(r): r.strip() for r in repos}.values())
     project_id = store.new_id()
     with store.connect() as conn:
-        _init(conn)
         conn.execute("BEGIN IMMEDIATE")
         known = {repo_key(r) for row in conn.execute("SELECT repos FROM projects") for r in json.loads(row[0])}
         if any(repo_key(r) in known for r in repos):
@@ -165,12 +161,9 @@ def create(name: str, repos: list, check_cmd: str = "", roles: dict | None = Non
 
 def lifecycle(project_id: str, action: str) -> dict:
     """Archive, restore or delete dashboard metadata; never touch files or task history."""
-    from . import objectives
-
     if action not in ("archive", "restore", "delete"):
         raise ValueError("Unknown project action")
     with store.connect() as conn:
-        objectives._init(conn)
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
         if not row:

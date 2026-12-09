@@ -49,7 +49,6 @@ def _now() -> str:
 @contextmanager
 def _connect():
     with store.connect() as conn:
-        conn.executescript(SCHEMA)
         yield conn
 
 

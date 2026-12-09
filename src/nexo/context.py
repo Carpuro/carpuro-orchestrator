@@ -65,7 +65,6 @@ def _norm(path: str | Path) -> str:
 def _conn():
     ctx = store.connect()
     conn = ctx.__enter__()
-    conn.executescript(SCHEMA)
     return ctx, conn
 
 
