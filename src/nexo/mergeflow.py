@@ -128,7 +128,7 @@ def item_readiness(item: dict, *, task: bool = False) -> dict:
 
     if task:
         status = item.get("check_status")
-        add("checks", "fail" if status == "failed" else "ok" if status == "passed" else "warn",
+        add("checks", "ok" if status == "passed" else "warn",
             "Checks: " + (status or "not configured"))
     fails = [c for c in checks if c["state"] == "fail"]
     warns = [c for c in checks if c["state"] == "warn"]

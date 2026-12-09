@@ -4,12 +4,13 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from nexo import agents, gitops, graph, mergeflow, queueing, server, store
+from nexo import agents, gitops, graph, mergeflow, queueing, server, settings, store
 from nexo.proc import HIDDEN
 
 
@@ -117,6 +118,91 @@ def test_auto_update_after_another_task_merges(repo, monkeypatch):
     assert store.get(second)["status"] == "merged"
 
 
+@pytest.mark.parametrize("kind", ["clean", "union", "conflict"])
+def test_pending_update_runs_at_live_gate(repo, monkeypatch, kind):
+    original_run, original_checks = agents.run, graph.checks
+    calls = []
+
+    def checks(state):
+        calls.append("checks")
+        return original_checks(state)
+
+    def run(agent, role, prompt, cwd, log_path, **kwargs):
+        result = original_run(agent, role, prompt, cwd, log_path, **kwargs)
+        calls.append(role)
+        if role == "reviewer":
+            if kind == "clean":
+                save(repo, "main.txt", "new main\n")
+            else:
+                save(Path(cwd), "README.md", "demo\ntask addition\n" if kind == "union" else "task replacement\n")
+                save(repo, "README.md", "demo\nmain addition\n" if kind == "union" else "main replacement\n")
+            queueing.after_merge(str(repo))
+            assert store.all_tasks()[0]["rebase_pending"]
+        return result
+
+    monkeypatch.setattr(agents, "run", run)
+    monkeypatch.setattr(graph, "checks", checks)
+    task_id = task(repo)
+    row = store.get(task_id)
+    assert not row["rebase_pending"]
+    assert calls.count("worker") == calls.count("reviewer") == 1
+    assert row["status"] == ("merge_failed" if kind == "conflict" else "awaiting_approval")
+    assert calls.count("checks") == (1 if kind == "conflict" else 2)
+    saver = graph._saver()
+    try:
+        state = graph.build(saver).get_state(graph._thread(task_id))
+        assert state.values["verdict"] == (None if kind == "union" else "APPROVE")
+        assert bool(state.values.get("merge_unresolved")) == (kind == "conflict")
+    finally:
+        saver.conn.close()
+
+
+def test_recovery_holds_shared_repo_lock(repo, monkeypatch):
+    task_id = task(repo)
+    save(repo, "main.txt", "new base\n")
+    update = gitops.update_task
+    observed = []
+
+    def locked_update(*args):
+        def probe():
+            lock = gitops._repo_lock(repo)
+            acquired = lock.acquire(blocking=False)
+            observed.append(acquired)
+            if acquired:
+                lock.release()
+        thread = threading.Thread(target=probe)
+        thread.start()
+        thread.join(timeout=2)
+        return update(*args)
+
+    monkeypatch.setattr(gitops, "update_task", locked_update)
+    forbid_agents(monkeypatch)
+    graph.recover(task_id, "rebase")
+    assert observed == [False]
+    assert store.get(task_id)["status"] == "awaiting_approval"
+
+
+@pytest.mark.parametrize("failure", ["rev-list", "merge-tree"])
+def test_approve_git_errors_are_actionable(repo, monkeypatch, failure):
+    task_id = task(repo)
+    from nexo import runtime
+    monkeypatch.setattr(runtime, "require_current", lambda: None)
+    original = gitops.git
+
+    def fail(*args, **kwargs):
+        if args[0] == failure:
+            raise gitops.GitError("branch missing")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(gitops, "git", fail)
+    if failure == "merge-tree":
+        def predict(*args):
+            raise gitops.GitError("branch missing")
+        monkeypatch.setattr(mergeflow, "predict_conflicts", predict)
+    with pytest.raises(ValueError, match="Cannot merge yet:.*branch missing"):
+        graph.check_decision(task_id, "approve")
+
+
 def test_approve_behind_reports_recovery_and_live_readiness(repo, monkeypatch):
     task_id = task(repo)
     save(repo, "new.txt", "main advanced\n")
@@ -128,6 +214,17 @@ def test_approve_behind_reports_recovery_and_live_readiness(repo, monkeypatch):
     assert detail["readiness"]["behind"] == 1
     assert not detail["readiness"]["ready"]
     assert any(c["key"] == "checks" for c in detail["readiness"]["checks"])
+
+
+def test_checks_card_is_informational_and_legacy_auto_resolve_is_ignored(repo):
+    task_id = task(repo)
+    store.update(task_id, check_status="failed")
+    readiness = server._detail(task_id)["readiness"]
+    check = next(c for c in readiness["checks"] if c["key"] == "checks")
+    assert check["state"] == "warn" and "failed" in check["label"]
+    assert readiness["ready"]
+    assert "auto_resolve_conflicts" not in settings.save({"auto_resolve_conflicts": True})
+    assert "auto_resolve_conflicts" not in settings.load()
 
 
 @pytest.mark.parametrize("action", ["rebase", "resolve"])

@@ -1914,7 +1914,9 @@ function renderDetail() {
     }
   }
   if (["failed", "error", "no_changes"].includes(d.status) && !d.running) box.append(taskRecoveryBox(d));
-  if (["awaiting_approval", "merge_failed", "failed", "error"].includes(d.status) && !d.running && d.readiness?.checks?.some(c => c.key === "commits" && c.state === "ok")) box.append(mergeRecoveryBox(d));
+  if (["awaiting_approval", "merge_failed", "failed", "error"].includes(d.status) && !d.running &&
+      (d.readiness?.behind > 0 || d.readiness?.conflicts?.length || d.merge_conflicts?.length) &&
+      d.readiness?.checks?.some(c => c.key === "commits" && c.state === "ok")) box.append(mergeRecoveryBox(d));
   if (d.status === "awaiting_approval" && !d.running) box.append(decisionBox(d));
 
   const tabs = el("div", "tabs");

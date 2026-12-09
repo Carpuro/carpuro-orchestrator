@@ -231,6 +231,18 @@ for (const [status,expected] of [
   assert.ok(!root.children.slice(0,index+1).some(n=>n.text===detail.task));
  }
 }
+for (const status of ['awaiting_approval','merge_failed','failed','error']) {
+ for (const [behind,conflicts,saved,commits,running,expected] of [
+  [0,[],[],true,false,false], [3,[],[],true,false,true],
+  [0,['a.py'],[],true,false,true], [0,[],['a.py'],true,false,true],
+  [3,[],[],false,false,false], [3,[],[],true,true,false]
+ ]) {
+  Object.assign(detail,{status,running,merge_conflicts:saved,readiness:{behind,conflicts,
+    checks:[{key:'commits',state:commits?'ok':'fail'}]}});
+  renderDetail();
+  assert.equal(root.children.some(n=>n.cls==='merge-recovery'),expected,JSON.stringify({status,behind,conflicts,saved,commits,running}));
+ }
+}
 '''
     proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
     assert proc.returncode == 0, proc.stderr

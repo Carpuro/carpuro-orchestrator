@@ -342,8 +342,12 @@ def review_feedback(state: TaskState) -> TaskState:
 def gate(state: TaskState) -> TaskState:
     """Decide auto-merge before pausing. Kept separate from `approval` so a
     resumed approval never re-evaluates (and overrides) the owner's decision."""
-    from . import queueing
-    queueing.rebase_pending(task_id=state["task_id"], idle=True)
+    row = store.get(state["task_id"])
+    if row["rebase_pending"] and state.get("worker_exit", 0) == 0:
+        # This node owns the live state. Never resume a second graph from here:
+        # its checkpoint and check results would be overwritten by this run.
+        updated = _update_from_main(dict(state), "rebase", automatic=True)
+        return {**updated, "decision": {"stop_conflicts": True} if updated.get("merge_unresolved") else {}}
     if store.get(state["task_id"])["rebase_state"] == "needs conflict resolution":
         return {"decision": {"stop_conflicts": True}}
     if state.get("worker_exit", 0) != 0:
@@ -757,13 +761,16 @@ def check_decision(task_id: str, action: str) -> sqlite3.Row:
         runtime.require_current()
         from .mergeflow import predict_conflicts
         repo = Path(row["repo"])
-        behind = int(gitops.git("rev-list", "--count", f"{row['branch']}..{row['base']}", cwd=repo).strip())
-        files = predict_conflicts(repo, row["base"], row["branch"])
+        try:
+            behind = int(gitops.git("rev-list", "--count", f"{row['branch']}..{row['base']}", cwd=repo).strip())
+            files = predict_conflicts(repo, row["base"], row["branch"])
+            blocker = gitops.merge_blockers(repo, row["base"])
+        except gitops.GitError as exc:
+            raise ValueError(f"Cannot merge yet: {exc}") from exc
         if behind or files:
             raise ValueError(f"Behind {row['base']} by {behind} commits" +
                              (" · conflicts in " + ", ".join(files) if files else "") +
                              ". Use Update from main or Resolve conflicts.")
-        blocker = gitops.merge_blockers(Path(row["repo"]), row["base"])
         if blocker:
             raise ValueError(f"Cannot merge yet: {blocker}")
     return row
@@ -890,23 +897,14 @@ def _resolve_once(state: TaskState, files: list[str]) -> bool:
     return True
 
 
-def recover(task_id: str, action: str, *, automatic: bool = False) -> None:
-    """Update from base without spending tokens unless the owner requests resolve."""
-    saver = _saver()
-    try:
-        graph = build(saver)
-        thread = _thread(task_id)
-        state = dict(graph.get_state(thread).values)
-        row = store.get(task_id)
-        if not row or action not in ("rebase", "resolve"):
-            raise ValueError("Invalid recovery action")
-        if row["status"] not in ("awaiting_approval", "merge_failed", "failed", "error", "rebase…", "resolve…"):
-            raise ValueError("Task is not available for recovery")
-        state.update({k: row[k] for k in ("repo", "base", "branch", "worktree", "agent", "reviewer", "task")})
-        state.update(task_id=task_id, round=state.get("round", row["rounds"] or 0),
-                     opts={**store.options(row), "auto_merge": False, "auto_fix": False},
-                     auto_resolving=False, decision={}, merge_unresolved=[])
-        repo, wt = Path(row["repo"]), Path(row["worktree"])
+def _update_from_main(state: TaskState, action: str, *, automatic: bool = False) -> TaskState:
+    """Update a branch for either a live gate or an owner recovery checkpoint."""
+    task_id = state["task_id"]
+    row = store.get(task_id)
+    state.update(opts={**state.get("opts", {}), "auto_merge": False, "auto_fix": False},
+                 auto_resolving=False, decision={}, merge_unresolved=[])
+    repo, wt = Path(row["repo"]), Path(row["worktree"])
+    with gitops._repo_lock(repo):
         gitops.recover_task_merge(repo, row["branch"])
         previous_patch = gitops.task_patch_id(wt, row["base"])
         files = gitops.update_task(wt, row["base"])
@@ -924,7 +922,8 @@ def recover(task_id: str, action: str, *, automatic: bool = False) -> None:
         if files:
             store.update(task_id, status="merge_failed", rebase_state="needs conflict resolution",
                          note="Needs owner: " + ", ".join(files), merge_conflicts=json.dumps(files))
-            return
+            state["merge_unresolved"] = files
+            return state
         integrated = gitops.merge_pending(wt)
         if integrated:
             gitops.git("-c", "rerere.enabled=true", "rerere", cwd=wt)
@@ -933,10 +932,32 @@ def recover(task_id: str, action: str, *, automatic: bool = False) -> None:
             # Conflict resolutions change the reviewed patch; invalidate that verdict.
             state.update(review="", verdict=None)
             store.update(task_id, verdict=None)
-        state.update(checks(state))
-        state["diff_stat"] = gitops.diff_stat(wt, row["base"])
-        store.update(task_id, merge_conflicts="[]", rebase_state="rebased", finished_at=None,
-                     note=None if state.get("check_ok") is not False else "Checks failed after update")
+    state.update(checks(state))
+    state["diff_stat"] = gitops.diff_stat(wt, row["base"])
+    store.update(task_id, merge_conflicts="[]", rebase_state="rebased", finished_at=None,
+                 note=None if state.get("check_ok") is not False else "Checks failed after update")
+    return state
+
+
+def recover(task_id: str, action: str, *, automatic: bool = False) -> None:
+    """Update from base without spending tokens unless the owner requests resolve."""
+    saver = _saver()
+    try:
+        graph = build(saver)
+        thread = _thread(task_id)
+        state = dict(graph.get_state(thread).values)
+        row = store.get(task_id)
+        if not row or action not in ("rebase", "resolve"):
+            raise ValueError("Invalid recovery action")
+        if row["status"] not in ("awaiting_approval", "merge_failed", "failed", "error", "rebase…", "resolve…"):
+            raise ValueError("Task is not available for recovery")
+        state.update({k: row[k] for k in ("repo", "base", "branch", "worktree", "agent", "reviewer", "task")})
+        state.update(task_id=task_id, round=state.get("round", row["rounds"] or 0),
+                     opts={**store.options(row), "auto_merge": False, "auto_fix": False},
+                     auto_resolving=False, decision={}, merge_unresolved=[])
+        state = _update_from_main(state, action, automatic=automatic)
+        if state.get("merge_unresolved"):
+            return
         # Resume directly at approval: no worker/reviewer or automatic merge rounds.
         graph.update_state(thread, state, as_node="gate")
         graph.invoke(None, thread)

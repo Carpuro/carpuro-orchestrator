@@ -43,15 +43,15 @@ def current_branch(repo: Path) -> str:
     return git("rev-parse", "--abbrev-ref", "HEAD", cwd=repo).strip()
 
 
-_locks: dict[str, threading.Lock] = {}
+_locks: dict[str, threading.RLock] = {}
 _locks_guard = threading.Lock()
 
 
-def _repo_lock(repo: Path) -> threading.Lock:
+def _repo_lock(repo: Path) -> threading.RLock:
     """Serialize operations on a repo's shared .git (parallel tasks in one repo)."""
     key = str(Path(repo).resolve()).lower()
     with _locks_guard:
-        return _locks.setdefault(key, threading.Lock())
+        return _locks.setdefault(key, threading.RLock())
 
 
 def create_worktree(repo: Path, worktree: Path, branch: str, base: str) -> None:
