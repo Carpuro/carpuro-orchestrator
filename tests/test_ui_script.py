@@ -36,7 +36,7 @@ const workRow=backlogRow, historyRow=backlogRow;
 async function loadObjectiveData(){}
 async function post(url,body){requests.push({url,body});
  if(url.endsWith('/delete') && failDelete) throw new Error('Cannot delete project: 2 open tasks items. Archive project instead.');
- if(url.endsWith('/queue')) p.queue_enabled=body.queue_enabled;
+ if(url.endsWith('/queue')) Object.assign(p,body);
  if(url.endsWith('/restore')) p.archived=false;
  return p;
 }
@@ -49,6 +49,15 @@ async function post(url,body){requests.push({url,body});
  assert.equal(requests[0].body.queue_enabled,true); assert.match(texts(root),/Queue ON/);
  assert.match(walk(root).find(n=>n.textContent==='Queue ON').cls,/s-ok/);
  assert.doesNotMatch(texts(root),/ready tasks waiting/);
+ p.queue_running=2; p.max_parallel=2;
+ p.queue_next={title:'Next task',may_conflict:[{title:'Running task',files:['src/nexo/server.py']}]};
+ renderLevels();
+ assert.match(texts(root),/Running 2\/2 · next: Next task \(waiting: shares server.py with Running task\)/);
+ const parallel=walk(root).find(n=>n['aria-label']==='Maximum parallel tasks');
+ parallel.value='4'; await parallel.onchange();
+ assert.equal(requests.at(-1).body.max_parallel,4);
+ p.queue_next.queue_waiting='waiting: Codex quota'; renderLevels();
+ assert.match(texts(root),/waiting: Codex quota/);
  p.archived=true; collapsedProjects.clear(); renderLevels();
  assert.doesNotMatch(texts(root),/Old project|Hidden objective/);
  listMode='history'; renderLevels();
@@ -226,6 +235,7 @@ def test_objective_board_keeps_task_detail_inline_and_drafts_unstarted():
     html = PAGE.read_text(encoding="utf-8")
     interface = PAGE.with_name("interface.js").read_text(encoding="utf-8")
     workspace = "let selectedObjective" + interface.split("let selectedObjective", 1)[1].split("const repoName", 1)[0]
+    workspace += "function appendQueuePlan(" + interface.split("function appendQueuePlan(", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
     header = "function stepState(task)" + html.split("function stepState(task)", 1)[1].split("function renderDetail()", 1)[0]
     work_panel = "function renderWorkPanel(item)" + interface.split("function renderWorkPanel(item)", 1)[1].split("// ---------------------------------------------------------------- worker review", 1)[0]
     work_summary = "function briefSummary(item)" + interface.split("function briefSummary(item)", 1)[1].split("async function requestSummary", 1)[0]

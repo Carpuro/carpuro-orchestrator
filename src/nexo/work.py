@@ -316,6 +316,8 @@ def merge(work_id: str) -> dict:
         gitops.merge(repo, item["branch"], f"Merge {item['agent']} work {item['id']}: {item['intent'][:60]}")
     left = gitops.cleanup_worktree(repo, Path(item["worktree"]), item["branch"])
     _set(item["id"], "merged", f"merged; {left}" if left else None)
+    from . import queueing
+    queueing.after_merge(str(repo))
     _restack(item)
     _release_claims(item)
     return get(item["id"])
