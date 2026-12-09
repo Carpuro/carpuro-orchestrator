@@ -135,6 +135,12 @@ function taskDetailHeader(d) {
   if (d.reviewer) reviewer.append(logo(d.reviewer, "sm"), `${NAMES[d.reviewer] || d.reviewer} · ${modelLabel(d.reviewer_model || o.reviewer_model)}`); else reviewer.append("No reviewer");
   pair.append(worker, reviewer);
   header.append(pair);
+  const routes = [["Worker", o.route_reason], ["Reviewer", o.reviewer_route_reason]].filter(([, why]) => why);
+  if (routes.length) {
+    const why = el("div", "task-route muted");
+    why.textContent = routes.map(([role, text]) => `${role} routed: ${text}`).join(" · ");
+    header.append(why);
+  } else if (o.auto_worker || o.auto_reviewer) header.append(el("div", "task-route muted", "Auto: agents are chosen when the task starts."));
   const metrics = el("div", "task-metrics");
   const metric = (name, value) => { const node = el("div"); node.append(el("b", null, value), el("small", null, name)); metrics.append(node); };
   const workerTime = d.current_round_seconds ?? d.worker_seconds;

@@ -254,6 +254,9 @@ def prepare(state: TaskState) -> TaskState:
 
 def work(state: TaskState) -> TaskState:
     round_ = state.get("round", 0) + 1
+    escalated = _escalate(state, round_)
+    if escalated:
+        state = {**state, **escalated}
     # Workers from older versions may commit during recovery. Capture HEAD
     # before launching either worker so those commits remain in the round diff.
     round_base = gitops.git("rev-parse", "HEAD", cwd=Path(state["worktree"])).strip()
@@ -334,7 +337,7 @@ def work(state: TaskState) -> TaskState:
     login_error = result.exit_code != 0 and bool(availability.AUTH_ERROR.search(result.output))
     seconds = state.get("worker_seconds", 0.0) + (time.monotonic() - started)
     store.update(state["task_id"], worker_seconds=round(seconds, 1))
-    return {"round": round_, "worker_exit": result.exit_code, "worker_seconds": seconds,
+    return {**escalated, "round": round_, "worker_exit": result.exit_code, "worker_seconds": seconds,
             "worker_summary": result.output.strip(),
             "login_error": login_error, "round_base": round_base}
 
@@ -861,7 +864,9 @@ def _thread(task_id: str) -> dict:
 
 OPTION_KEYS = ("effort", "reviewer_effort", "permission", "check_cmd", "max_rounds",
                "timeout_min", "auto_merge", "auto_fix", "planner", "bench",
-               "context", "context_budget", "mcp", "secrets")
+               "context", "context_budget", "mcp", "secrets",
+               # Automatic routing: which roles Nexo picks when the task starts, and why.
+               "auto_worker", "auto_reviewer", "routed", "kind", "route_reason", "reviewer_route_reason")
 
 
 def create(
@@ -976,11 +981,85 @@ def start(task: str, repo: Path, agent: str, reviewer: str | None, base: str | N
     return task_id
 
 
+def route_on_start(task_id: str) -> None:
+    """Pick the worker/reviewer of an automatic task now that it starts (once)."""
+    row = store.get(task_id)
+    opts = store.options(row)
+    if opts.get("routed") or not (opts.get("auto_worker") or opts.get("auto_reviewer")):
+        return
+    from . import routing
+
+    subject = f"task:{task_id}"
+    task = {"text": f"{row['title'] or ''}\n{row['task']}", "estimate": row["estimate"]}
+    fields = {}
+    worker = {"agent": row["agent"], "model": row["model"] or ""}
+    try:
+        for role in ("worker", "reviewer"):
+            if not opts.get(f"auto_{role}"):
+                continue
+            pick = routing.live(role, {**task, "worker": worker} if role == "reviewer" else task)
+            opts["kind"] = pick["kind"]
+            opts["route_reason" if role == "worker" else "reviewer_route_reason"] = pick["reason"]
+            effort_key = "effort" if role == "worker" else "reviewer_effort"
+            if pick["available"]:
+                if role == "worker":
+                    worker = {"agent": pick["agent"], "model": pick["model"] or ""}
+                    fields.update(agent=pick["agent"], model=pick["model"] or None)
+                else:
+                    fields.update(reviewer=pick["agent"], reviewer_model=pick["model"] or None)
+                if pick["effort"]:
+                    opts[effort_key] = pick["effort"]
+                else:
+                    opts.pop(effort_key, None)
+            label = f"{_who(pick['agent'])} · {pick['model'] or 'default'}"
+            trail.safe_add(subject, "orchestrator", "routed",
+                           f"{role.capitalize()} routed to {label} because {pick['reason']}", pick["reason"],
+                           {"role": role, "agent": pick["agent"], "model": pick["model"], "effort": pick["effort"],
+                            "kind": pick["kind"], "size": pick["size"], "alternatives": pick["alternatives"]},
+                           pick["agent"])
+    except Exception as exc:  # routing is an optimisation; never block a task over it
+        trail.safe_add(subject, "orchestrator", "note", "Automatic routing failed; using the role preferences", str(exc))
+    opts["routed"] = True
+    store.update(task_id, options=json.dumps(opts), **fields)
+
+
+def _escalate(state: TaskState, round_: int) -> dict:
+    """After a failed or CHANGES round, an automatic worker may move to a stronger model."""
+    if (round_ < 2 or not _opt(state, "auto_worker") or state.get("auto_resolving")
+            or not (state.get("verdict") == "CHANGES" or state.get("check_ok") is False or state.get("worker_exit"))):
+        return {}
+    from . import routing
+
+    current = {"agent": state["agent"], "model": state.get("model") or ""}
+    try:
+        pick = routing.live("worker", {"text": f"{state.get('title') or ''}\n{state['task']}",
+                                       "kind": _opt(state, "kind"), "escalate": round_ - 1, "current": current},
+                            exclude=[(state["reviewer"], state.get("reviewer_model") or "")] if state.get("reviewer") else ())
+    except Exception:
+        return {}
+    if not pick["available"] or (pick["agent"], pick["model"] or "") == (current["agent"], current["model"]):
+        return {}
+    opts = {**state.get("opts", {}), "route_reason": pick["reason"]}
+    if pick["effort"]:
+        opts["effort"] = pick["effort"]
+    else:
+        opts.pop("effort", None)
+    store.update(state["task_id"], agent=pick["agent"], model=pick["model"] or None, options=json.dumps(opts))
+    trail.safe_add(_subject(state), "orchestrator", "routed",
+                   f"Round {round_} routed to {_who(pick['agent'])} · {pick['model'] or 'default'} because {pick['reason']}",
+                   pick["reason"], {"round": round_, "role": "worker", "from": current, "agent": pick["agent"],
+                                    "model": pick["model"], "alternatives": pick["alternatives"]}, pick["agent"])
+    return {"agent": pick["agent"], "model": pick["model"] or None, "opts": opts}
+
+
 def execute(task_id: str) -> None:
     """Run a queued task until it pauses for approval or finishes."""
     row = store.get(task_id)
     if row["status"] in ("backlog", "ready"):
         raise ValueError("Task must be queued before execution")
+    if not row["rounds"]:
+        route_on_start(task_id)
+        row = store.get(task_id)
     initial: TaskState = {
         key: row[key]
         for key in ("task", "title", "repo", "base", "branch", "worktree", "agent", "reviewer", "model", "reviewer_model")

@@ -85,6 +85,7 @@ EXTRA_COLUMNS = {
 FIELDS = ("status", "verdict", "note", "rounds", "check_status", "worker_seconds", "finished_at", "agent", "model", "options", "merge_conflicts", "auto_resolve_attempts", "superseded_work", "objective_id")
 FIELDS += ("priority", "depends_on", "estimate", "target_date", "acceptance")
 FIELDS += ("rebase_pending", "rebase_state")
+FIELDS += ("reviewer", "reviewer_model")  # automatic routing picks them when the task starts
 
 
 def _now() -> str:

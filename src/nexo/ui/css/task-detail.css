@@ -99,3 +99,5 @@ pre.code span { display: block; padding: 0 var(--space-3); white-space: pre; }
 @media (max-width: 860px) {
   .detail { padding: var(--space-4); }
 }
+
+.task-route { margin-top: var(--space-2); font-size: 12px; line-height: 1.4; }

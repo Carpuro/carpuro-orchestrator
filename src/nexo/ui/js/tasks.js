@@ -114,13 +114,29 @@ function agentCard(name, on, { badge, check, onclick }) {
   return card;
 }
 
+function autoCard(on, onclick) {
+  const card = el("button", "acard" + (on ? " on" : ""));
+  card.type = "button"; card.title = "Nexo picks the agent and model when the task starts (quality, quota, cost).";
+  const txt = el("span"); txt.append(el("span", "nm", "Auto"), el("span", "st", "Nexo picks at start"));
+  card.append(el("span", "logo md", "✦"), txt);
+  if (on) card.append(el("span", "check", "✓"));
+  card.onclick = onclick;
+  return card;
+}
+
 function renderWorkerCards() {
   const box = $("cWorkers"); box.replaceChildren();
   const rec = recommended("worker");
+  box.append(autoCard(composer.autoWorker, () => {
+    composer.autoWorker = !composer.autoWorker;
+    if (composer.autoWorker) composer.workers = {};
+    renderWorkerCards(); updateSummary();
+  }));
   for (const name of AGENTS) {
-    box.append(agentCard(name, !!composer.workers[name], {
+    box.append(agentCard(name, !composer.autoWorker && !!composer.workers[name], {
       check: true, badge: rec && rec.agent === name ? "BEST" : null,
       onclick: () => {
+        composer.autoWorker = false;
         if (composer.workers[name]) delete composer.workers[name];
         else composer.workers[name] = { model: rec && rec.agent === name ? rec.model : "", effort: "" };
         renderWorkerCards(); updateSummary();
@@ -141,21 +157,22 @@ function renderWorkerCards() {
 function renderReviewerCards() {
   const box = $("cReviewers"); box.replaceChildren();
   const rec = recommended("reviewer");
+  box.append(autoCard(composer.autoReviewer, () => { composer.autoReviewer = true; renderReviewerCards(); updateSummary(); }));
   for (const name of AGENTS) {
-    box.append(agentCard(name, composer.reviewer === name, {
+    box.append(agentCard(name, !composer.autoReviewer && composer.reviewer === name, {
       badge: rec && rec.agent === name ? "BEST" : null,
-      onclick: () => { composer.reviewer = name; renderReviewerCards(); updateSummary(); },
+      onclick: () => { composer.autoReviewer = false; composer.reviewer = name; renderReviewerCards(); updateSummary(); },
     }));
   }
-  const none = el("button", "acard" + (composer.reviewer === "" ? " on" : ""));
+  const none = el("button", "acard" + (!composer.autoReviewer && composer.reviewer === "" ? " on" : ""));
   none.type = "button";
   const txt = el("span"); txt.append(el("span", "nm", "No review"), el("span", "st", "you review the diff"));
   none.append(el("span", "logo md"), txt);
-  none.onclick = () => { composer.reviewer = ""; renderReviewerCards(); updateSummary(); };
+  none.onclick = () => { composer.autoReviewer = false; composer.reviewer = ""; renderReviewerCards(); updateSummary(); };
   box.append(none);
 
   const opts = $("cReviewerOpts"); opts.replaceChildren();
-  if (composer.reviewer) {
+  if (composer.reviewer && !composer.autoReviewer) {
     const r = composer.reviewerOpts;
     const w = el("div", "wopts");
     const grid = el("div", "row2");
@@ -168,12 +185,12 @@ function renderReviewerCards() {
 function updateSummary() {
   const ws = Object.keys(composer.workers);
   const parts = [];
-  parts.push(ws.length === 0 ? "Pick a worker" : ws.length === 1 ? `${NAMES[ws[0]]} (${modelLabel(composer.workers[ws[0]].model)})` : `${ws.length} workers in parallel (compare)`);
-  parts.push(composer.reviewer ? `reviewed by ${NAMES[composer.reviewer]}` : "no reviewer");
+  parts.push(composer.autoWorker ? "Auto worker (chosen at start)" : ws.length === 0 ? "Pick a worker" : ws.length === 1 ? `${NAMES[ws[0]]} (${modelLabel(composer.workers[ws[0]].model)})` : `${ws.length} workers in parallel (compare)`);
+  parts.push(composer.autoReviewer ? "auto reviewer" : composer.reviewer ? `reviewed by ${NAMES[composer.reviewer]}` : "no reviewer");
   if ($("cCheck").value.trim()) parts.push(`checks: ${$("cCheck").value.trim()}`);
   if ($("cAutoMerge").checked && ws.length < 2) parts.push("auto-merge");
   $("cSummary").textContent = parts.join(" · ");
-  $("cStart").disabled = ws.length === 0;
+  $("cStart").disabled = ws.length === 0 && !composer.autoWorker;
   scheduleAdvice();
 }
 
@@ -249,6 +266,9 @@ async function openComposer() {
     if (usable(w.agent)) composer.workers[w.agent] = { model: w.model, effort: w.effort };
     composer.reviewer = usable(rolesCfg.reviewer.agent) ? rolesCfg.reviewer.agent : "";
     composer.reviewerOpts = { model: rolesCfg.reviewer.model, effort: rolesCfg.reviewer.effort };
+    composer.autoWorker = rolesCfg.worker.mode === "auto";
+    composer.autoReviewer = rolesCfg.reviewer.mode === "auto" && !!composer.reviewer;
+    if (composer.autoWorker) composer.workers = {};
   }
   renderWorkerCards(); renderReviewerCards(); updateSummary();
   const p = rolesCfg && rolesCfg.planner;
@@ -303,13 +323,17 @@ function initComposer() {
     ev.preventDefault();
     const backlog = ev.submitter?.id === "cBacklog";
     const workers = Object.entries(composer.workers).map(([agent, w]) => ({ agent, model: w.model, effort: w.effort }));
-    if (!workers.length) { $("cErr").textContent = "Pick at least one worker"; return; }
+    if (!workers.length && !composer.autoWorker) { $("cErr").textContent = "Pick at least one worker"; return; }
     if (!$("cTask").value.trim()) { $("cErr").textContent = "Describe the task"; return; }
     const btn = $("cStart"); btn.disabled = true; $("cBacklog").disabled = true; $("cErr").textContent = "";
     try {
+      // Auto roles are omitted: the server fills them from roles and routes at start.
+      const who = {};
+      if (!composer.autoWorker) who.workers = workers;
+      if (!composer.autoReviewer) Object.assign(who, { reviewer: composer.reviewer, reviewer_model: composer.reviewerOpts.model });
       const res = await post("/api/tasks", {
         title: $("cTitle").value.trim(), task: $("cTask").value, repo: repoValue(), base: $("cBase").value,
-        workers, reviewer: composer.reviewer, reviewer_model: composer.reviewerOpts.model,
+        ...who,
         objective_id: $("cObjective").value || null,
         backlog, estimate: $("cEstimate").value || null, target_date: $("cTargetDate").value || null,
         depends_on: $("cDependsOn").value.split(",").map(s => s.trim()).filter(Boolean),
@@ -319,7 +343,7 @@ function initComposer() {
         options: {
           permission: composer.perm, check_cmd: $("cCheck").value.trim(), auto_fix: $("cAutoFix").checked,
           max_rounds: Number($("cRounds").value) || 3, timeout_min: Number($("cTimeout").value) || 30,
-          auto_merge: $("cAutoMerge").checked, reviewer_effort: composer.reviewerOpts.effort,
+          auto_merge: $("cAutoMerge").checked, reviewer_effort: composer.autoReviewer ? "" : composer.reviewerOpts.effort,
           planner: composer.planner, context: $("cContext").checked,
           mcp: [...document.querySelectorAll("#cAccess input[data-mcp]:checked")].map(i => i.dataset.mcp),
           secrets: [...document.querySelectorAll("#cAccess input[data-secret]:checked")].map(i => i.dataset.secret),
@@ -384,6 +408,17 @@ async function runLocalAdvice() {
   renderAdvice();
 }
 
+async function thinkHarder() {
+  const task = $("cTask").value.trim();
+  if (task.length < 8 || advice.busy) return;
+  advice.busy = true; const mine = ++advice.seq; renderAdvice();
+  try {
+    const res = await post("/api/advise", { mode: "ai", think_harder: true, task, title: $("cTitle").value, repo: repoValue(), current: currentSettings() });
+    if (mine === advice.seq) { advice.ai = res; advice.aiKey = aiKeyNow(); advice.error = res.ai_error || ""; }
+  } catch (e) { advice.error = e.message; }
+  finally { advice.busy = false; renderAdvice(); }
+}
+
 async function runAiAdvice() {
   const task = $("cTask").value.trim();
   if (task.length < 30 || !$("advAi").checked) return;
@@ -427,11 +462,11 @@ function applyItem(item, { quiet = false } = {}) {
   switch (item.field) {
     case "title": $("cTitle").value = v; break;
     case "workers":
-      composer.workers = {};
+      composer.autoWorker = false; composer.workers = {};
       for (const w of v || []) if (usable(w.agent)) composer.workers[w.agent] = { model: w.model || "", effort: w.effort || "" };
       renderWorkerCards(); break;
     case "reviewer":
-      composer.reviewer = v && usable(v.agent) ? v.agent : "";
+      composer.autoReviewer = false; composer.reviewer = v && usable(v.agent) ? v.agent : "";
       composer.reviewerOpts = { model: (v && v.model) || "", effort: (v && v.effort) || "" };
       renderReviewerCards(); break;
     case "check_cmd": $("cCheck").value = v || ""; break;
@@ -466,6 +501,11 @@ function renderAdvice() {
 
   const type = el("span", "pill s-idle adv-type", `${data.task_type} · ${data.complexity}`);
   status.append(" ", type);
+  if (aiOn && !advice.busy) {
+    const harder = el("button", "btn sm ghost", "Think harder"); harder.type = "button";
+    harder.title = "Ask the advisor again with a stronger model";
+    harder.onclick = thinkHarder; status.append(" ", harder);
+  }
   for (const item of data.items) {
     const same = itemMatches(item);
     const row = el("div", "adv-item" + (same ? "" : " differs"));

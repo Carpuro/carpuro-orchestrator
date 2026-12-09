@@ -20,7 +20,7 @@ let agentInfo = {}, openAgent = null, models = {}, rolesCfg = null, board = null
 let usageData = null, usageLoaded = 0;
 let tasks = [], selected = null, detail = null, tab = null, openLog = null, view = "tasks";
 const drafts = {};
-const composer = { workers: {}, reviewer: "codex", reviewerOpts: { model: "", effort: "" }, perm: "edit", planUndo: null, planner: null };
+const composer = { workers: {}, reviewer: "codex", reviewerOpts: { model: "", effort: "" }, perm: "edit", planUndo: null, planner: null, autoWorker: false, autoReviewer: false };
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };

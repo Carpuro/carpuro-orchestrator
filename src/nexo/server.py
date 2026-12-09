@@ -235,16 +235,31 @@ def _create_tasks(body: dict) -> list[str]:
     """Create one task, or one per worker in compare mode (same group id)."""
     if not str(body.get("repo") or "").strip():
         raise ValueError("Select the repository to change before starting a task")
-    workers = body.get("workers") or [{
-        "agent": body.get("agent") or roles.load()["worker"]["agent"], "model": body.get("model"), "effort": body.get("effort"),
-    }]
+    # Missing worker/reviewer -> the saved roles (agent, model and effort). In "auto"
+    # mode they are only the preference: graph.route_on_start picks when it starts.
+    profiles = roles.load()
+    auto = {}
+    if body.get("workers") or body.get("agent"):
+        workers = body.get("workers") or [{"agent": body["agent"], "model": body.get("model"), "effort": body.get("effort")}]
+    else:
+        role = profiles["worker"]
+        workers = [{"agent": role["agent"], "model": role.get("model"), "effort": role.get("effort")}]
+        auto["auto_worker"] = roles.mode("worker", role) == "auto"
     if not 1 <= len(workers) <= 4:
         raise ValueError("Pick between 1 and 4 workers")
-    reviewer = body.get("reviewer") or None
-    if not body.get("backlog"):
-        _ensure_available([w.get("agent") for w in workers] + [reviewer])
-    group_id = "cmp-" + store.new_id() if len(workers) > 1 else None
     base_options = dict(body.get("options") or {})
+    if body.get("reviewer") is not None:  # "" = explicitly no review; missing/null = the role
+        reviewer, reviewer_model = body.get("reviewer") or None, body.get("reviewer_model")
+    else:
+        role = profiles.get("reviewer") or {}
+        reviewer, reviewer_model = role.get("agent") or None, role.get("model")
+        if role.get("effort") and not base_options.get("reviewer_effort"):
+            base_options["reviewer_effort"] = role["effort"]
+        auto["auto_reviewer"] = bool(reviewer) and roles.mode("reviewer", role) == "auto" and len(workers) == 1
+    if not body.get("backlog"):
+        _ensure_available([w.get("agent") for w in workers if not auto.get("auto_worker")]
+                          + [None if auto.get("auto_reviewer") else reviewer])
+    group_id = "cmp-" + store.new_id() if len(workers) > 1 else None
     criterion_index = body.get("criterion_index", base_options.get("criterion_index"))
     if criterion_index is not None:
         objective = objectives.get(body.get("objective_id"))
@@ -257,13 +272,14 @@ def _create_tasks(body: dict) -> list[str]:
         base_options["check_cmd"] = project["check_cmd"]
     ids = []
     for w in workers:
-        options = {**base_options, "effort": w.get("effort") or base_options.get("effort")}
+        options = {**base_options, "effort": w.get("effort") or base_options.get("effort"),
+                   **{k: v for k, v in auto.items() if v}}
         if len(workers) > 1:
             options["auto_merge"] = False  # compare runs are always reviewed by the owner
         ids.append(graph.create(
-            body.get("task", ""), Path(body.get("repo") or "."), w.get("agent") or roles.load()["worker"]["agent"], reviewer,
+            body.get("task", ""), Path(body.get("repo") or "."), w.get("agent") or profiles["worker"]["agent"], reviewer,
             body.get("base") or None, title=body.get("title"), model=w.get("model"),
-            reviewer_model=body.get("reviewer_model"), options=options, group_id=group_id, advice=body.get("advice"), plan=body.get("plan"),
+            reviewer_model=reviewer_model, options=options, group_id=group_id, advice=body.get("advice"), plan=body.get("plan"),
             objective_id=body.get("objective_id") or None,
             backlog=bool(body.get("backlog")), priority=body.get("priority"),
             depends_on=body.get("depends_on"), estimate=body.get("estimate"),
@@ -348,8 +364,11 @@ def _queue_tick(objective_id: str | None = None) -> list[str]:
                 continue
             if queueing.plan(row, rows, active_ids=_active)["queue_waiting"]:
                 continue
+            opts = store.options(row)
             try:
-                _ensure_available([row["agent"], row["reviewer"]])
+                # Automatic roles are picked at start among available agents.
+                _ensure_available([None if opts.get("auto_worker") else row["agent"],
+                                   None if opts.get("auto_reviewer") else row["reviewer"]])
             except ValueError:
                 continue
             # Commit the reservation before starting the worker; another tick cannot
@@ -659,7 +678,19 @@ class Handler(BaseHTTPRequestHandler):
                 for name, a in ((n, agents.get(n)) for n in agents.names())
             })
         if path == "/api/roles":
-            return self._json(200, roles.load())
+            data = roles.load()
+            for role, mode in roles.modes().items():
+                data[role]["mode"] = mode
+            return self._json(200, data)
+        if path == "/api/routing/preview":
+            from . import routing
+            out = {}
+            for role in ("advisor", "worker", "reviewer"):
+                try:
+                    out[role] = routing.preview(role)
+                except Exception as exc:
+                    out[role] = {"error": str(exc)}
+            return self._json(200, out)
         if path == "/api/chat/threads":
             return self._json(200, chat.list_threads())
         chat_thread = CHAT_THREAD_PATH.match(path)
@@ -939,6 +970,9 @@ class Handler(BaseHTTPRequestHandler):
                 if len(task.strip()) < 8:
                     raise ValueError("Write a bit more before asking for advice")
                 fn = advisor.ai if body.get("mode") == "ai" else advisor.local
+                if body.get("mode") == "ai":
+                    return self._json(200, advisor.ai(task, body.get("repo") or ".", body.get("title") or "",
+                                                      body.get("current") or {}, think_harder=bool(body.get("think_harder"))))
                 return self._json(200, fn(task, body.get("repo") or ".", body.get("title") or "",
                                           body.get("current") or {}))
             if path == "/api/plan":
@@ -952,7 +986,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, result)
             if path == "/api/roles":
                 return self._json(200, roles.save(body.get("role"), body.get("agent"),
-                                                  body.get("model", ""), body.get("effort", "")))
+                                                  body.get("model", ""), body.get("effort", ""),
+                                                  mode=body.get("mode")))
             if path == "/api/chat/send":
                 return self._json(200, chat.send(
                     body.get("thread_id") or None,
