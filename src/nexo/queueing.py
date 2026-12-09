@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 import threading
 from pathlib import Path
@@ -115,30 +114,22 @@ def rebase_pending(*, repo: str | None = None, task_id: str | None = None, idle:
                     or (task_id and row["id"] != task_id)
                     or (repo and projects.repo_key(row["repo"]) != projects.repo_key(repo))):
                 continue
-            if row["status"] not in {"awaiting_approval", "failed", "error", "merge_failed"} and not idle:
+            if row["status"] not in {"awaiting_approval", "failed", "error", "merge_failed"}:
                 continue
             wt = Path(row["worktree"])
             if not (wt / ".git").exists():
                 continue
-            with gitops._repo_lock(Path(row["repo"])):
-                # Leave user/worker edits alone; retry at the next safe boundary.
-                if gitops.git("status", "--porcelain", cwd=wt).strip():
-                    continue
-                if gitops.current_branch(wt) != row["branch"]:
-                    continue
-                try:
-                    gitops.git("rebase", row["base"], cwd=wt)
-                except gitops.GitError as exc:
-                    files = gitops.git("diff", "--name-only", "--diff-filter=U", cwd=wt).splitlines()
-                    # A failed preflight has no rebase to abort.
-                    rebasing = any((wt / gitops.git("rev-parse", "--git-path", name, cwd=wt).strip()).exists()
-                                   for name in ("rebase-merge", "rebase-apply"))
-                    if rebasing:
-                        gitops.git("rebase", "--abort", cwd=wt)
-                    store.update(row["id"], rebase_pending=0, rebase_state="needs conflict resolution",
-                                 status="merge_failed", merge_conflicts=json.dumps(files),
-                                 note=f"needs conflict resolution: {', '.join(files) or str(exc)}")
-                    trail.safe_add(f"task:{row['id']}", "orchestrator", "rebase", "needs conflict resolution", str(exc))
-                else:
-                    store.update(row["id"], rebase_pending=0, rebase_state="rebased", merge_conflicts="[]")
-                    trail.safe_add(f"task:{row['id']}", "orchestrator", "rebase", f"Rebased onto {row['base']}")
+            # A pending merge belongs to a previous recovery. Preserve it for the owner.
+            if gitops.git("status", "--porcelain", cwd=wt).strip():
+                continue
+            if gitops.current_branch(wt) != row["branch"]:
+                continue
+            if not gitops.has_commits_since(wt, row["base"]):
+                continue
+            from . import graph
+            try:
+                store.update(row["id"], status="rebase…")
+                graph.recover(row["id"], "rebase", automatic=True)
+            except (gitops.GitError, OSError, ValueError) as exc:
+                trail.safe_add(f"task:{row['id']}", "orchestrator", "rebase",
+                               "Update needs owner", str(exc))

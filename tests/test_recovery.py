@@ -59,32 +59,30 @@ def test_stale_code_blocks_all_merge_entrypoints(base_url, repo, monkeypatch):
     assert runtime.STALE_MESSAGE in store.get(task_id)["note"]
 
 
-def test_auto_resolve_real_conflict_returns_for_review(repo):
+def test_zero_token_additions_return_for_approval(repo, monkeypatch):
     task_id = conflict(repo, options={"check_cmd": f'"{sys.executable}" -c "print(123)"'})
-    row = store.get(task_id)
     main_head = gitops.git("rev-parse", "HEAD", cwd=repo)
-    graph.resume(task_id, "approve")
+    monkeypatch.setattr(agents, "run", lambda *a, **k: pytest.fail("No agent expected"))
+    graph.recover(task_id, "resolve")
     result = store.get(task_id)
     assert result["status"] == "awaiting_approval"
-    assert result["rounds"] == 2 and result["auto_resolve_attempts"] == 1
-    assert result["verdict"] == "APPROVE"
-    assert result["check_status"] == "passed"
-    assert result["worktree"] == row["worktree"]
+    assert result["rounds"] == 1 and result["auto_resolve_attempts"] == 0
+    assert result["verdict"] is None and result["check_status"] == "passed"
     assert json.loads(result["merge_conflicts"]) == []
     assert gitops.git("rev-parse", "HEAD", cwd=repo) == main_head
-    assert gitops.git("status", "--porcelain", cwd=repo) == ""
-    assert (Path(result["worktree"]) / "hello.txt").read_text() == "resolved: owner and worker\n"
+    content = (Path(result["worktree"]) / "hello.txt").read_text()
+    assert "owner version" in content and "hello" in content
     graph.resume(task_id, "approve")
     assert store.get(task_id)["status"] == "merged"
 
 
-def test_auto_resolve_stops_after_two_attempts(repo):
-    task_id = conflict(repo, "Create hello.txt")  # fake does not resolve the conflict
+def test_conflicting_approval_never_starts_automatic_agent(repo, monkeypatch):
+    task_id = conflict(repo)
+    monkeypatch.setattr(agents, "run", lambda *a, **k: pytest.fail("Owner must request the agent"))
     graph.resume(task_id, "approve")
     row = store.get(task_id)
     assert row["status"] == "merge_failed"
-    assert row["rounds"] == 3 and row["auto_resolve_attempts"] == 2
-    assert "2 attempts" in row["note"]
+    assert row["rounds"] == 1 and row["auto_resolve_attempts"] == 0
     assert gitops.git("status", "--porcelain", cwd=repo) == ""
 
 

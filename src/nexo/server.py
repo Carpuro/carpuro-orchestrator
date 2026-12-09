@@ -403,7 +403,7 @@ def _detail(task_id: str) -> dict | None:
     data["merge_conflicts"] = json.loads(row["merge_conflicts"] or "[]")
     if row["status"] in ("failed", "error") and not data["running"]:
         data["pending_node"] = graph.pending_node(row["id"])
-    if row["status"] in ("awaiting_approval", "merge_failed"):
+    if row["status"] in ("awaiting_approval", "merge_failed", "failed", "error"):
         try:
             data["readiness"] = mergeflow.item_readiness(dict(row), task=True)
             live_conflicts = data["readiness"].get("conflicts", [])

@@ -43,15 +43,15 @@ def current_branch(repo: Path) -> str:
     return git("rev-parse", "--abbrev-ref", "HEAD", cwd=repo).strip()
 
 
-_locks: dict[str, threading.Lock] = {}
+_locks: dict[str, threading.RLock] = {}
 _locks_guard = threading.Lock()
 
 
-def _repo_lock(repo: Path) -> threading.Lock:
+def _repo_lock(repo: Path) -> threading.RLock:
     """Serialize operations on a repo's shared .git (parallel tasks in one repo)."""
     key = str(Path(repo).resolve()).lower()
     with _locks_guard:
-        return _locks.setdefault(key, threading.Lock())
+        return _locks.setdefault(key, threading.RLock())
 
 
 def create_worktree(repo: Path, worktree: Path, branch: str, base: str) -> None:
@@ -151,12 +151,77 @@ def prepare_task_merge(worktree: Path, base: str) -> list[str]:
         if git("status", "--porcelain", cwd=worktree).strip():
             raise GitError("Commit the task worktree's changes before preparing recovery")
         try:
-            git("merge", "--no-commit", "--no-ff", base, cwd=worktree)
+            git("-c", "rerere.enabled=true", "merge", "--no-commit", "--no-ff", base, cwd=worktree)
         except GitError:
             # A real conflict is expected. Other failures must remain visible.
             if not git("diff", "--name-only", "--diff-filter=U", cwd=worktree).strip():
                 raise
     return git("diff", "--name-only", "--diff-filter=U", cwd=worktree).splitlines()
+
+
+def update_task(worktree: Path, base: str) -> list[str]:
+    """Rebase clean work; retain a merge with only genuine conflicts for recovery."""
+    from .mergeflow import predict_conflicts
+
+    if not merge_pending(worktree):
+        if git("status", "--porcelain", cwd=worktree).strip():
+            raise GitError("Commit the task worktree's changes before updating")
+        if not predict_conflicts(worktree, base, "HEAD"):
+            try:
+                git("-c", "rerere.enabled=true", "rebase", base, cwd=worktree)
+                return []
+            except GitError:
+                # Intermediate commits can conflict even when the tip merges cleanly.
+                if not any((worktree / git("rev-parse", "--git-path", name, cwd=worktree).strip()).exists()
+                           for name in ("rebase-merge", "rebase-apply")):
+                    raise
+                git("rebase", "--abort", cwd=worktree)
+    files = prepare_task_merge(worktree, base)
+    resolve_additions(worktree, files)
+    return unresolved_markers(worktree)
+
+
+def resolve_additions(worktree: Path, files: list[str]) -> None:
+    """Union only conflicting insertions (empty ancestor hunk), never replacements."""
+    import re
+    import tempfile
+
+    pattern = re.compile(r"(?m)^<<<<<<< [^\n]*\n(.*?)^\|\|\|\|\|\|\| [^\n]*\n(.*?)^=======\n(.*?)^>>>>>>> [^\n]*\n", re.S)
+    for name in files:
+        path = worktree / name
+        if not path.is_file() or path.is_symlink():
+            continue
+        try:
+            ours = git("show", f":2:{name}", cwd=worktree)
+            theirs = git("show", f":3:{name}", cwd=worktree)
+        except GitError:
+            continue  # delete/modify needs owner judgment
+        try:
+            ancestor = git("show", f":1:{name}", cwd=worktree)
+        except GitError:
+            ancestor = ""  # both sides added a new file
+        stages = [ours, ancestor, theirs]
+        if any("\0" in data or "\ufffd" in data for data in stages):
+            continue
+        with tempfile.TemporaryDirectory() as folder:
+            paths = [Path(folder) / str(i) for i in range(3)]
+            for dest, data in zip(paths, stages):
+                dest.write_text(data, encoding="utf-8", newline="")
+            proc = subprocess.run(["git", "merge-file", "-p", "--diff3", *map(str, paths)],
+                                  capture_output=True, encoding="utf-8", errors="replace", **HIDDEN)
+            if proc.returncode < 0 or proc.returncode > 127:
+                continue
+            def union(match):
+                ours, ancestor, theirs = match.groups()
+                if ancestor:
+                    return match.group(0)
+                for dest, data in zip(paths, (ours, ancestor, theirs)):
+                    dest.write_text(data, encoding="utf-8", newline="")
+                return git("merge-file", "-p", "--union", *map(str, paths), cwd=worktree)
+            resolved = pattern.sub(union, proc.stdout)
+            # Do not overwrite a rerere resolution that is already marker-free.
+            if name in unresolved_markers(worktree):
+                path.write_text(resolved, encoding="utf-8", newline="")
 
 
 def unresolved_markers(worktree: Path) -> list[str]:
@@ -166,16 +231,30 @@ def unresolved_markers(worktree: Path) -> list[str]:
     files = git("diff", "--name-only", "--diff-filter=U", cwd=worktree).splitlines()
     unresolved = []
     for name in files:
+        stages = {line.split()[2] for line in git("ls-files", "--unmerged", "--", name, cwd=worktree).splitlines()}
+        if not {"2", "3"} <= stages:
+            unresolved.append(name)  # modify/delete needs an explicit owner decision
+            continue
         path = worktree / name
         if path.is_file():
             data = path.read_bytes()
             if b"\0" in data or re.search(rb"(?m)^(?:<{7} |={7}\r?$|>{7} )", data):
                 unresolved.append(name)
+        else:
+            unresolved.append(name)
     return unresolved
 
 
 def diff(worktree: Path, base: str) -> str:
     return git("diff", f"{base}...HEAD", cwd=worktree)
+
+
+def task_patch_id(worktree: Path, base: str) -> str:
+    proc = subprocess.run(["git", "patch-id", "--stable"], input=diff(worktree, base),
+                          cwd=worktree, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
+    if proc.returncode:
+        raise GitError(proc.stderr)
+    return proc.stdout.split()[0] if proc.stdout.strip() else ""
 
 
 def diff_stat(worktree: Path, base: str) -> str:

@@ -1499,8 +1499,7 @@ async function openRecoverySettings() {
     const settings = await api("/api/settings");
     const dlg = el("dialog"), form = el("div", "decide");
     form.append(el("h2", null, "Recovery & idle settings"));
-    const auto = el("input"); auto.type = "checkbox"; auto.checked = settings.auto_resolve_conflicts;
-    const label = el("label"); label.append(auto, " Resolve merge conflicts automatically (max 2 attempts)"); form.append(label);
+    form.append(el("div", "muted", "Updates from main try Git conflict recovery automatically without tokens. Resolve conflicts allows one agent attempt."));
     const inputs = {};
     for (const [key, title] of [["idle_minutes", "Idle after (minutes)"], ["stalled_minutes", "Stalled after (minutes)"], ["orphaned_minutes", "Orphaned after (minutes)"]]) {
       const input = el("input"); input.type = "number"; input.min = "1"; input.value = settings[key];
@@ -1510,7 +1509,7 @@ async function openRecoverySettings() {
     close.onclick = () => dlg.close();
     save.onclick = async () => {
       try {
-        const values = {auto_resolve_conflicts: auto.checked};
+        const values = {};
         for (const [key, input] of Object.entries(inputs)) values[key] = Number(input.value);
         await post("/api/settings", values); dlg.close(); await loadWorkBoard();
       } catch (e) { error.textContent = e.message; }

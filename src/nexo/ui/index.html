@@ -1903,7 +1903,7 @@ function renderDetail() {
 
   if (d.attention && ["failed", "error", "no_changes"].includes(d.status) && !d.running) box.append(attentionNote(d));
   else if (d.note && !(d.status === "merge_failed" && d.merge_conflicts?.length)) box.append(el("div", "note", d.note));
-  if (["awaiting_approval", "merge_failed"].includes(d.status)) {
+  if (["awaiting_approval", "merge_failed", "failed", "error"].includes(d.status)) {
     box.append(readinessCard(d));
     if (d.merge_conflicts?.length) {
       const conflicts = el("div", "note");
@@ -1914,7 +1914,9 @@ function renderDetail() {
     }
   }
   if (["failed", "error", "no_changes"].includes(d.status) && !d.running) box.append(taskRecoveryBox(d));
-  if (d.status === "merge_failed" && !d.running) box.append(mergeRecoveryBox(d));
+  if (["awaiting_approval", "merge_failed", "failed", "error"].includes(d.status) && !d.running &&
+      (d.readiness?.behind > 0 || d.readiness?.conflicts?.length || d.merge_conflicts?.length) &&
+      d.readiness?.checks?.some(c => c.key === "commits" && c.state === "ok")) box.append(mergeRecoveryBox(d));
   if (d.status === "awaiting_approval" && !d.running) box.append(decisionBox(d));
 
   const tabs = el("div", "tabs");
@@ -1954,7 +1956,9 @@ function mergeRecoveryBox(d) {
   const wrap = el("div", "decide");
   const note = el("div", "muted");
   const buttons = [];
-  for (const [action, label] of [["rebase", "Rebase & retry merge"], ["resolve", "Send back to resolve conflicts"]]) {
+  const behind = d.readiness?.behind || 0, conflicts = d.readiness?.conflicts?.length ? d.readiness.conflicts : (d.merge_conflicts || []);
+  wrap.append(el("div", "muted", `Behind ${d.base} by ${behind} commits${conflicts.length ? ` · conflicts in ${conflicts.join(", ")}` : ""}`));
+  for (const [action, label] of [["rebase", "Update from main"], ["resolve", "Resolve conflicts"]]) {
     const button = el("button", "btn", label); buttons.push(button);
     button.onclick = async () => {
       buttons.forEach(b => b.disabled = true); note.textContent = "Starting recovery…";
@@ -2026,6 +2030,7 @@ function taskRecoveryBox(d) {
 
 function decisionBox(d) {
   const wrap = el("div", "decide");
+  const decisionNote = el("div", "muted");
   wrap.append(el("p", null, "Waiting for your decision"));
   const row = el("div", "row");
   const fb = el("textarea"); fb.placeholder = "Feedback for the worker (needed for Revise)…"; fb.rows = 1;
@@ -2043,6 +2048,7 @@ function decisionBox(d) {
       toast(`${action} sent for ${d.id}`);
       await refresh();
     } catch (e) {
+      decisionNote.textContent = e.message;
       toast(e.message);
       for (const b of [approve, revise, reject]) b.disabled = false;
       if (action === "approve" && /restart to load it/.test(e.message)) {
@@ -2063,7 +2069,7 @@ function decisionBox(d) {
   revise.onclick = () => fb.value.trim() ? act("revise") : (fb.focus(), toast("Write feedback for the worker first."));
   reject.onclick = () => act("reject");
   row.append(fb, approve, revise, reject);
-  wrap.append(row);
+  wrap.append(row, decisionNote);
   return wrap;
 }
 
@@ -2086,7 +2092,7 @@ async function refresh() {
   try { tasks = await api("/api/tasks"); await loadObjectiveData(); renderList(); } catch (e) { toast("Server unreachable: " + e.message); return; }
   renderObjectivePage();
   const cur = tasks.find(t => t.id === selected);
-  if (cur && (!detail || detail.updated_at !== cur.updated_at || detail.running !== cur.running || !FINAL.has(cur.status) || cur.status === "merge_failed")) await loadDetail();
+  if (cur && (!detail || detail.updated_at !== cur.updated_at || detail.running !== cur.running || !FINAL.has(cur.status) || ["awaiting_approval", "merge_failed", "failed", "error"].includes(cur.status))) await loadDetail();
   if (view === "models") pollBoard();
   } finally { refreshPending = false; }
 }
