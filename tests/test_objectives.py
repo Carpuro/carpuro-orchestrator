@@ -217,9 +217,11 @@ def test_objective_advisor_drafts_are_read_only_and_accept_to_backlog(base_url, 
     monkeypatch.setattr(server, "_ensure_available", lambda names: None)
     monkeypatch.setattr(server.roles, "load", lambda: {"advisor": {"agent": "fake", "model": "advisor-model", "effort": "low"},
                                                       "worker": {"agent": "fake"}})
-    def draft(request, path, agent, model, effort):
+    def draft(request, path, agent, model, effort, **kwargs):
         calls.append((request, path, agent, model, effort))
-        return {"instructions": "Title: Ship the feature\nSize: S\nSpec: Implement feature\nCONTEXT MANIFEST\n- feature.py\nAcceptance: Feature works"}
+        return {"instructions": json.dumps([{"criterion_index": 0, "title": "Ship the feature", "size": "S",
+                                             "spec": "Implement feature\nCONTEXT MANIFEST\n- feature.py",
+                                             "acceptance": "Feature works"}])}
     monkeypatch.setattr(server.planner, "plan", draft)
     project = projects.create("Demo", [str(repo)])
     obj = objectives.save({"project_id": project["id"], "title": "Ship",
@@ -231,7 +233,7 @@ def test_objective_advisor_drafts_are_read_only_and_accept_to_backlog(base_url, 
     assert status == 200 and not store.all_tasks(-1)
     assert calls[0][2:] == ("fake", "advisor-model", "low")
     assert "Read-only" in calls[0][0]
-    item = result["drafts"][0]
+    item = wait_plan(url + "/" + result["job"])["drafts"][0]
     assert item["estimate"] == "S" and item["title"] == "Ship the feature"
     item.update(repo=str(repo), agent="fake", objective_id=obj["id"], backlog=True, acceptance=[item["acceptance"]])
     status, created = call(base_url + "/api/tasks", "POST", item)
@@ -309,3 +311,106 @@ check.value=''; prefillProject(); assert.equal(check.value,'pytest -q');
 '''
     result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
     assert result.returncode == 0, result.stderr
+
+
+def wait_plan(url):
+    import time
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        status, result = call(url)
+        assert status == 200
+        if result["state"] != "running":
+            return result
+        time.sleep(0.01)
+    pytest.fail("Planning job did not finish")
+
+
+def draft_item(index):
+    return {"criterion_index": index, "title": f"Task {index}", "size": "S",
+            "spec": "Implement feature\nCONTEXT MANIFEST\n- feature.py", "acceptance": "Works"}
+
+
+def test_batch_criteria_reads_repo_once(repo, monkeypatch):
+    from types import SimpleNamespace
+    from nexo import planner
+    calls = []
+    def run(runner, role, prompt, path, log, **kwargs):
+        calls.append(prompt)
+        assert role == "reviewer" and "JSON array" in prompt
+        assert "using exactly these" not in prompt
+        return SimpleNamespace(exit_code=0, output=json.dumps([draft_item(i) for i in range(3)]))
+    monkeypatch.setattr(planner.agents, "run", run)
+    monkeypatch.setattr(planner.context, "prompt_block", lambda repo: "")
+    obj = {"title": "Ship", "why": "Useful", "criteria": [{"text": f"Criterion {i}"} for i in range(3)]}
+    result = planner.plan_criteria(obj, [0, 1, 2], repo, "fake")
+    assert len(calls) == 1
+    assert [d["criterion_index"] for d in result["drafts"]] == [0, 1, 2]
+    assert result["messages"] == []
+
+
+def test_batch_drops_malformed_and_retries_only_missing(repo, monkeypatch):
+    from nexo import planner
+    requests = []
+    def plan(request, *args, **kwargs):
+        requests.append(request)
+        items = ([draft_item(0), {**draft_item(1), "size": "XL"}, {"criterion_index": True}, None]
+                 if len(requests) == 1 else [draft_item(1)])
+        return {"instructions": json.dumps(items)}
+    monkeypatch.setattr(planner, "plan", plan)
+    obj = {"title": "Ship", "why": "Useful", "criteria": [{"text": "First"}, {"text": "Second"}]}
+    result = planner.plan_criteria(obj, [0, 1], repo, "fake")
+    assert [d["criterion_index"] for d in result["drafts"]] == [0, 1]
+    assert len(requests) == 2
+    assert json.loads(requests[1].split("Selected criteria:\n")[1]) == [{"criterion_index": 1, "text": "Second"}]
+    assert any("Dropped" in message for message in result["messages"])
+
+
+def test_plan_job_lifecycle_and_running_job_reused(base_url, repo, monkeypatch):
+    import threading
+    from nexo import server
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+    monkeypatch.setattr(server, "_plan_jobs", {})
+    monkeypatch.setattr(server, "_ensure_available", lambda names: None)
+    monkeypatch.setattr(server.roles, "load", lambda: {"advisor": {"agent": "fake", "model": "test-model"}})
+    def plan(*args):
+        calls.append(args)
+        entered.set()
+        assert release.wait(5)
+        return {"drafts": [draft_item(0)], "messages": []}
+    monkeypatch.setattr(server.planner, "plan_criteria", plan)
+    project = projects.create("Demo", [str(repo)])
+    obj = objectives.save({"project_id": project["id"], "title": "Ship", "criteria": [{"text": "Works", "met": False}]})
+    url = base_url + "/api/objectives/" + obj["id"] + "/plan"
+    try:
+        status, first = call(url, "POST", {"criteria": [0]})
+        assert status == 200 and entered.wait(2)
+        state = call(url + "/" + first["job"])[1]
+        assert state["state"] == "running" and state["elapsed"] >= 0 and state["drafts"] == []
+        assert state["planner"] == "fake test-model"
+        assert call(url, "POST", {"criteria": [0]})[1] == first
+        assert len(calls) == 1
+        assert call(url + "/" + first["job"], token=None)[0] == 401
+        assert call(base_url + "/api/objectives/deadbeef/plan/" + first["job"])[0] == 404
+    finally:
+        release.set()
+    final = wait_plan(url + "/" + first["job"])
+    assert final["state"] == "done" and len(final["drafts"]) == 1 and not final["error"]
+    server._plan_jobs[first["job"]]["finished"] -= server.PLAN_JOB_TTL + 1
+    assert call(url + "/" + first["job"])[0] == 404
+
+
+def test_plan_job_error_is_visible(base_url, repo, monkeypatch):
+    from nexo import server
+    monkeypatch.setattr(server, "_plan_jobs", {})
+    monkeypatch.setattr(server, "_ensure_available", lambda names: None)
+    monkeypatch.setattr(server.roles, "load", lambda: {"advisor": {"agent": "fake"}})
+    def fail(*args):
+        raise ValueError("Advisor unavailable")
+    monkeypatch.setattr(server.planner, "plan_criteria", fail)
+    project = projects.create("Demo", [str(repo)])
+    obj = objectives.save({"project_id": project["id"], "title": "Ship", "criteria": [{"text": "Works", "met": False}]})
+    url = base_url + "/api/objectives/" + obj["id"] + "/plan"
+    result = call(url, "POST", {"criteria": [0]})[1]
+    final = wait_plan(url + "/" + result["job"])
+    assert final["state"] == "error" and "Advisor unavailable" in final["error"]

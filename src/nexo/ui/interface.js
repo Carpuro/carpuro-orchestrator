@@ -567,6 +567,58 @@ async function editObjective(project, objective = null) {
 // Objective workspace. Keep the detail node stable while polling the board.
 let selectedObjective = null, objectiveDrag = false, objectiveLoad = 0;
 const objectiveDrafts = new Map();
+const objectivePlans = new Map();
+const discardedPlanJobs = new Set();
+
+function cancelObjectivePlan(id) {
+  const job = objectivePlans.get(id);
+  if (!job) return;
+  job.state = "discarded";
+  clearTimeout(job.timer);
+  if (job.id) discardedPlanJobs.add(job.id);
+  renderObjectivePage();
+}
+
+async function pollObjectivePlan(id, job) {
+  if (objectivePlans.get(id) !== job || job.state !== "running") return;
+  try {
+    const result = await api(`/api/objectives/${id}/plan/${job.id}`);
+    if (objectivePlans.get(id) !== job || job.state !== "running") return;
+    Object.assign(job, result);
+    if (result.state === "done") {
+      const existing = objectiveDrafts.get(id) || [];
+      objectiveDrafts.set(id, [...existing, ...result.drafts.filter(d => !existing.some(e => e.criterion_index === d.criterion_index))]);
+    }
+    if (job.state === "running") job.timer = setTimeout(() => pollObjectivePlan(id, job), 2000);
+  } catch (e) {
+    if (job.state !== "running") return;
+    job.state = "error"; job.error = `Could not check planning progress: ${e.message}`;
+  }
+  renderObjectivePage();
+}
+
+async function startObjectivePlan(objective, indices) {
+  if (objectivePlans.get(objective.id)?.state === "running") return;
+  const existing = objectiveDrafts.get(objective.id) || [];
+  const wanted = indices.filter(i => !existing.some(d => d.criterion_index === i));
+  if (!wanted.length) return;
+  const job = {state:"running", count:wanted.length, elapsed:0, planner:"advisor", messages:[]};
+  objectivePlans.set(objective.id, job); renderObjectivePage();
+  try {
+    const result = await post(`/api/objectives/${objective.id}/plan`, {criteria:wanted});
+    job.id = result.job;
+    if (job.state === "discarded" || discardedPlanJobs.has(job.id)) {
+      discardedPlanJobs.add(job.id); job.state = "discarded";
+      job.error = "Planning results discarded. The advisor may still be finishing; try again later.";
+      renderObjectivePage(); return;
+    }
+    await pollObjectivePlan(objective.id, job);
+  } catch (e) {
+    if (job.state !== "running") return;
+    job.state = "error"; job.error = `Could not start planning: ${e.message}`;
+    renderObjectivePage();
+  }
+}
 
 function objectiveProgress(objective, items) {
   const linked = items.filter(i => i.objective_id === objective.id);
@@ -658,14 +710,9 @@ function renderObjectivePage() {
   if (project) root.append(projectQueue(project, renderObjectivePage));
   const actions = el("div", "library-actions");
   const unplanned = objective.criteria.map((c, i) => i).filter(i => !objective.criteria[i].met && !items.some(t => t.kind === "task" && t.criterion_index === i && objectiveColumn(t) !== "Discarded"));
-  const plan = async indices => {
-    const existing = objectiveDrafts.get(objective.id) || [];
-    const wanted = indices.filter(i => !existing.some(d => d.criterion_index === i));
-    if (!wanted.length) { toast("These criteria already have drafts below."); return; }
-    const result = await api(`/api/objectives/${objective.id}/plan`, {method:"POST", body:JSON.stringify({criteria:wanted}), timeout:180000});
-    objectiveDrafts.set(objective.id, [...existing, ...result.drafts]); renderObjectivePage();
-  };
-  button(actions, "Plan remaining criteria", () => plan(unplanned)).disabled = !unplanned.length;
+  const plan = indices => startObjectivePlan(objective, indices);
+  const planning = objectivePlans.get(objective.id), planningBusy = planning?.state === "running";
+  button(actions, "Plan remaining criteria", () => plan(unplanned)).disabled = planningBusy || !unplanned.length;
   button(actions, "+ Task", async () => {
     await openComposer(); $("cRepo").value = project.repos[0];
     if (!$("cRepo").value) { $("cRepo").value = "__custom"; $("cRepoCustom").hidden = false; $("cRepoCustom").value = project.repos[0]; }
@@ -677,6 +724,17 @@ function renderObjectivePage() {
   });
   button(actions, "Edit objective", () => { selectedObjective = null; $("detail").classList.remove("objective-layout"); return editObjective(project, objective); });
   root.append(actions);
+  if (planning) {
+    const row = el("div", "objective-planning"); row.setAttribute("role", "status");
+    if (planningBusy) {
+      const seconds = Math.floor(planning.elapsed || 0);
+      row.append(el("span", null, `Planning ${planning.count} criteria with ${planning.planner}... ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`));
+      button(row, "Cancel", () => cancelObjectivePlan(objective.id));
+    } else if (planning.state === "discarded") row.append(el("span", "muted", "Planning results discarded."));
+    if (planning.error) row.append(el("p", "err", planning.error));
+    for (const message of planning.messages || []) row.append(el("p", "muted", message));
+    root.append(row);
+  }
   const board = el("div", "objective-board");
   const pendingColumns = el("div", "objective-pending"); board.append(pendingColumns);
   for (const name of ["Backlog", "Ready", "In progress", "In review", "Done", "Discarded"]) {
@@ -719,7 +777,7 @@ function renderObjectivePage() {
     for (const task of items.filter(t => t.kind === "task" && t.criterion_index === index)) {
       button(row, `${task.title || firstLine(task.task)} · ${label(task.status)}`, () => { selected = task.id; selectedWork = null; tab = null; return loadDetail(); });
     }
-    if (unplanned.includes(index)) button(row, "Plan", () => plan([index])); root.append(row);
+    if (unplanned.includes(index)) button(row, "Plan", () => plan([index])).disabled = planningBusy; root.append(row);
   });
   for (const draft of objectiveDrafts.get(objective.id) || []) {
     const form = el("form", "objective-draft"); form.append(el("h4", null, `Draft · criterion ${draft.criterion_index + 1}`));

@@ -10,6 +10,63 @@ PAGE = Path(__file__).resolve().parents[1] / "src" / "nexo" / "ui" / "index.html
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_objective_planning_polling_cancel_and_inline_errors():
+    from nexo.proc import HIDDEN
+    interface = PAGE.with_name("interface.js").read_text(encoding="utf-8")
+    code = "const objectiveDrafts" + interface.split("const objectiveDrafts", 1)[1].split("function objectiveProgress", 1)[0]
+    script = r'''
+const assert = require('node:assert/strict');
+let timers = [], cleared = [], posts = [], gets = [], renders = 0;
+function setTimeout(fn, ms) { timers.push({fn,ms}); return timers.length; }
+function clearTimeout(id) { cleared.push(id); }
+function renderObjectivePage() { renders++; }
+let nextPost = {job:'j'}, nextGet = {state:'running',elapsed:42,count:5,planner:'fake model',messages:[]};
+async function post(url, body) { posts.push({url,body}); return nextPost; }
+async function api(url) { gets.push(url); if(nextGet instanceof Error) throw nextGet; return nextGet; }
+''' + code + r'''
+(async () => {
+  const objective = {id:'o'};
+  await startObjectivePlan(objective, [0,1,2,3,4]);
+  const job = objectivePlans.get('o');
+  assert.equal(posts.length,1); assert.deepEqual(posts[0].body.criteria,[0,1,2,3,4]);
+  assert.equal(job.elapsed,42); assert.equal(job.planner,'fake model');
+  assert.equal(timers[0].ms,2000);
+  await startObjectivePlan(objective,[0]); assert.equal(posts.length,1);
+  nextGet = {state:'done',drafts:[{criterion_index:0,title:'Editable draft'}],messages:[]};
+  await timers[0].fn();
+  assert.equal(objectiveDrafts.get('o')[0].title,'Editable draft');
+  assert.equal(posts.length,1); // No tasks created before acceptance.
+
+  nextPost = {job:'cancel'}; nextGet = {state:'running',elapsed:1};
+  await startObjectivePlan({id:'c'},[1]);
+  const cancelled = objectivePlans.get('c');
+  let resolve;
+  nextGet = new Promise(r => resolve = r);
+  const pending = pollObjectivePlan('c',cancelled);
+  cancelObjectivePlan('c');
+  resolve({state:'done',drafts:[{criterion_index:1}],messages:[]});
+  await pending;
+  assert.equal(cancelled.state,'discarded'); assert.ok(discardedPlanJobs.has('cancel'));
+  assert.equal(objectiveDrafts.has('c'),false); assert.ok(cleared.length);
+  const reads = gets.length;
+  await pollObjectivePlan('c',cancelled); assert.equal(gets.length,reads);
+
+  nextPost = {job:'error'}; nextGet = {state:'error',error:'Advisor unavailable',messages:[]};
+  await startObjectivePlan({id:'e'},[0]);
+  assert.equal(objectivePlans.get('e').error,'Advisor unavailable');
+  nextPost = {job:'network'}; nextGet = new Error('Connection lost');
+  await startObjectivePlan({id:'n'},[0]);
+  assert.match(objectivePlans.get('n').error,/Could not check planning progress: Connection lost/);
+})().catch(e => {console.error(e);process.exitCode=1;});
+'''
+    proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
+    assert proc.returncode == 0, proc.stderr
+    assert 'timeout:180000' not in interface
+    assert 'Planning ${planning.count} criteria with ${planning.planner}' in interface
+    assert 'plan([index])).disabled = planningBusy' in interface
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_objective_order_and_task_spec_below_tabs():
     from nexo.proc import HIDDEN
     html = PAGE.read_text(encoding="utf-8")

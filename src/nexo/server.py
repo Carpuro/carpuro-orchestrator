@@ -13,6 +13,7 @@ import secrets
 import shutil
 import sys
 import threading
+import time
 import traceback
 from datetime import datetime, timezone
 from http import HTTPStatus
@@ -78,6 +79,60 @@ def _refresh_in_background() -> None:
 _active: set[str] = set()
 _active_lock = threading.RLock()
 _restart_pending = False
+
+# Ephemeral planning results: never create tasks until the owner accepts a draft.
+_plan_jobs: dict[str, dict] = {}
+_plan_jobs_lock = threading.RLock()
+PLAN_JOB_TTL = 30 * 60
+
+
+def _expire_plan_jobs() -> None:
+    now = time.monotonic()
+    for job_id, job in list(_plan_jobs.items()):
+        # Keep the reservation while an advisor is running. Cache its result for
+        # 30 minutes after completion so expiry cannot start duplicate calls.
+        if job["state"] != "running" and now - job["finished"] >= PLAN_JOB_TTL:
+            del _plan_jobs[job_id]
+
+
+def _start_plan_job(obj: dict, indices: list[int], repo: str, role: dict) -> str:
+    with _plan_jobs_lock:
+        _expire_plan_jobs()
+        for job_id, job in _plan_jobs.items():
+            if job["objective_id"] == obj["id"] and job["state"] == "running":
+                return job_id
+        job_id = secrets.token_hex(8)
+        job = {"objective_id": obj["id"], "state": "running", "started": time.monotonic(),
+               "drafts": [], "error": "", "messages": [], "count": len(indices),
+               "planner": f"{role['agent']} {role.get('model') or 'default'}"}
+        _plan_jobs[job_id] = job
+
+        def target():
+            try:
+                _ensure_available([role["agent"]])
+                result = planner.plan_criteria(obj, indices, Path(repo), role["agent"],
+                                               role.get("model") or "", role.get("effort") or "")
+                with _plan_jobs_lock:
+                    job.update(result, state="done", finished=time.monotonic())
+                    if not result["drafts"]:
+                        job.update(state="error", error="The advisor returned no valid drafts. Try planning again.")
+            except Exception as exc:
+                with _plan_jobs_lock:
+                    job.update(state="error", error=f"Planning failed: {exc}", finished=time.monotonic())
+
+        threading.Thread(target=target, name=f"objective-plan-{job_id}", daemon=True).start()
+        return job_id
+
+
+def _plan_job(objective_id: str, job_id: str) -> dict | None:
+    with _plan_jobs_lock:
+        _expire_plan_jobs()
+        job = _plan_jobs.get(job_id)
+        if not job or job["objective_id"] != objective_id:
+            return None
+        return {"state": job["state"], "elapsed": round(job.get("finished", time.monotonic()) - job["started"], 1),
+                "drafts": list(job["drafts"]), "error": job["error"], "messages": list(job["messages"]),
+                "count": job["count"], "planner": job["planner"]}
 
 
 def _row(row) -> dict:
@@ -411,6 +466,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, _queue_project(result)) if result else self._error(404, "Project not found")
         if path == "/api/objectives":
             return self._json(200, objectives.all_objectives())
+        planning = re.fullmatch(r"/api/objectives/([0-9a-f]{8})/plan/([0-9a-f]{16})", path)
+        if planning:
+            result = _plan_job(planning.group(1), planning.group(2))
+            return self._json(200, result) if result else self._error(404, "Planning job expired or was not found; plan again")
         objective = re.fullmatch(r"/api/objectives/([0-9a-f]{8})", path)
         if objective:
             result = objectives.get(objective.group(1))
@@ -586,27 +645,8 @@ class Handler(BaseHTTPRequestHandler):
                 repo = body.get("repo") or project["repos"][0]
                 objectives.validate_repo(obj["id"], repo)
                 role = roles.load()["advisor"]
-                _ensure_available([role["agent"]])
-                drafts = []
-                for index in indices:
-                    text = obj["criteria"][index]["text"]
-                    request = (f"Read-only objective planning. Objective: {obj['title']}\nWhy: {obj['why']}\n"
-                               f"Draft exactly one backlog task for criterion: {text}\n"
-                               "Read only the files needed to identify the implementation scope. Do not edit files or run tasks. "
-                               "Return instructions starting with Title: and Size: S or Size: M, then a precise spec, "
-                               "a CONTEXT MANIFEST of exact existing file paths, and Acceptance criteria. "
-                               "Keep scope to this criterion. The owner must accept the draft before it is created.")
-                    # Reuse the read-only instruction drafting harness, but route
-                    # to the configured advisor rather than the planner role.
-                    result = planner.plan(request, Path(repo), role["agent"], role.get("model") or "", role.get("effort") or "")
-                    spec = result.get("instructions", "").strip()
-                    if not spec or "CONTEXT MANIFEST" not in spec:
-                        raise ValueError("Advisor returned no spec with a CONTEXT MANIFEST; try planning again")
-                    title = re.search(r"^\s*(?:#+\s*)?Title:\s*(.+)$", spec, re.M | re.I)
-                    size = re.search(r"\bSize:\s*([SM])\b", spec, re.I)
-                    drafts.append({"criterion_index": index, "title": title.group(1).strip() if title else text,
-                                   "task": spec, "estimate": size.group(1).upper() if size else "M", "acceptance": text})
-                return self._json(200, {"drafts": drafts})
+                job_id = _start_plan_job(obj, indices, repo, role)
+                return self._json(200, {"job": job_id})
             objective = re.fullmatch(r"/api/objectives/([0-9a-f]{8})", path)
             if objective:
                 if not objectives.get(objective.group(1)):
