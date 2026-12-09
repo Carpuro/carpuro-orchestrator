@@ -26,16 +26,39 @@ const root=el('section'), detailTarget=()=>root;
 const detail={id:'t',task:'Full task prompt\nCONTEXT MANIFEST',status:'working',logs:[],options:{}};
 let tab='trail',openLog=null;
 const taskDetailHeader=()=>el('header'),trailView=()=>el('div','trail'),textView=t=>el('pre','log',t);
+const tasks=[{id:'t',group_id:'g',agent:'fake',status:'working'}];
+const logo=()=>el('img'),modelLabel=()=> 'Fake',label=s=>s;
+const attentionNote=()=>el('div','attention'),readinessCard=()=>el('div','readiness');
+const taskRecoveryBox=()=>el('div','task-recovery'),mergeRecoveryBox=()=>el('div','merge-recovery');
+const decisionBox=()=>el('div','decision');
 ''' + sorting + rendering + r'''
 assert.deepEqual(sortedObjectives({id:'p'}).map(o=>o.title),['O1 Reliability','O2 Tokens','O4 Planning','O10 Later']);
 assert.equal(objectiveData[0].title,'O4 Planning');
 renderDetail();
-assert.equal(root.children[0].tag,'header'); assert.equal(root.children[1].cls,'tabs');
+assert.equal(root.children[0].tag,'header'); assert.equal(root.children[1].cls,'actions');
+assert.equal(root.children[2].cls,'tabs'); assert.equal(root.children[3].cls,'trail');
 assert.ok(!root.children.some(n=>n.text===detail.task));
-root.children[1].children.find(n=>n.text==='Spec').onclick();
+root.children[2].children.find(n=>n.text==='Spec').onclick();
 const tabsIndex=root.children.findIndex(n=>n.cls==='tabs');
 const promptIndex=root.children.findIndex(n=>n.cls==='tasktext task-spec');
-assert.ok(promptIndex>tabsIndex); assert.equal(root.children[promptIndex].text,detail.task);
+assert.equal(promptIndex,tabsIndex+1); assert.equal(root.children[promptIndex].text,detail.task);
+for (const [status,expected] of [
+ ['working',['actions','group','note']],
+ ['failed',['actions','group','attention','task-recovery']],
+ ['merge_failed',['actions','group','readiness','note','merge-recovery']],
+ ['awaiting_approval',['actions','group','note','readiness','note','decision']]
+]) {
+ Object.assign(detail,{status,group_id:'g',note:'Status note',attention:true,merge_conflicts:['src/conflict.py']});
+ for (const activeTab of ['trail','spec']) {
+  tab=activeTab; renderDetail();
+  const index=root.children.findIndex(n=>n.cls==='tabs');
+  assert.equal(root.children[0].tag,'header');
+  assert.deepEqual(root.children.slice(1,index).map(n=>n.cls),expected);
+  assert.equal(root.children[index+1].cls,activeTab==='spec'?'tasktext task-spec':'trail');
+  assert.equal(root.children.length,index+2);
+  assert.ok(!root.children.slice(0,index+1).some(n=>n.text===detail.task));
+ }
+}
 '''
     proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
     assert proc.returncode == 0, proc.stderr

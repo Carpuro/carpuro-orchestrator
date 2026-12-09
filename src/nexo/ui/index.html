@@ -1840,16 +1840,6 @@ function renderDetail() {
   box.append(taskDetailHeader(d));
   const reviews = d.logs.filter(l => l.name.startsWith("review-"));
   const checks = d.logs.filter(l => l.name.startsWith("check-"));
-  const tabs = el("div", "tabs");
-  for (const [key, name] of [["spec", "Spec"], ["trail", "Trail"], ["diff", "Diff"], ["review", `Review${reviews.length ? "" : " (none)"}`],
-                             ["checks", `Checks${checks.length ? ` (${checks.length})` : " (none)"}`], ["logs", `Logs (${d.logs.length})`]]) {
-    const b = el("button", "tab" + (tab === key ? " on" : ""), name);
-    b.onclick = () => { tab = key; openLog = null; renderDetail(); };
-    tabs.append(b);
-  }
-  box.append(tabs);
-
-
   const workspaceActions = el("div", "actions");
   const source = el("button", "btn sm", "Open repository in Workspace");
   source.onclick = () => openWorkspaceTarget({ repo: d.repo }); workspaceActions.append(source);
@@ -1887,6 +1877,15 @@ function renderDetail() {
   if (["failed", "error", "no_changes"].includes(d.status) && !d.running) box.append(taskRecoveryBox(d));
   if (d.status === "merge_failed" && !d.running) box.append(mergeRecoveryBox(d));
   if (d.status === "awaiting_approval" && !d.running) box.append(decisionBox(d));
+
+  const tabs = el("div", "tabs");
+  for (const [key, name] of [["spec", "Spec"], ["trail", "Trail"], ["diff", "Diff"], ["review", `Review${reviews.length ? "" : " (none)"}`],
+                             ["checks", `Checks${checks.length ? ` (${checks.length})` : " (none)"}`], ["logs", `Logs (${d.logs.length})`]]) {
+    const b = el("button", "tab" + (tab === key ? " on" : ""), name);
+    b.onclick = () => { tab = key; openLog = null; renderDetail(); };
+    tabs.append(b);
+  }
+  box.append(tabs);
 
   if (tab === "spec") {
     box.append(el("div", "tasktext task-spec", (d.task || "").trim()));
