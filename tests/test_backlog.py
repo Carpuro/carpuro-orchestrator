@@ -274,6 +274,33 @@ def test_quota_skips_candidate_without_blocking_others(backlog_env, fake_runner,
     assert store.get(a)["status"] == "ready"
 
 
+@pytest.mark.parametrize("role", ["worker", "reviewer"])
+def test_queue_uses_each_model_pool(backlog_env, fake_runner, monkeypatch, role):
+    from datetime import datetime, timezone
+    from nexo import usage
+
+    monkeypatch.setattr(usage, "_now", lambda: datetime(2026, 12, 8, 18, tzinfo=timezone.utc))
+    monkeypatch.setattr(usage, "_local_hhmm", lambda iso: "20:18")
+    monkeypatch.setitem(usage.READERS, "antigravity", lambda: {"windows": [
+        {"name": "Gemini 5-hour", "used": 3, "resets_at": "2026-12-08T23:00:00+00:00"},
+        {"name": "Claude/GPT 5-hour", "used": 82, "resets_at": "2026-12-09T02:18:00+00:00"},
+    ]})
+    ids = []
+    for model in ("claude-sonnet-5-5-medium", "gemini-4-neon-low"):
+        task_id = graph.create("Task", backlog_env["repos"][0], "antigravity", "antigravity",
+                               model=model if role == "worker" else "gemini-4-neon-low",
+                               reviewer_model=model if role == "reviewer" else "gemini-4-neon-low",
+                               backlog=True, priority=len(ids))
+        store.update(task_id, status="ready")
+        ids.append(task_id)
+    reason = "waiting: Antigravity Claude/GPT pool in reserve until 20:18"
+    assert server._row(store.get(ids[0]))["queue_waiting"] == reason
+    assert server._queue_project(backlog_env)["queue_next"]["queue_waiting"] == reason
+    assert server._row(store.get(ids[1]))["queue_waiting"] == ""
+    assert server._queue_tick() == [ids[1]]
+    assert store.get(ids[0])["status"] == "ready"
+
+
 def test_manifest_claims_touched_and_unknown(backlog_env, monkeypatch):
     a = item(backlog_env, "No manifest")
     assert server._row(store.get(a))["files_unknown"]

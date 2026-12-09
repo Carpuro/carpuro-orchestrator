@@ -28,7 +28,7 @@ from langgraph.types import Command, interrupt
 
 from . import agents, availability, config, connections, context, gitops, store, trail, usage
 from .proc import HIDDEN
-from . import runtime, settings
+from . import roles, runtime, settings
 
 DEFAULT_MAX_ROUNDS = 3
 DEFAULT_TIMEOUT_MIN = 30
@@ -187,16 +187,24 @@ def work(state: TaskState) -> TaskState:
     )
     availability.note_run(state["agent"], result.exit_code, result.output)
     if result.exit_code != 0 and usage.LIMIT_ERROR.search(result.output) and usage.policy()["fallback"]:
-        fallback = usage.pick_fallback(state["agent"], [a for a in agents.names() if a != state["agent"]])
+        # Use an explicit Antigravity worker profile for both quota selection and
+        # execution. Without one, its CLI default is unknown: check all pools.
+        worker_profile = roles.load()["worker"]
+        agy_model = worker_profile.get("model") if worker_profile["agent"] == "antigravity" else None
+        fallback = usage.pick_fallback(state["agent"], [a for a in agents.names() if a != state["agent"]],
+                                       model=agy_model)
         if fallback:
             note = (f"{agents.DISPLAY_NAMES.get(state['agent'], state['agent'])} hit its usage limit in round {round_}; "
                     f"re-ran the round on {agents.DISPLAY_NAMES.get(fallback, fallback)}.")
             retry_opts = {"permission": _opt(state, "permission", "edit")}
+            fallback_model = agy_model if fallback == "antigravity" else None
+            if fallback_model:
+                retry_opts["model"] = fallback_model
             effort = _opt(state, "effort")
             if effort in agents.get(fallback).efforts:
                 retry_opts["effort"] = effort
             fallback_opts = {**state.get("opts", {}), "effort": retry_opts.get("effort")}
-            store.update(state["task_id"], agent=fallback, model=None, note=note,
+            store.update(state["task_id"], agent=fallback, model=fallback_model, note=note,
                          options=json.dumps(fallback_opts))
             retry = agents.run(
                 agents.get(fallback), "worker", prompt, Path(state["worktree"]),
@@ -212,7 +220,7 @@ def work(state: TaskState) -> TaskState:
             return {"round": round_, "worker_exit": retry.exit_code, "worker_seconds": seconds,
                     "worker_summary": retry.output.strip(),
                     "login_error": retry.exit_code != 0 and bool(availability.AUTH_ERROR.search(retry.output)),
-                    "agent": fallback, "model": None,
+                    "agent": fallback, "model": fallback_model,
                     "opts": fallback_opts, "round_base": round_base}
     login_error = result.exit_code != 0 and bool(availability.AUTH_ERROR.search(result.output))
     seconds = state.get("worker_seconds", 0.0) + (time.monotonic() - started)
