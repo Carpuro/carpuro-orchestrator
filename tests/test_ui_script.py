@@ -56,6 +56,74 @@ assert.equal(objectivePalette({id:'stable',title:'Untitled'}),objectivePalette({
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_project_lifecycle_controls_and_visible_queue_state():
+    from nexo.proc import HIDDEN
+    interface = PAGE.with_name("interface.js").read_text(encoding="utf-8")
+    settings = "function editProject(" + interface.split("function editProject(", 1)[1].split("async function editObjective", 1)[0]
+    board = "function projectQueue(" + interface.split("function projectQueue(", 1)[1].split("function openWorkItem", 1)[0]
+    script = r'''
+const assert=require('node:assert/strict');
+function el(tag,cls,text) { return {tag,cls,textContent:text || '',children:[],style:{},
+ classList:{add(){},remove(){}},setAttribute(k,v){this[k]=v;},
+ append(...x){this.children.push(...x);},replaceChildren(...x){this.children=x;}}; }
+function walk(n){return typeof n==='object' ? [n,...n.children.flatMap(walk)] : [];}
+function texts(n){return walk(n).map(n=>n.textContent).join(' ');}
+const root=el('div'), detailBox=el('div'); const $=id=>id==='workBoard'?root:detailBox;
+let selectedObjective, selected, selectedWork, detail, listMode='current';
+const p={id:'p',name:'Old project',repos:['/old'],check_cmd:'',archived:false,queue_enabled:false,queue_ready_count:2};
+const projectData=[p], objectiveData=[{id:'o',project_id:'p',title:'Hidden objective',progress:{done:0,total:1,ratio:0}}];
+const tasks=[{id:'t',repo:'/old',status:'ready'}], workItems=[], historyWork=[];
+const collapsedProjects=new Set(['p']); let workSummary=null, requests=[], failDelete=false;
+const sameRepo=(a,b)=>a===b, taskClosed=t=>t.status==='merged', needsAttention=()=>false;
+const pendingTask=t=>t.status==='ready', priorityOrder=()=>0, sortedObjectives=p=>objectiveData.filter(o=>o.project_id===p.id);
+const prefSet=()=>{}, colorObjective=()=>{}, openRecoverySettings=()=>{}, loadHistory=async()=>{}, repoName=x=>x, toast=()=>{};
+const openObjective=()=>{}, backlogRow=t=>el('div',null,t.id), taskRow=backlogRow;
+const workRow=backlogRow, historyRow=backlogRow;
+async function loadObjectiveData(){}
+async function post(url,body){requests.push({url,body});
+ if(url.endsWith('/delete') && failDelete) throw new Error('Cannot delete project: 2 open tasks items. Archive project instead.');
+ if(url.endsWith('/queue')) Object.assign(p,body);
+ if(url.endsWith('/restore')) p.archived=false;
+ return p;
+}
+''' + settings + board + r'''
+(async()=>{
+ renderLevels(); // State remains visible even with the project collapsed.
+ assert.match(texts(root),/Queue OFF/); assert.match(texts(root),/Queue is off: 2 ready tasks waiting/);
+ const off=walk(root).find(n=>n.textContent==='Queue OFF'); assert.match(off.cls,/s-idle/);
+ await walk(root).find(n=>n.textContent==='Turn on').onclick();
+ assert.equal(requests[0].body.queue_enabled,true); assert.match(texts(root),/Queue ON/);
+ assert.match(walk(root).find(n=>n.textContent==='Queue ON').cls,/s-ok/);
+ assert.doesNotMatch(texts(root),/ready tasks waiting/);
+ p.queue_running=2; p.max_parallel=2;
+ p.queue_next={title:'Next task',may_conflict:[{title:'Running task',files:['src/nexo/server.py']}]};
+ renderLevels();
+ assert.match(texts(root),/Running 2\/2 · next: Next task \(waiting: shares server.py with Running task\)/);
+ const parallel=walk(root).find(n=>n['aria-label']==='Maximum parallel tasks');
+ parallel.value='4'; await parallel.onchange();
+ assert.equal(requests.at(-1).body.max_parallel,4);
+ p.queue_next.queue_waiting='waiting: Codex quota'; renderLevels();
+ assert.match(texts(root),/waiting: Codex quota/);
+ p.archived=true; collapsedProjects.clear(); renderLevels();
+ assert.doesNotMatch(texts(root),/Old project|Hidden objective/);
+ listMode='history'; renderLevels();
+ assert.match(texts(root),/Archived projects/); assert.match(texts(root),/Hidden objective/);
+ await walk(root).find(n=>n.textContent==='Restore project').onclick();
+ assert.equal(p.archived,false); assert.ok(requests.some(r=>r.url.endsWith('/restore')));
+ editProject(p); requests=[];
+ const remove=walk(detailBox).find(n=>n.textContent==='Delete project');
+ remove.onclick(); assert.equal(requests.length,0); assert.equal(remove.textContent,'Delete Old project?');
+ failDelete=true; await remove.onclick();
+ assert.equal(requests[0].body.confirm_name,'Old project'); assert.match(texts(detailBox),/Archive project instead/);
+ assert.equal(walk(detailBox).find(n=>n.textContent==='Archive project').disabled,false);
+ failDelete=false; await remove.onclick(); assert.match(texts(detailBox),/Task history and repository files were kept/);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+'''
+    result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_objective_planning_polling_cancel_and_inline_errors():
     from nexo.proc import HIDDEN
     interface = PAGE.with_name("interface.js").read_text(encoding="utf-8")
@@ -181,6 +249,9 @@ const checking=stepState({status:'checking',rounds:1,options:{max_rounds:2}});
 assert.deepEqual(checking.steps.map(s=>s.state),['done','done','current','pending','pending','pending']);
 assert.equal(checking.steps[2].detail,'round 1/2');
 assert.equal(checking.steps[2].tab,null);
+const running=stepState({status:'working (round 1)',running:true,current_round_seconds:84.9,rounds:1,options:{max_rounds:2}});
+assert.equal(running.current,'Work'); assert.equal(running.steps[0].state,'current');
+assert.equal(running.steps[0].detail,'1:24 · round 1/2');
 const failedChecks=stepState({status:'awaiting_approval',check_status:'failed',logs:[
  {name:'check-1.log',text:'2 failed, 287 passed'}, {name:'check-2.log',text:'1 failed, 288 passed'}]});
 assert.equal(failedChecks.steps[2].state,'failed');
@@ -213,6 +284,7 @@ def test_objective_board_keeps_task_detail_inline_and_drafts_unstarted():
     html = PAGE.read_text(encoding="utf-8")
     interface = PAGE.with_name("interface.js").read_text(encoding="utf-8")
     workspace = "let selectedObjective" + interface.split("let selectedObjective", 1)[1].split("const repoName", 1)[0]
+    workspace += "function appendQueuePlan(" + interface.split("function appendQueuePlan(", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
     header = "function stepState(task)" + html.split("function stepState(task)", 1)[1].split("function renderDetail()", 1)[0]
     work_panel = "function renderWorkPanel(item)" + interface.split("function renderWorkPanel(item)", 1)[1].split("// ---------------------------------------------------------------- worker review", 1)[0]
     work_summary = "function briefSummary(item)" + interface.split("function briefSummary(item)", 1)[1].split("async function requestSummary", 1)[0]
@@ -230,6 +302,7 @@ const NAMES={fake:'Fake'}, firstLine=s=>s.split('\n')[0], label=s=>s, statusClas
 const logo=()=>el('img'), pendingTask=t=>['ready','backlog'].includes(t.status), repoName=()=> 'Demo', sameRepo=(a,b)=>a===b;
 const dur=n=>n+'s', modelLabel=m=>m || 'default'; let selected=null,selectedWork=null,detail=null,tab=null,openLog=null,loads=0,posts=[];
 const projectData=[{id:'p',name:'Project',repos:['/repo'],queue_enabled:false}];
+const usageData={agents:{fake:{windows:[{used:42},{used:null}]}}};
 const objectiveData=[{id:'o',project_id:'p',title:'Objective',why:'Purpose',criteria:[{text:'Works',met:false}],
  tasks:[{id:'a',title:'First',task:'Spec',status:'backlog',criterion_index:0},{id:'b',title:'Second',task:'Other',status:'ready'}],work:[]}];
 const tasks=[],workItems=[],historyWork=[];
@@ -257,17 +330,22 @@ async function api(){return {drafts:[{criterion_index:0,title:'Draft',task:'CONT
  assert.equal(posts.at(-1).url,'/api/tasks'); assert.equal(posts.at(-1).body.backlog,true);
  assert.equal(posts.at(-1).body.criterion_index,0); assert.deepEqual(posts.at(-1).body.acceptance,['Works']);
  const head=taskDetailHeader({id:'a',title:'First',repo:'/repo',base:'main',branch:'feature',agent:'fake',
-  status:'working',check_status:'failed',rounds:2,running:true,options:{max_rounds:3},
+  status:'working',check_status:'failed',rounds:2,running:true,current_round_seconds:84,options:{max_rounds:3},
+  live_changes:{files:['feature.js'],added:3,removed:1},objective:{id:'o',title:'Objective'},
   logs:[{name:'check-1.log',text:'FAILED test_feature - 1 failed, 288 passed'}],created_at:new Date().toISOString()});
  const text=walk(head).map(n=>n.text).join(' ');
  assert.match(text,/round 2\/3/); assert.match(text,/Fake is fixing it in round 2/);
  assert.match(text,/FAILED test_feature/); assert.match(text,/Details/);
+ assert.match(text,/WORKER/); assert.match(text,/REVIEWER/); assert.ok(!text.includes('→'));
+ assert.match(text,/42%/); assert.match(text,/1 · \+3\/−1/); assert.match(text,/84s/);
+ assert.ok(walk(head).some(n=>n.tag==='a' && n.text==='Objective'));
+ assert.ok(walk(head).some(n=>n.cls==='task-copy' && n['aria-label']==='Copy task ID'));
  const stepper=walk(head).find(n=>n.cls==='task-steps');
  assert.equal(stepper.children.length,6);
  assert.ok(!walk(stepper).some(n=>n.tag==='button'));
  const current=stepper.children[0];
  assert.equal(current['aria-current'],'step');
- assert.ok(walk(current).some(n=>n.cls==='step-status' && n.text==='round 2/3'));
+ assert.ok(walk(current).some(n=>n.cls==='step-status' && n.text==='1:24 · round 2/3'));
  const failedStep=stepper.children[2];
  assert.equal(failedStep.cls,'step failed');
  assert.ok(walk(failedStep).some(n=>n.cls==='step-circle' && n.text==='×'));

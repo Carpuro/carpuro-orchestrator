@@ -379,8 +379,9 @@
   .list-toggle { margin: var(--space-1); padding: var(--space-1) var(--space-1); }
   .level-bar { flex-wrap: wrap; }
   .project-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); margin: var(--space-1) 0; }
-  .project-queue { display: flex; align-items: center; gap: var(--space-1); font-size: 11px; padding: var(--space-1) 0; min-width: 0; }
-  .project-queue input { width: 24px; flex: none; accent-color: var(--accent); }
+  .project-queue { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-size: 11px; padding: var(--space-2); min-width: 0; }
+  .project-queue input { width: 24px; flex: none; accent-color: var(--ok); }
+  .project-queue .queue-waiting { white-space: normal; overflow: visible; }
   .project-queue span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .objective-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-1) var(--space-2); width: 100%; padding: var(--space-2) var(--space-2); border: 0; border-radius: 0; background: transparent; color: var(--ink); text-align: left; font: inherit; font-size: 13px; cursor: pointer; }
   .objective-row:hover { background: var(--panel-2); }
@@ -435,18 +436,24 @@
   .task-header { border: 1px solid var(--line); border-radius: var(--radius-2); padding: var(--space-4); margin-bottom: var(--space-4); background: var(--panel); box-shadow: var(--shadow-card); }
   .task-header h2 { font-size: 21px; line-height: 1.3; margin: var(--space-3) 0 var(--space-4); overflow-wrap: anywhere; }
   .task-breadcrumb { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1); color: var(--ink-3); font-size: 12px; }
-  .task-steps { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); list-style: none; padding: 0; margin: 0; font-size: 11px; }
-  .step { position: relative; min-width: 0; color: var(--ink-3); text-align: center; }
+  .task-breadcrumb a { color: inherit; text-decoration: none; }
+  .task-breadcrumb a:hover { text-decoration: underline; }
+  .task-copy { border: 0; background: transparent; color: inherit; padding: 2px 4px; cursor: pointer; font-size: 14px; }
+  .task-people { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-6); margin-top: var(--space-4); font-size: 12px; }
+  .task-person { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  .task-person small { color: var(--ink-3); font-size: 10px; letter-spacing: .06em; }
+  .task-steps { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); width: 100%; max-width: 640px; list-style: none; padding: 0; margin: 0; font-size: 11px; }
+  .task-steps .step { display: block; position: relative; min-width: 0; padding: 0; margin: 0; border-radius: 0; background: transparent; color: var(--ink-3); text-align: center; }
   .step:not(:last-child)::after { content: ""; position: absolute; top: 8px; left: calc(50% + 9px); width: calc(100% - 18px); height: 2px; background: var(--line); }
-  .step.done::after { background: var(--ok); }
-  .step-circle { display: flex; align-items: center; justify-content: center; width: 18px; height: 18px; box-sizing: border-box; margin: 0 auto var(--space-1); border: 2px solid var(--ink-3); border-radius: 50%; font-size: 12px; line-height: 1; }
-  .step-label { display: block; font-size: clamp(10px, 2.8cqi, 11px); white-space: nowrap; }
-  .step-status { display: block; margin-top: var(--space-1); font-size: 10px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .step.current { color: var(--accent-text); font-weight: 700; }
-  .step.current .step-circle { border-color: var(--accent); animation: step-pulse 2s ease-in-out infinite; }
-  .step.done { color: var(--ok); }
+  .step.done::after { background: var(--accent); }
+  .task-steps .step-circle { display: flex; align-items: center; justify-content: center; width: 18px; height: 18px; box-sizing: border-box; margin: 0 auto var(--space-1); border: 2px solid var(--ink-3); border-radius: 50%; font-size: 12px; line-height: 1; color: inherit; }
+  .task-steps .step-label { display: block; font-size: clamp(10px, 2.8cqi, 11px); white-space: nowrap; color: inherit; }
+  .task-steps .step-status { display: block; margin-top: var(--space-1); font-size: 10px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: inherit; }
+  .task-steps .step.current { color: var(--accent-text); font-weight: 700; }
+  .step.current .step-circle { color: var(--solid-ink); background: var(--accent); border-color: var(--accent); animation: step-pulse 2s ease-in-out infinite; }
+  .task-steps .step.done { color: var(--ok); }
   .step.done .step-circle { color: var(--solid-ink); background: var(--green-9); border-color: var(--ok); }
-  .step.failed { color: var(--bad); }
+  .task-steps .step.failed { color: var(--bad); }
   .step.failed .step-circle { border-color: var(--bad); }
   .step-output { display: block; color: inherit; text-decoration: none; }
   .step-output:hover .step-label { text-decoration: underline; }
@@ -643,9 +650,9 @@
   .role { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-2); padding: var(--space-3) var(--space-4); }
   .role h3 { margin: 0; font-size: 15px; display: flex; gap: var(--space-2); align-items: center; }
   .role .why { color: var(--ink-3); font-size: 12px; margin: 2px 0 var(--space-2); }
-  .current { display: flex; gap: var(--space-2); align-items: center; padding: var(--space-2) var(--space-2); border-radius: var(--radius-2); background: var(--panel-2); margin-bottom: var(--space-2); }
-  .current b { display: block; font-size: 13px; }
-  .current span { font-size: 12px; color: var(--ink-3); }
+  .role .current { display: flex; gap: var(--space-2); align-items: center; padding: var(--space-2) var(--space-2); border-radius: var(--radius-2); background: var(--panel-2); margin-bottom: var(--space-2); }
+  .role .current b { display: block; font-size: 13px; }
+  .role .current span { font-size: 12px; color: var(--ink-3); }
   table.rank { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   table.rank th { text-align: left; color: var(--ink-3); font-weight: 600; padding: var(--space-1) var(--space-1); border-bottom: 1px solid var(--line); }
   table.rank td { padding: var(--space-1); border-bottom: 1px solid var(--line); vertical-align: middle; }
@@ -1767,6 +1774,8 @@ function stepState(task) {
     else if (["failed", "error"].includes(task.status)) failed = nodeSteps[task.pending_node] ?? current;
   }
   const round = task.rounds || 1, maxRounds = task.options?.max_rounds || 3;
+  const seconds = task.current_round_seconds;
+  const elapsed = task.running && Number.isFinite(seconds) ? `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")} · ` : "";
   const checkOutput = (task.logs || []).filter(l => l.name.startsWith("check-")).at(-1)?.text || "";
   const failures = checkOutput.match(/(\d+) failed/), passed = checkOutput.match(/(\d+) passed/);
   const reason = failed === 2 ? (failures ? `${failures[1]}${passed ? " of " + (+failures[1] + +passed[1]) : ""} failed` : "Checks failed") :
@@ -1774,7 +1783,7 @@ function stepState(task) {
   return {current:names[current], failed:failed == null ? null : names[failed],
     round:task.rounds || 1, maxRounds:task.options?.max_rounds || 3,
     steps:names.map((name, index) => ({name,
-      detail:index === failed ? reason : index === current && task.status !== "merged" ? `round ${round}/${maxRounds}` : "",
+      detail:index === failed ? reason : index === current && task.status !== "merged" ? `${elapsed}round ${round}/${maxRounds}` : "",
       tab:index === failed ? (index === 2 ? "checks" : "review") : null,
       state:index === failed ? "failed" :
       task.status === "merged" || index < current ? "done" : index === current ? "current" : "pending"}))};
@@ -1787,11 +1796,11 @@ function taskDetailHeader(d) {
   const crumb = el("div", "task-breadcrumb");
   crumb.append(el("span", null, project?.name || repoName(d.repo)), " › ");
   if (d.objective) {
-    const objective = el("button", "btn sm ghost", d.objective.title);
-    objective.onclick = () => openObjective(d.objective.id); crumb.append(objective, " › ");
+    const objective = el("a", null, d.objective.title); objective.href = "#tasks";
+    objective.onclick = event => { event.preventDefault(); openObjective(d.objective.id); }; crumb.append(objective, " › ");
   } else crumb.append("Unplanned › ");
   crumb.append(el("span", "mono", d.id));
-  const copy = el("button", "btn sm ghost", "Copy ID");
+  const copy = el("button", "task-copy", "⧉"); copy.title = "Copy task ID"; copy.setAttribute("aria-label", "Copy task ID");
   copy.onclick = async () => { try { await navigator.clipboard.writeText(d.id); toast("Task ID copied"); } catch (e) { toast("Copy unavailable: " + e.message); } };
   crumb.append(copy); header.append(crumb, el("h2", null, d.title || firstLine(d.task)));
   const steps = el("ol", "task-steps"); steps.setAttribute("aria-label", "Task progress");
@@ -1831,21 +1840,27 @@ function taskDetailHeader(d) {
     const output = el("button", "btn sm", "View output"); output.onclick = () => { tab = d.check_status === "failed" ? "checks" : "review"; openLog = null; renderDetail(); detailTarget().querySelector(".tabs")?.scrollIntoView({block:"nearest"}); };
     alert.append(output); header.append(alert);
   }
-  const pair = el("div", "meta");
-  if (d.agent) pair.append(logo(d.agent, "sm"), `${NAMES[d.agent] || d.agent} · ${modelLabel(d.model)}${o.effort ? " / " + o.effort : ""}`);
-  pair.append(" → ");
-  if (d.reviewer) pair.append(logo(d.reviewer, "sm"), `${NAMES[d.reviewer] || d.reviewer} · ${modelLabel(d.reviewer_model)}`); else pair.append("No reviewer");
+  const pair = el("div", "task-people");
+  const worker = el("span", "task-person"), reviewer = el("span", "task-person");
+  worker.append(el("small", null, "WORKER")); reviewer.append(el("small", null, "REVIEWER"));
+  if (d.agent) worker.append(logo(d.agent, "sm"), `${NAMES[d.agent] || d.agent} · ${modelLabel(d.model)}${o.effort ? " / " + o.effort : ""}`);
+  if (d.reviewer) reviewer.append(logo(d.reviewer, "sm"), `${NAMES[d.reviewer] || d.reviewer} · ${modelLabel(d.reviewer_model || o.reviewer_model)}`); else reviewer.append("No reviewer");
+  pair.append(worker, reviewer);
   header.append(pair);
   const metrics = el("div", "task-metrics");
   const metric = (name, value) => { const node = el("div"); node.append(el("b", null, value), el("small", null, name)); metrics.append(node); };
-  metric("Worker time", d.worker_seconds != null ? dur(d.worker_seconds) : "—");
+  const workerTime = d.current_round_seconds ?? d.worker_seconds;
+  metric(d.current_round_seconds != null ? "Worker time · current round" : "Worker time", workerTime != null ? (dur(workerTime) || "0 s") : "—");
   const end = d.running ? Date.now() : Date.parse(d.updated_at);
   const elapsed = (end - Date.parse(d.created_at)) / 1000;
   metric("Total time", Number.isFinite(elapsed) ? dur(Math.max(0, elapsed)) : "—");
   const stat = d.diff_stat || "", fileCount = stat.match(/(\d+) files? changed/), added = stat.match(/(\d+) insertions?/), removed = stat.match(/(\d+) deletions?/);
-  metric("Files / lines", fileCount ? `${fileCount[1]} · +${added?.[1] || 0}/−${removed?.[1] || 0}` : "—");
+  metric("Files / lines", d.live_changes ? `${d.live_changes.files.length} · +${d.live_changes.added}/−${d.live_changes.removed}` : fileCount ? `${fileCount[1]} · +${added?.[1] || 0}/−${removed?.[1] || 0}` : "—");
   if (d.tokens != null) metric("Tokens", String(d.tokens));
-  else if (d.quota_percent != null) metric("Quota used", `${d.quota_percent}%`);
+  const windows = (typeof usageData !== "undefined" && usageData?.agents?.[d.agent]?.windows) || [];
+  const knownUsage = windows.map(w => w.used).filter(n => typeof n === "number" && Number.isFinite(n));
+  const quota = d.quota_percent ?? (knownUsage.length ? Math.max(...knownUsage) : null);
+  if (quota != null) metric("Quota used", `${quota}%`);
   header.append(metrics);
   const more = el("details", "task-details"), body = el("div"); more.append(el("summary", null, "Details"));
   for (const [name, value] of [["Repository", d.repo], ["Branch", `${d.base} ← ${d.branch}`], ["Check command", o.check_cmd || "Not configured"], ["Permissions", o.permission === "auto" ? "Edit files and run commands" : "Edit files only"]]) {
