@@ -454,8 +454,8 @@ async function loadWorkBoard() {
 // docs/objectives.md). "Current" shows what is open (agent work and unfinished tasks);
 // "History" shows what was closed (merged, abandoned, rejected, no changes, failed).
 const CLOSED_TASK = new Set(["merged", "rejected", "cancelled"]);
-// failed / error / merge_failed / no_changes stay in Current, in "Needs attention" (shown first).
-const ATTENTION_TASK = new Set(["failed", "error", "merge_failed", "no_changes"]);
+// Errors, empty outcomes and interrupted tasks stay in Current, in "Needs attention" (shown first).
+const ATTENTION_TASK = new Set(["failed", "error", "merge_failed", "no_changes", "interrupted"]);
 const needsAttention = (t) => ATTENTION_TASK.has(t.status) && !t.running;
 const prefGet = (k, d) => { try { return localStorage.getItem(k) || d; } catch (e) { return d; } };
 const prefSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* private window */ } };

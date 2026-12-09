@@ -8,6 +8,7 @@ websites open in the browser cannot start agents (CSRF / DNS rebinding).
 from __future__ import annotations
 
 import json
+import logging
 import re
 import secrets
 import shutil
@@ -87,6 +88,7 @@ _restart_pending = False
 _background_lock = threading.Lock()
 _queue_thread: threading.Thread | None = None
 _queue_stop: threading.Event | None = None
+_recovered_startup = False
 
 # Ephemeral planning results: never create tasks until the owner accepts a draft.
 _plan_jobs: dict[str, dict] = {}
@@ -160,7 +162,7 @@ def _row(row) -> dict:
     return data
 
 
-ATTENTION_STATUSES = ("failed", "error", "merge_failed", "no_changes")
+ATTENTION_STATUSES = ("failed", "error", "merge_failed", "no_changes", "interrupted")
 
 
 def pending_approve_path() -> Path:
@@ -378,10 +380,40 @@ def _queue_runner(stop: threading.Event) -> None:
             traceback.print_exc()
 
 
+def _recover_orphans() -> None:
+    """Continue saved orchestration steps without silently replaying a worker."""
+    for row in store.all_tasks(-1):
+        status, task_id = row["status"], row["id"]
+        if (status not in ("queued", "preparing", "committing", "checking", "reviewing", "merging")
+                and not status.startswith(("working", "auto-resolving"))):
+            continue
+        try:
+            with _active_lock:
+                if task_id in _active:
+                    continue
+                node = graph.pending_node(task_id)
+                if node is None or node == "work":
+                    note = ("Nexo restarted during the worker round. Resume starts a new round in the same worktree."
+                            if node == "work" else "Nexo restarted without a resumable checkpoint. Resume starts a new round in the same worktree.")
+                    store.update(task_id, status="interrupted", note=note)
+                    trail.safe_add(f"task:{task_id}", "orchestrator", "interrupted", "Task interrupted by restart", note,
+                                   {"node": node, "round": row["rounds"] or 0})
+                    logging.getLogger(__name__).info("Startup recovery: task %s interrupted (%s)", task_id, node)
+                    continue
+                _in_background(task_id, graph.resume_step, task_id, True)
+        except Exception:
+            # A damaged checkpoint must not prevent recovery of the other tasks
+            # or stop the queue runner from starting.
+            logging.getLogger(__name__).exception("Startup recovery failed for task %s", task_id)
+
+
 def start_background(httpd: Server) -> threading.Event:
-    """Start pending approvals and one queue runner for this process."""
-    global _queue_thread, _queue_stop
+    """Recover orphan tasks once, then start pending approvals and the queue."""
+    global _queue_thread, _queue_stop, _recovered_startup
     with _background_lock:
+        if not _recovered_startup:
+            _recover_orphans()
+            _recovered_startup = True
         if _queue_thread is None or not _queue_thread.is_alive():
             run_pending_approve()
             _queue_stop = threading.Event()

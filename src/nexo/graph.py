@@ -13,6 +13,7 @@ resumed later from the CLI or the dashboard.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -740,6 +741,7 @@ def execute(task_id: str) -> None:
 
 # Status shown while a resumed node runs, keyed by the pending graph node.
 STEP_STATUS = {"prepare": "preparing", "work": "working", "commit": "committing", "checks": "checking",
+               "approval": "awaiting_approval",
                "review": "reviewing", "gate": "reviewing", "merge": "merging", "finish_empty": "checking",
                "auto_conflict": "working", "check_feedback": "working", "review_feedback": "working",
                "set_feedback": "working"}
@@ -764,7 +766,9 @@ def explain_error(note: str | None, status: str = "error") -> dict:
     """Map a raw error to {text, action, detail}: plain language plus a suggested action."""
     raw = (note or "").strip()
     low = raw.lower()
-    if "winerror 206" in low or "too long" in low:
+    if status == "interrupted":
+        text, action = "Nexo restarted while this task was running", "Resume a new round in the same worktree, or discard"
+    elif "winerror 206" in low or "too long" in low:
         text, action = "The prompt was too long for the command line", "Resume (fixed in Nexo)"
     elif "usage limit" in low or "rate limit" in low or "quota" in low or "limit reached" in low:
         found = re.search(r"(?:reset[s]?|until|retry)(?: at| in| after|:)?\s+([^\n.;]{1,40})", raw, re.I)
@@ -801,8 +805,8 @@ def check_decision(task_id: str, action: str) -> sqlite3.Row:
             raise ValueError("Nothing to resume: the checkpoint has no pending step")
         return row
     if action in ("retry", "discard"):
-        if row["status"] not in ("failed", "error", "no_changes"):
-            raise ValueError("Retry/discard requires a failed, error or no_changes task")
+        if row["status"] not in ("failed", "error", "no_changes", "interrupted"):
+            raise ValueError("Retry/discard requires a failed, error, no_changes or interrupted task")
         return row
     if action in ("rebase", "resolve"):
         if row["status"] != "merge_failed":
@@ -821,7 +825,7 @@ def check_decision(task_id: str, action: str) -> sqlite3.Row:
 def retry(task_id: str, feedback: str = "", agent: str | None = None, model: str | None = None) -> None:
     """Continue the saved branch and checkpoint, including pre-checkpoint failures."""
     row = store.get(task_id)
-    if not row or row["status"] not in ("failed", "error", "no_changes", "retrying"):
+    if not row or row["status"] not in ("failed", "error", "no_changes", "interrupted", "retrying"):
         raise ValueError("Task is not available for retry")
     agent = agent or row["agent"]
     agents.get(agent)
@@ -864,7 +868,7 @@ def retry(task_id: str, feedback: str = "", agent: str | None = None, model: str
         saver.conn.close()
 
 
-def resume_step(task_id: str) -> None:
+def resume_step(task_id: str, startup: bool = False) -> None:
     """Re-run only the node a crashed task stopped at, then continue the graph."""
     saver = _saver()
     try:
@@ -874,7 +878,10 @@ def resume_step(task_id: str) -> None:
         if node not in STEP_STATUS:
             raise ValueError("Nothing to resume: the checkpoint has no pending step")
         store.update(task_id, status=STEP_STATUS[node], finished_at=None, note=None)
-        trail.safe_add(f"task:{task_id}", "owner", "decision", f"Owner: resume ({node})",
+        if startup:
+            logging.getLogger(__name__).info("Startup recovery: resuming task %s at %s", task_id, node)
+        trail.safe_add(f"task:{task_id}", "orchestrator" if startup else "owner", "resumed" if startup else "decision",
+                       f"Resumed after restart ({node})" if startup else f"Owner: resume ({node})",
                        data={"action": "resume_step", "node": node})
         graph.invoke(None, _thread(task_id))
     except Exception as exc:
