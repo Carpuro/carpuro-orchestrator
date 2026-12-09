@@ -61,20 +61,35 @@ def predicted(row) -> list[str]:
     return sorted({f.replace("\\", "/").rstrip(".,;") for f in files})
 
 
-def plan(row, rows) -> dict:
+def files_unknown(row, files) -> bool:
+    # Claims and observed edits cannot establish the scope of an unmanifested task.
+    return not files or not re.search(r"(?im)^\s*(?:#+\s*)?CONTEXT MANIFEST\b", row["task"])
+
+
+def plan(row, rows, *, active_ids=()) -> dict:
     files = predicted(row)
+    unknown = files_unknown(row, files)
     overlaps = []
     for other in rows:
-        if (other["id"] == row["id"] or other["status"] not in BUSY
+        if (other["id"] == row["id"] or (other["status"] not in BUSY and other["id"] not in active_ids)
                 or projects.repo_key(other["repo"]) != projects.repo_key(row["repo"])):
             continue
         other_files = predicted(other)
         shared = sorted({a for a in files for b in other_files if coord._overlaps(a, b)})
-        if shared:
-            overlaps.append({"id": other["id"], "title": title(other), "files": shared})
-    unknown = not files or not re.search(r"(?im)^\s*(?:#+\s*)?CONTEXT MANIFEST\b", row["task"])
+        other_unknown = files_unknown(other, other_files)
+        if shared or unknown or other_unknown:
+            overlaps.append({"id": other["id"], "title": title(other), "files": shared,
+                             "files_unknown": bool(unknown or other_unknown)})
+    waiting = quota_wait(row) if row["status"] == "ready" else ""
+    if row["status"] == "ready" and not waiting and overlaps:
+        hit = overlaps[0]
+        if hit["files_unknown"]:
+            waiting = f"waiting: files unknown; run alone with {hit['title']}"
+        else:
+            names = ", ".join(Path(f).name for f in hit["files"])
+            waiting = f"waiting: shares {names} with {hit['title']}"
     return {"predicted_files": files, "files_unknown": unknown, "may_conflict": overlaps,
-            "queue_waiting": quota_wait(row) if row["status"] == "ready" else ""}
+            "queue_waiting": waiting}
 
 
 def after_merge(repo: str, task_id: str = "") -> None:

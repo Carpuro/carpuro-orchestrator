@@ -146,7 +146,7 @@ def _plan_job(objective_id: str, job_id: str) -> dict | None:
 def _row(row) -> dict:
     data = dict(row)
     if row["status"] not in queueing.CLOSED:
-        data.update(queueing.plan(row, store.all_tasks(-1)))
+        data.update(queueing.plan(row, store.all_tasks(-1), active_ids=_active))
     with _active_lock:
         data["running"] = row["id"] in _active
     if row["status"] in ATTENTION_STATUSES and not data["running"]:
@@ -292,7 +292,7 @@ def _queue_project(project):
     data["queue_running"] = sum((r["status"] in queueing.BUSY or r["id"] in _active)
                                 and projects.repo_key(r["repo"]) in repos for r in rows)
     data["queue_next"] = {"id": candidates[0]["id"], "title": queueing.title(candidates[0]),
-                          **queueing.plan(candidates[0], rows)} if candidates else None
+                          **queueing.plan(candidates[0], rows, active_ids=_active)} if candidates else None
     return data
 
 
@@ -323,12 +323,12 @@ def _backlog_action(task_id: str, action: str, body: dict) -> dict:
 
 
 def _queue_tick(objective_id: str | None = None) -> list[str]:
-    """Fill each repository's slots; overlaps only inform merge planning."""
+    """Fill each repository's slots with tasks whose predicted files do not overlap."""
     started = []
     with _active_lock:
         if _restart_pending:
             return started
-        rows = store.all_tasks(-1)
+        rows = [dict(r) for r in store.all_tasks(-1)]
         busy = {}
         for r in rows:
             if r["id"] in _active or r["status"] in queueing.BUSY:
@@ -340,8 +340,10 @@ def _queue_tick(objective_id: str | None = None) -> list[str]:
             repo = projects.repo_key(row["repo"])
             project = projects.for_repo(row["repo"])
             limit = store.max_parallel(project["id"]) if project else 2
-            if (busy.get(repo, 0) >= limit or queueing.quota_wait(row) or (project and project.get("archived"))
+            if (busy.get(repo, 0) >= limit or (project and project.get("archived"))
                     or (not objective_id and project and not store.queue_enabled(project["id"]))):
+                continue
+            if queueing.plan(row, rows, active_ids=_active)["queue_waiting"]:
                 continue
             try:
                 _ensure_available([row["agent"], row["reviewer"]])
@@ -360,6 +362,7 @@ def _queue_tick(objective_id: str | None = None) -> list[str]:
                 store.update(row["id"], status="ready")
                 raise
             busy[repo] = busy.get(repo, 0) + 1
+            row["status"] = "queued"
             started.append(row["id"])
             if objective_id:
                 break

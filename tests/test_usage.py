@@ -90,7 +90,7 @@ def test_limit_fallback_preserves_work_and_resets_model_options(repo, monkeypatc
     state = {**dict(row), "task_id": task_id, "opts": store.options(row)}
     state.update(graph.prepare(state))
     monkeypatch.setattr(usage, "policy", lambda: {**usage.DEFAULT_POLICY, "fallback": fallback_enabled})
-    monkeypatch.setattr(usage, "pick_fallback", lambda *a: "codex")
+    monkeypatch.setattr(usage, "pick_fallback", lambda current, candidates, model=None: "codex")
     monkeypatch.setattr(availability, "note_run", lambda *a: None)
 
     def run(agent, role, prompt, cwd, log_path, **kwargs):
