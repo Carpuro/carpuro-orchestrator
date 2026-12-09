@@ -586,7 +586,8 @@ function objectivePalette(objective) {
 
 function colorObjective(node, objective) {
   const color = objectivePalette(objective);
-  node.style.cssText = (node.style.cssText || "") + `;--objective-color:var(--${color}-9);--objective-tint:var(--${color}-a3)`;
+  node.style.setProperty("--objective-color", `var(--${color}-9)`);
+  node.style.setProperty("--objective-tint", `var(--${color}-a3)`);
 }
 
 const objectiveDrafts = new Map();

@@ -218,7 +218,7 @@ def test_objective_board_keeps_task_detail_inline_and_drafts_unstarted():
     work_summary = "function briefSummary(item)" + interface.split("function briefSummary(item)", 1)[1].split("async function requestSummary", 1)[0]
     script = r'''
 const assert=require('node:assert/strict');
-function el(tag, cls, text) { return {tag,cls,text:text || '',children:[],style:{},dataset:{},value:'',scrollTop:0,
+function el(tag, cls, text) { return {tag,cls,text:text || '',children:[],style:{setProperty(k,v){this[k]=v;}},dataset:{},value:'',scrollTop:0,
  classList:{add(){},remove(){}},setAttribute(k,v){this[k]=v;},append(...x){this.children.push(...x);},
  replaceChildren(...x){this.children=x;}}; }
 const root=el('div'); root.id='detail';
