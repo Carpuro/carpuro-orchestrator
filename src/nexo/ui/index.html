@@ -417,12 +417,24 @@
   .task-header { border: 1px solid var(--line); border-radius: 12px; padding: 18px; margin-bottom: 16px; background: var(--panel); box-shadow: 0 2px 8px rgb(0 0 0 / .04); }
   .task-header h2 { font-size: 21px; line-height: 1.3; margin: 12px 0 18px; overflow-wrap: anywhere; }
   .task-breadcrumb { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; color: var(--ink-3); font-size: 12px; }
-  .task-steps { display: flex; gap: 5px; flex-wrap: wrap; list-style: none; padding: 0; margin: 0; font-size: 11px; }
-  .step { color: var(--ink-3); padding: 5px 8px; border-radius: 6px; background: var(--panel-2); }
-  .step + .step::before { content: "→ "; }
-  .step.current { color: var(--accent); background: var(--accent-bg); font-weight: 700; outline: 1px solid var(--accent); }
-  .step.done { color: var(--ok); background: var(--ok-bg); }
-  .step.failed { color: var(--bad); background: var(--bad-bg); font-weight: 700; }
+  .task-steps { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); list-style: none; padding: 0; margin: 0; font-size: 11px; }
+  .step { position: relative; min-width: 0; color: var(--ink-3); text-align: center; }
+  .step:not(:last-child)::after { content: ""; position: absolute; top: 8px; left: calc(50% + 9px); width: calc(100% - 18px); height: 2px; background: var(--line); }
+  .step.done::after { background: var(--ok); }
+  .step-circle { display: flex; align-items: center; justify-content: center; width: 18px; height: 18px; box-sizing: border-box; margin: 0 auto 6px; border: 2px solid var(--ink-3); border-radius: 50%; font-size: 12px; line-height: 1; }
+  .step-label { display: block; font-size: clamp(10px, 2.8cqi, 11px); white-space: nowrap; }
+  .step-status { display: block; margin-top: 4px; font-size: 10px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .step.current { color: var(--accent); font-weight: 700; }
+  .step.current .step-circle { border-color: var(--accent); animation: step-pulse 2s ease-in-out infinite; }
+  .step.done { color: var(--ok); }
+  .step.done .step-circle { color: var(--panel); background: var(--ok); border-color: var(--ok); }
+  .step.failed { color: var(--bad); }
+  .step.failed .step-circle { border-color: var(--bad); }
+  .step-output { display: block; color: inherit; text-decoration: none; }
+  .step-output:hover .step-label { text-decoration: underline; }
+  .step-output:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 3px; }
+  @keyframes step-pulse { 50% { box-shadow: 0 0 0 4px var(--accent-bg); } }
+  @media (prefers-reduced-motion: reduce) { .step.current .step-circle { animation: none; } }
   .task-alert { border-left: 3px solid var(--warn); padding: 10px 12px; margin: 12px 0; background: var(--warn-bg); border-radius: 8px; }
   .task-alert.failed { border-color: var(--bad); background: var(--bad-bg); }
   .task-alert p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 8px; font-size: 12px; }
@@ -1731,9 +1743,17 @@ function stepState(task) {
     if (task.status === "merge_failed") failed = 5;
     else if (["failed", "error"].includes(task.status)) failed = nodeSteps[task.pending_node] ?? current;
   }
+  const round = task.rounds || 1, maxRounds = task.options?.max_rounds || 3;
+  const checkOutput = (task.logs || []).filter(l => l.name.startsWith("check-")).at(-1)?.text || "";
+  const failures = checkOutput.match(/(\d+) failed/), passed = checkOutput.match(/(\d+) passed/);
+  const reason = failed === 2 ? (failures ? `${failures[1]}${passed ? " of " + (+failures[1] + +passed[1]) : ""} failed` : "Checks failed") :
+    failed === 3 ? "Changes requested" : failed === 5 ? "Merge failed" : "Task failed";
   return {current:names[current], failed:failed == null ? null : names[failed],
     round:task.rounds || 1, maxRounds:task.options?.max_rounds || 3,
-    steps:names.map((name, index) => ({name, state:index === failed ? "failed" :
+    steps:names.map((name, index) => ({name,
+      detail:index === failed ? reason : index === current && task.status !== "merged" ? `round ${round}/${maxRounds}` : "",
+      tab:index === failed ? (index === 2 ? "checks" : "review") : null,
+      state:index === failed ? "failed" :
       task.status === "merged" || index < current ? "done" : index === current ? "current" : "pending"}))};
 }
 
@@ -1752,10 +1772,21 @@ function taskDetailHeader(d) {
   crumb.append(copy); header.append(crumb, el("h2", null, d.title || firstLine(d.task)));
   const steps = el("ol", "task-steps"); steps.setAttribute("aria-label", "Task progress");
   for (const step of state.steps) {
-    const node = el("li", "step " + step.state, step.name);
-    if (step.name === state.current) node.setAttribute("aria-current", "step"); steps.append(node);
+    const node = el("li", "step " + step.state);
+    const content = step.tab ? el("a", "step-output") : el("span");
+    const circle = el("span", "step-circle", step.state === "done" ? "✓" : step.state === "failed" ? "×" : "");
+    circle.setAttribute("aria-hidden", "true");
+    content.append(circle, el("span", "step-label", step.name));
+    content.setAttribute("aria-label", `${step.name}: ${step.state}${step.detail ? ", " + step.detail : ""}`);
+    if (step.detail) { const status = el("span", "step-status", step.detail); status.title = step.detail; content.append(status); }
+    if (step.tab) {
+      content.href = "#" + step.tab;
+      content.onclick = event => { event.preventDefault(); tab = step.tab; openLog = null; renderDetail(); };
+    }
+    if (step.state === "current") node.setAttribute("aria-current", "step");
+    node.append(content); steps.append(node);
   }
-  header.append(steps, el("p", "muted", `${label(d.status)} · round ${state.round}/${state.maxRounds}`));
+  header.append(steps);
   const checks = (d.logs || []).filter(l => l.name.startsWith("check-")), reviews = (d.logs || []).filter(l => l.name.startsWith("review-"));
   const findings = {};
   const reviewText = reviews.at(-1)?.text || "";

@@ -51,6 +51,16 @@ def test_step_state_and_objective_progress():
     script = "const assert=require('node:assert/strict');\n" + helpers + r'''
 assert.equal(stepState({status:'backlog'}).current, 'Work');
 assert.equal(stepState({status:'checking'}).current, 'Checks');
+const checking=stepState({status:'checking',rounds:1,options:{max_rounds:2}});
+assert.deepEqual(checking.steps.map(s=>s.state),['done','done','current','pending','pending','pending']);
+assert.equal(checking.steps[2].detail,'round 1/2');
+assert.equal(checking.steps[2].tab,null);
+const failedChecks=stepState({status:'awaiting_approval',check_status:'failed',logs:[
+ {name:'check-1.log',text:'2 failed, 287 passed'}, {name:'check-2.log',text:'1 failed, 288 passed'}]});
+assert.equal(failedChecks.steps[2].state,'failed');
+assert.equal(failedChecks.steps[2].detail,'1 of 289 failed');
+assert.equal(failedChecks.steps[2].tab,'checks');
+assert.equal(stepState({status:'reviewing',verdict:'CHANGES'}).steps[3].tab,'review');
 const fixing=stepState({status:'working',check_status:'failed',rounds:2,options:{max_rounds:4}});
 assert.equal(fixing.current,'Work'); assert.equal(fixing.failed,'Checks');
 assert.equal(fixing.round,2); assert.equal(fixing.maxRounds,4);
@@ -100,6 +110,8 @@ const tasks=[],workItems=[],historyWork=[];
 const workReadiness={},workExpanded={},workSummaries={},workCoord={claims:[],messages:[]};
 const ago=()=> 'just now', workerControls=()=>el('div'), readinessCard=()=>el('div');
 async function loadDetail(){loads++;} function toast(){} async function refresh(){}
+let rendered=0;
+function renderDetail(){rendered++;}
 async function post(url,body){posts.push({url,body});return {};}
 async function api(){return {drafts:[{criterion_index:0,title:'Draft',task:'CONTEXT MANIFEST\n- exact.js',estimate:'S',acceptance:'Works'}]};}
 ''' + workspace + interface[interface.index('function projectQueue('):interface.index('function renderLevels()')] + header + work_panel + work_summary + r'''
@@ -124,6 +136,20 @@ async function api(){return {drafts:[{criterion_index:0,title:'Draft',task:'CONT
  const text=walk(head).map(n=>n.text).join(' ');
  assert.match(text,/round 2\/3/); assert.match(text,/Fake is fixing it in round 2/);
  assert.match(text,/FAILED test_feature/); assert.match(text,/Details/);
+ const stepper=walk(head).find(n=>n.cls==='task-steps');
+ assert.equal(stepper.children.length,6);
+ assert.ok(!walk(stepper).some(n=>n.tag==='button'));
+ const current=stepper.children[0];
+ assert.equal(current['aria-current'],'step');
+ assert.ok(walk(current).some(n=>n.cls==='step-status' && n.text==='round 2/3'));
+ const failedStep=stepper.children[2];
+ assert.equal(failedStep.cls,'step failed');
+ assert.ok(walk(failedStep).some(n=>n.cls==='step-circle' && n.text==='×'));
+ const outputLink=walk(failedStep).find(n=>n.tag==='a');
+ assert.equal(outputLink.href,'#checks');
+ let prevented=false;
+ outputLink.onclick({preventDefault(){prevented=true;}});
+ assert.equal(tab,'checks'); assert.equal(rendered,1); assert.ok(prevented);
  // Worker snapshots use prefixed ids; preserve the task id and linked criterion.
  workItems.push({id:'task:a',files:['feature.js'],activity:{state:'working',numstat:[{file:'feature.js',added:3,removed:1}]}});
  const live=objectiveItems(objectiveData[0])[0];
