@@ -205,7 +205,9 @@ def test_running_states_are_recovered_but_idle_states_are_untouched(repo, monkey
 def test_interrupted_ui_stays_in_current_and_offers_new_round_resume():
     ui = Path(server.__file__).parent / "ui"
     interface = (ui / "interface.js").read_text(encoding="utf-8")
-    page = (ui / "index.html").read_text(encoding="utf-8")
+    # After the index.html split, page code lives in ui/js/*.js; search the page and every script.
+    page = "
+".join(f.read_text(encoding="utf-8") for f in [ui / "index.html", *sorted((ui / "js").glob("*.js"))])
     closed = "const CLOSED_TASK" + interface.split("const CLOSED_TASK", 1)[1].split(";", 1)[0] + ";"
     attention = "const ATTENTION_TASK" + interface.split("const ATTENTION_TASK", 1)[1].split(";", 1)[0] + ";"
     recovery = "function taskRecoveryBox" + page.split("function taskRecoveryBox", 1)[1].split("\nfunction ", 1)[0]
