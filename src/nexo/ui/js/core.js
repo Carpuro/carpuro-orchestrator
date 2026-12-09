@@ -6,7 +6,7 @@ const STATE_TEXT = {
   signed_out: "Signed out", missing: "Not installed", verifying: "Testing…",
 };
 const RUNNING = /^(queued|working|checking|reviewing|approve…|reject…|revise…)/;
-const FINAL = new Set(["merged", "rejected", "no_changes", "failed", "error", "merge_failed"]);
+const FINAL = new Set(["merged", "rejected", "no_changes", "failed", "error", "merge_failed", "interrupted"]);
 const TEMPLATES = [
   ["🐛 Fix a bug", "Fix this bug:\n\nObserved: \nExpected: \nSteps to reproduce: \n\nFind the root cause, fix it, and add a regression test."],
   ["✨ Add a feature", "Add this feature:\n\nWhat: \nWhere (files/screens): \nAcceptance criteria:\n- \n- "],
@@ -68,7 +68,7 @@ function statusClass(t) {
   if (t.running || RUNNING.test(s)) return "s-run pulse";
   if (s === "awaiting_approval") return "s-wait";
   if (s === "merged") return "s-ok";
-  if (["failed", "error", "merge_failed"].includes(s)) return "s-bad";
+  if (["failed", "error", "merge_failed", "interrupted"].includes(s)) return "s-bad";
   return "s-idle";
 }
 const label = (s) => s === "awaiting_approval" ? "needs approval" : s.replace("_", " ");

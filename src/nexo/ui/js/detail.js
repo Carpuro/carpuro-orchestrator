@@ -189,7 +189,7 @@ function renderDetail() {
     box.append(g);
   }
 
-  if (d.attention && ["failed", "error", "no_changes"].includes(d.status) && !d.running) box.append(attentionNote(d));
+  if (d.attention && ["failed", "error", "no_changes", "interrupted"].includes(d.status) && !d.running) box.append(attentionNote(d));
   else if (d.note && !(d.status === "merge_failed" && d.merge_conflicts?.length)) box.append(el("div", "note", d.note));
   if (["awaiting_approval", "merge_failed", "failed", "error"].includes(d.status)) {
     box.append(readinessCard(d));
@@ -201,7 +201,7 @@ function renderDetail() {
       conflicts.append(list); box.append(conflicts);
     }
   }
-  if (["failed", "error", "no_changes"].includes(d.status) && !d.running) box.append(taskRecoveryBox(d));
+  if (["failed", "error", "no_changes", "interrupted"].includes(d.status) && !d.running) box.append(taskRecoveryBox(d));
   if (["awaiting_approval", "merge_failed", "failed", "error"].includes(d.status) && !d.running &&
       (d.readiness?.behind > 0 || d.readiness?.conflicts?.length || d.merge_conflicts?.length) &&
       d.readiness?.checks?.some(c => c.key === "commits" && c.state === "ok")) box.append(mergeRecoveryBox(d));
@@ -276,7 +276,7 @@ function taskRecoveryBox(d) {
     try { await post(`/api/tasks/${d.id}/${action}`, {feedback: instructions.value, ...extra}); await refresh(); }
     catch (e) { note.textContent = e.message; }
   };
-  const retry = el("button", "btn", d.status === "no_changes" ? "Retry with instructions" : "Retry");
+  const retry = el("button", "btn", d.status === "interrupted" ? "Resume (new round, same worktree)" : d.status === "no_changes" ? "Retry with instructions" : "Retry");
   if (d.pending_node && ["failed", "error"].includes(d.status)) {
     const resume = el("button", "btn primary", `Resume (re-runs only: ${d.pending_node})`);
     resume.onclick = () => run("resume_step"); row.append(resume);
