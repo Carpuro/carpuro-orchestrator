@@ -276,9 +276,11 @@ def _queue_candidates(rows):
 
 def _queue_project(project):
     data = dict(project)
-    data["queue_enabled"] = store.queue_enabled(data["id"])
+    data["queue_enabled"] = not data.get("archived") and store.queue_enabled(data["id"])
     repos = {projects.repo_key(r) for r in data["repos"]}
-    candidates = [r for r in _queue_candidates(store.all_tasks(-1)) if projects.repo_key(r["repo"]) in repos]
+    rows = store.all_tasks(-1)
+    data["queue_ready_count"] = sum(r["status"] == "ready" and projects.repo_key(r["repo"]) in repos for r in rows)
+    candidates = [r for r in _queue_candidates(rows) if projects.repo_key(r["repo"]) in repos]
     data["queue_next"] = {"id": candidates[0]["id"], "title": candidates[0]["title"] or candidates[0]["task"].splitlines()[0]} if candidates else None
     return data
 
@@ -323,7 +325,8 @@ def _queue_tick(objective_id: str | None = None) -> list[str]:
                 continue
             repo = projects.repo_key(row["repo"])
             project = projects.for_repo(row["repo"])
-            if repo in busy or (not objective_id and project and not store.queue_enabled(project["id"])):
+            if (repo in busy or (project and project.get("archived"))
+                    or (not objective_id and project and not store.queue_enabled(project["id"]))):
                 continue
             try:
                 _ensure_available([row["agent"], row["reviewer"]])
@@ -477,7 +480,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/tasks":
             return self._json(200, [_row(r) for r in store.all_tasks(200, include_pending=True)])
         if path == "/api/projects":
-            return self._json(200, [_queue_project(p) for p in projects.all_projects()])
+            return self._json(200, [_queue_project(p) for p in projects.all_projects(
+                include_archived="archived" in parse_qs(urlsplit(self.path).query))])
         project = re.fullmatch(r"/api/projects/([0-9a-f]{8})", path)
         if project:
             result = projects.get(project.group(1))
@@ -639,6 +643,17 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/projects":
                 return self._json(201, _queue_project(projects.create(body.get("name", ""), body.get("repos"),
                                                                      body.get("check_cmd", ""), body.get("roles"))))
+            project_action = re.fullmatch(r"/api/projects/([0-9a-f]{8})/(archive|restore|delete)", path)
+            if project_action:
+                project_id, action = project_action.groups()
+                with _active_lock:
+                    project = projects.get(project_id)
+                    if not project:
+                        return self._error(404, "Project not found")
+                    if action == "delete" and body.get("confirm_name") != project["name"]:
+                        raise ValueError("Confirm deletion with the project name")
+                    result = projects.lifecycle(project_id, action)
+                return self._json(200, result)
             project = re.fullmatch(r"/api/projects/([0-9a-f]{8})", path)
             if project:
                 if not projects.get(project.group(1)):

@@ -361,8 +361,9 @@
   .list-toggle { margin: 4px; padding: 3px 5px; }
   .level-bar { flex-wrap: wrap; }
   .project-actions { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
-  .project-queue { display: flex; align-items: center; gap: 6px; font-size: 11px; padding: 6px 0; min-width: 0; }
-  .project-queue input { width: 24px; flex: none; accent-color: var(--accent); }
+  .project-queue { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11px; padding: 6px; min-width: 0; }
+  .project-queue input { width: 24px; flex: none; accent-color: var(--ok); }
+  .project-queue .queue-waiting { white-space: normal; overflow: visible; }
   .project-queue span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .objective-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px 8px; width: 100%; padding: 9px 8px; border: 0; border-radius: 0; background: transparent; color: var(--ink); text-align: left; font: inherit; font-size: 13px; cursor: pointer; }
   .objective-row:hover { background: var(--panel-2); }
