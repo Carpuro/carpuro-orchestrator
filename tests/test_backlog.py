@@ -204,9 +204,11 @@ def test_http_backlog_routes(backlog_env, fake_runner, monkeypatch):
         assert created == request(project_url) == request("/api/projects")[0]
         assert created["queue_enabled"] is True and created["queue_next"] is None
         task_id = request("/api/tasks", {"task": "Do work", "repo": backlog_env["repos"][0],
-                                        "agent": "fake", "backlog": True, "estimate": "S"})["id"]
+                                        "agent": "fake", "backlog": True, "estimate": "S", "priority": 0})["id"]
         assert not fake_runner
         assert store.get(task_id)["status"] == "backlog"
+        assert store.get(task_id)["priority"] == 0
+        assert request(f"/api/tasks/{task_id}")["priority"] == 0
         assert request(f"/api/tasks/{task_id}/ready", {})["status"] == "ready"
         updated = request(project_url, {"name": "Configured project", "check_cmd": "pytest -q"})
         assert updated == request(project_url) == request("/api/projects")[0]
