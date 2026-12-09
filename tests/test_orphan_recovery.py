@@ -19,7 +19,6 @@ def startup(monkeypatch):
     monkeypatch.setattr(server, "_queue_stop", None)
     monkeypatch.setattr(server, "_active", set())
     monkeypatch.setattr(server, "_queue_runner", lambda stop: stop.wait(10))
-    monkeypatch.setattr(server, "run_pending_approve", lambda: None)
     yield SimpleNamespace()
     if server._queue_stop:
         server._queue_stop.set()
@@ -66,7 +65,7 @@ def test_startup_resumes_checks_once_without_repeating_worker(repo, monkeypatch,
     assert store.get(task_id)["status"] == "awaiting_approval"
     assert sum("resuming task" in record.message for record in caplog.records) == 1
     events = trail.events(f"task:{task_id}")
-    assert sum(event["kind"] == "resumed" for event in events) == 1
+    assert sum(event["kind"] == "note" for event in events) == 1
 
 
 def test_interrupted_worker_needs_owner_and_resumes_in_new_round(repo, monkeypatch, startup):
@@ -103,12 +102,89 @@ def test_active_tasks_are_untouched_and_recovery_runs_once(repo, monkeypatch, st
     assert store.get(task_id)["status"] == "queued"
 
 
-def test_orphan_without_checkpoint_can_be_discarded(repo, startup):
+def test_unstarted_queue_entry_is_left_for_queue_runner(repo, startup):
     task_id = graph.create("Create hello.txt", repo, "fake", None)
+    working_without_ckpt = graph.create("Create world.txt", repo, "fake", None)
+    store.update(working_without_ckpt, status="working (round 1)")
+    assert graph.pending_node(task_id) is None
+    server.start_background(startup)
+    assert store.get(task_id)["status"] == "queued"
+    assert task_id not in server._active
+    assert store.get(working_without_ckpt)["status"] == "interrupted"
+    graph.discard_failed(working_without_ckpt)
+    assert store.get(working_without_ckpt)["status"] == "rejected"
+    graph.execute(task_id)
+    assert store.get(task_id)["status"] == "awaiting_approval"
+
+
+@pytest.mark.parametrize("node", ["auto_conflict", "check_feedback", "review_feedback", "set_feedback"])
+def test_worker_bound_checkpoints_require_owner_resume(repo, monkeypatch, startup, node):
+    task_id = graph.start("Create hello.txt", repo, "fake", None)
+    saver = graph._saver()
+    try:
+        # Persist an actual checkpoint with the selected node pending.
+        workflow = graph.build(saver)
+        if node == "auto_conflict":
+            workflow.update_state(graph._thread(task_id), {"decision": {"retry_conflicts": True}}, as_node="merge")
+        elif node == "set_feedback":
+            workflow.update_state(graph._thread(task_id), {"decision": {"action": "revise"}}, as_node="approval")
+        else:
+            predecessor = "checks" if node == "check_feedback" else "review"
+            updates = {"check_ok": False} if predecessor == "checks" else {"verdict": "CHANGES"}
+            workflow.update_state(graph._thread(task_id), updates, as_node=predecessor)
+    finally:
+        saver.conn.close()
+    assert graph.pending_node(task_id) == node
+    store.update(task_id, status="working")
+    monkeypatch.setattr(graph, "work", lambda state: pytest.fail("Worker was repeated"))
+    monkeypatch.setattr(graph, node, lambda state: pytest.fail("Worker-bound step was repeated"))
     server.start_background(startup)
     assert store.get(task_id)["status"] == "interrupted"
-    graph.discard_failed(task_id)
-    assert store.get(task_id)["status"] == "rejected"
+    assert task_id not in server._active
+
+
+def test_approval_checkpoint_cannot_be_resumed_as_failed_step(repo):
+    task_id = graph.start("Create hello.txt", repo, "fake", None)
+    store.update(task_id, status="error")
+    assert graph.pending_node(task_id) is None
+    with pytest.raises(ValueError, match="no pending step"):
+        graph.check_decision(task_id, "resume_step")
+
+
+@pytest.mark.parametrize("finish_recovery_first", [False, True])
+def test_pending_approve_does_not_replay_recovered_merge(repo, monkeypatch, startup, finish_recovery_first):
+    task_id = graph.start("Create hello.txt", repo, "fake", None)
+    crash_at(monkeypatch, "merge")
+    with pytest.raises(SystemExit):
+        graph.resume(task_id, "approve")
+    store.update(task_id, status="merging")
+    assert graph.pending_node(task_id) == "merge"
+    server.queue_approve(task_id)
+    calls = []
+    entered, release = threading.Event(), threading.Event()
+
+    def recovered_merge(state):
+        calls.append(state["task_id"])
+        entered.set()
+        assert release.wait(5)
+        # Simulate recovery returning to owner review after merge recovery.
+        # A stale pending approve must not approve this new decision.
+        store.update(task_id, status="awaiting_approval")
+        return {"decision": {}}
+
+    monkeypatch.setattr(graph, "merge", recovered_merge)
+    if finish_recovery_first:
+        release.set()
+        monkeypatch.setattr(server, "_in_background", lambda task_id, fn, *args: fn(*args))
+    try:
+        server.start_background(startup)
+        assert entered.wait(5)
+    finally:
+        release.set()
+        join_task(task_id)
+    assert calls == [task_id]
+    assert store.get(task_id)["status"] == "awaiting_approval"
+    assert not server.pending_approve_path().exists()
 
 
 @pytest.mark.parametrize("status", [

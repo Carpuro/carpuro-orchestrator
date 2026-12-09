@@ -741,10 +741,13 @@ def execute(task_id: str) -> None:
 
 # Status shown while a resumed node runs, keyed by the pending graph node.
 STEP_STATUS = {"prepare": "preparing", "work": "working", "commit": "committing", "checks": "checking",
-               "approval": "awaiting_approval",
                "review": "reviewing", "gate": "reviewing", "merge": "merging", "finish_empty": "checking",
                "auto_conflict": "working", "check_feedback": "working", "review_feedback": "working",
                "set_feedback": "working"}
+
+# These nodes either run the worker or lead directly into a new worker round.
+# Startup must leave their continuation to an explicit owner decision.
+WORKER_STEPS = frozenset({"work", "auto_conflict", "check_feedback", "review_feedback", "set_feedback"})
 
 
 def pending_node(task_id: str) -> str | None:
@@ -873,16 +876,17 @@ def resume_step(task_id: str, startup: bool = False) -> None:
     saver = _saver()
     try:
         graph = build(saver)
-        nxt = graph.get_state(_thread(task_id)).next
+        state = graph.get_state(_thread(task_id))
+        nxt = state.next
         node = nxt[0] if nxt else None
         if node not in STEP_STATUS:
             raise ValueError("Nothing to resume: the checkpoint has no pending step")
         store.update(task_id, status=STEP_STATUS[node], finished_at=None, note=None)
         if startup:
             logging.getLogger(__name__).info("Startup recovery: resuming task %s at %s", task_id, node)
-        trail.safe_add(f"task:{task_id}", "orchestrator" if startup else "owner", "resumed" if startup else "decision",
+        trail.safe_add(f"task:{task_id}", "orchestrator" if startup else "owner", "note" if startup else "decision",
                        f"Resumed after restart ({node})" if startup else f"Owner: resume ({node})",
-                       data={"action": "resume_step", "node": node})
+                       data={"action": "resume_step", "node": node, "round": state.values.get("round", 0)})
         graph.invoke(None, _thread(task_id))
     except Exception as exc:
         store.update(task_id, status="error", note=str(exc), finished_at=_now())
