@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS tasks_updated_time ON tasks(julianday(updated_at));
 """
 
 # Columns added after v0.3; existing databases are migrated on connect.
@@ -217,6 +218,15 @@ def all_tasks(limit: int = 50, *, include_pending: bool = False) -> list[sqlite3
                                 "(SELECT id FROM tasks ORDER BY created_at DESC LIMIT ?) ORDER BY created_at DESC", (limit,)).fetchall()
         return conn.execute(
             "SELECT * FROM tasks ORDER BY created_at DESC LIMIT ?", (limit,)
+        ).fetchall()
+
+
+def tasks_since(since: str) -> list[sqlite3.Row]:
+    """Read changed tasks without the full-list history limit."""
+    with connect() as conn:
+        return conn.execute(
+            "SELECT * FROM tasks WHERE julianday(updated_at) > julianday(?) ORDER BY created_at DESC",
+            (since,),
         ).fetchall()
 
 

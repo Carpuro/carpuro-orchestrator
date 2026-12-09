@@ -995,6 +995,7 @@ function taskRow(t) {
   if (t.check_status) m.append(el("span", "pill " + (t.check_status === "passed" ? "s-ok" : "s-bad"), "checks " + t.check_status));
   m.append(el("span", null, ago(t.updated_at)));
   b.append(m);
+  if (typeof appendTaskPulse === "function") appendTaskPulse(b, t);
   if (t.attention) b.append(el("span", "attention-reason", t.attention.text));
   appendQueuePlan(b, t);
   b.onclick = () => select(t.id);

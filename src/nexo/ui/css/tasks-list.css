@@ -109,6 +109,9 @@ main.list-collapsed .list > :not(.list-toggle) { display: none; }
 .task:hover { background: var(--panel-2); }
 .task.sel { background: var(--panel); box-shadow: inset 3px 0 0 var(--accent); }
 .task .t { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: var(--space-1); }
+.task-updated { display: inline-block; font-size: 11px; color: var(--accent); animation: task-update 1s ease-out 3; }
+@keyframes task-update { from { opacity: .4; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .task-updated { animation: none; } }
 .task .m { display: flex; gap: var(--space-2); align-items: center; font-size: 12px; color: var(--ink-3); flex-wrap: wrap; }
 
 @media (max-width: 860px) {
