@@ -457,12 +457,12 @@ let projectData = [], objectiveData = [];
 const sameRepo = (a, b) => String(a).replaceAll("\\", "/").replace(/\/$/, "").toLowerCase() === String(b).replaceAll("\\", "/").replace(/\/$/, "").toLowerCase();
 
 async function loadObjectiveData() {
-  [projectData, objectiveData] = await Promise.all([api("/api/projects"), api("/api/objectives")]);
+  [projectData, objectiveData] = await Promise.all([api("/api/projects?archived=1"), api("/api/objectives")]);
 }
 
 let projectCheckPrefill = null;
 function prefillProject() {
-  const project = projectData.find(p => p.repos.some(r => sameRepo(r, repoValue())));
+  const project = projectData.find(p => !p.archived && p.repos.some(r => sameRepo(r, repoValue())));
   const check = $("cCheck");
   if (!check.value || check.value === projectCheckPrefill) check.value = project ? project.check_cmd : "";
   projectCheckPrefill = project ? project.check_cmd : "";
@@ -489,6 +489,30 @@ function editProject(project) {
   const cancel = el("button", "btn", "Cancel"); cancel.type = "button";
   cancel.onclick = () => box.replaceChildren(el("div", "empty", "Select a task, or start a new one."));
   form.append(error, save, cancel); box.append(form);
+  const actions = el("div", "project-actions");
+  const archive = el("button", "btn", project.archived ? "Restore project" : "Archive project");
+  const remove = el("button", "btn danger", "Delete project");
+  archive.type = remove.type = "button";
+  const act = async action => {
+    archive.disabled = remove.disabled = true;
+    try {
+      await post(`/api/projects/${project.id}/${action}`, {confirm_name:project.name});
+      await loadObjectiveData(); renderLevels();
+      box.replaceChildren(el("div", "empty", action === "archive" ? "Project archived. Restore it from History > Archived projects." :
+        action === "restore" ? "Project restored to Current." : "Project deleted. Task history and repository files were kept."));
+    } catch (e) {
+      error.textContent = e.message;
+      archive.disabled = remove.disabled = false;
+    }
+  };
+  archive.onclick = () => act(project.archived ? "restore" : "archive");
+  let confirming = false;
+  remove.onclick = () => {
+    if (confirming) return act("delete");
+    confirming = true; remove.textContent = `Delete ${project.name}?`;
+    error.textContent = "Click again to delete this project's settings and objectives. Task history and repository files will be kept.";
+  };
+  actions.append(archive, remove); form.append(actions);
   form.onsubmit = async e => {
     e.preventDefault(); save.disabled = true;
     try {
@@ -950,7 +974,9 @@ function sortedObjectives(project) {
 }
 
 function projectQueue(project, rerender) {
-  const row = el("label", "project-queue muted");
+  const row = el("div", "project-queue muted");
+  const enabled = project.queue_enabled !== false;
+  const control = el("label", "project-queue");
   const toggle = el("input"); toggle.type = "checkbox"; toggle.checked = project.queue_enabled !== false;
   toggle.setAttribute("role", "switch"); toggle.setAttribute("aria-label", "Enable project queue");
   toggle.onchange = async () => {
@@ -959,7 +985,15 @@ function projectQueue(project, rerender) {
     catch (e) { toggle.checked = project.queue_enabled !== false; toast(e.message); }
     finally { toggle.disabled = false; }
   };
-  row.append(toggle, el("span", null, `Queue: ${project.queue_enabled === false ? "off" : "on"} · next: ${project.queue_next?.title || "none"}`));
+  const state = el("span", `pill ${enabled ? "s-ok" : "s-idle"}`, `Queue ${enabled ? "ON" : "OFF"}`);
+  control.append(toggle, state); row.append(control);
+  row.append(el("span", null, `Next: ${project.queue_next?.title || "none"}`));
+  if (!enabled && project.queue_ready_count > 0) {
+    const hint = el("span", "queue-waiting", `Queue is off: ${project.queue_ready_count} ready tasks waiting · `);
+    const turnOn = el("button", "btn sm", "Turn on");
+    turnOn.onclick = async () => { turnOn.disabled = true; toggle.checked = true; await toggle.onchange(); turnOn.disabled = false; };
+    hint.append(turnOn); row.append(hint);
+  }
   return row;
 }
 
@@ -967,9 +1001,10 @@ function renderLevels() {
   const box = $("workBoard"); if (!box) return;
   box.replaceChildren();
   const visibleTasks = tasks.filter(t => !(t.group_id || "").startsWith("bench-"));
-  const currentTasks = visibleTasks.filter(t => !taskClosed(t)), closedTasks = visibleTasks.filter(taskClosed);
+  const archivedRepo = repo => projectData.some(p => p.archived && p.repos.some(r => sameRepo(r, repo)));
+  const currentTasks = visibleTasks.filter(t => !taskClosed(t) && !archivedRepo(t.repo)), closedTasks = visibleTasks.filter(taskClosed);
   const attentionTasks = listMode === "current" ? currentTasks.filter(needsAttention) : [];
-  const currentWork = workItems.filter(w => w.kind !== "task");
+  const currentWork = workItems.filter(w => w.kind !== "task" && !archivedRepo(w.repo));
 
   const bar = el("div", "level-bar");
   const tab = (mode, text, n) => {
@@ -988,6 +1023,29 @@ function renderLevels() {
   tab("history", "History", listMode === "history" ? historyWork.length + closedTasks.length : null);
   box.append(bar);
 
+  if (listMode === "history") {
+    const archived = el("div", "level-project");
+    archived.append(el("h3", "level-sub", "Archived projects"));
+    const projects = projectData.filter(p => p.archived);
+    if (!projects.length) archived.append(el("p", "muted", "No archived projects."));
+    for (const project of projects) {
+      const row = el("div", "project-actions");
+      const settings = el("button", "btn sm", project.name); settings.onclick = () => editProject(project);
+      const restore = el("button", "btn sm", "Restore project");
+      restore.onclick = async () => {
+        restore.disabled = true;
+        try { await post(`/api/projects/${project.id}/restore`, {}); await loadObjectiveData(); renderLevels(); }
+        catch (e) { toast(e.message); restore.disabled = false; }
+      };
+      row.append(settings, restore); archived.append(row);
+      for (const objective of sortedObjectives(project)) {
+        const link = el("button", "objective-row", objective.title); link.onclick = () => openObjective(objective.id);
+        archived.append(link);
+      }
+    }
+    box.append(archived);
+  }
+
   if (listMode === "current" && workSummary && workSummary.total) {
     const sm = workSummary, chips = el("div", "work-summary");
     const chip = (n, text, cls) => { if (n) chips.append(el("span", "pill " + cls, `${n} ${text}`)); };
@@ -1004,6 +1062,7 @@ function renderLevels() {
   const groups = new Map();
   const add = (repo, kind, obj) => {
     const project = projectData.find(p => p.repos.some(r => sameRepo(r, repo)));
+    if (listMode === "current" && project?.archived) return;
     const k = project ? project.id : repo;
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push({ kind, obj, when: obj.updated_at || obj.created_at || "" });
@@ -1013,7 +1072,7 @@ function renderLevels() {
   } else {
     currentWork.forEach(w => add(w.repo, "work", w)); currentTasks.filter(t => !needsAttention(t)).forEach(t => add(t.repo, "task", t));
   }
-  projectData.forEach(p => { if (!groups.has(p.id)) groups.set(p.id, []); });
+  projectData.filter(p => !p.archived).forEach(p => { if (!groups.has(p.id)) groups.set(p.id, []); });
   if (!groups.size) {
     box.append(el("div", "empty", listMode === "history" ? "Nothing closed yet." : "Nothing in progress. Start a new task, or look in History."));
     return;
@@ -1033,6 +1092,7 @@ function renderLevels() {
       prefSet("nexo.collapsedProjects", JSON.stringify([...collapsedProjects])); renderLevels();
     };
     sec.append(head);
+    if (project && listMode === "current") sec.append(projectQueue(project, renderLevels));
     if (open) {
       const items = el("div", "level-items");
       const pending = rows.filter(r => r.kind === "task" && pendingTask(r.obj)).map(r => r.obj).sort(priorityOrder);
@@ -1041,9 +1101,6 @@ function renderLevels() {
         const settings = el("button", "btn sm", "Project settings"); settings.onclick = () => editProject(project);
         const add = el("button", "btn sm", "+ Objective"); add.onclick = () => editObjective(project);
         actions.append(settings, add); items.append(actions);
-      }
-      if (project && listMode === "current") {
-        items.append(projectQueue(project, renderLevels));
       }
       const appendRow = r => items.append(r.kind === "work" ? workRow(r.obj) : r.kind === "history" ? historyRow(r.obj) :
         pendingTask(r.obj) ? backlogRow(r.obj, pending) : taskRow(r.obj));

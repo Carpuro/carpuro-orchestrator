@@ -10,6 +10,65 @@ PAGE = Path(__file__).resolve().parents[1] / "src" / "nexo" / "ui" / "index.html
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_project_lifecycle_controls_and_visible_queue_state():
+    from nexo.proc import HIDDEN
+    interface = PAGE.with_name("interface.js").read_text(encoding="utf-8")
+    settings = "function editProject(" + interface.split("function editProject(", 1)[1].split("async function editObjective", 1)[0]
+    board = "function projectQueue(" + interface.split("function projectQueue(", 1)[1].split("function openWorkItem", 1)[0]
+    script = r'''
+const assert=require('node:assert/strict');
+function el(tag,cls,text) { return {tag,cls,textContent:text || '',children:[],style:{},
+ classList:{add(){},remove(){}},setAttribute(k,v){this[k]=v;},
+ append(...x){this.children.push(...x);},replaceChildren(...x){this.children=x;}}; }
+function walk(n){return typeof n==='object' ? [n,...n.children.flatMap(walk)] : [];}
+function texts(n){return walk(n).map(n=>n.textContent).join(' ');}
+const root=el('div'), detailBox=el('div'); const $=id=>id==='workBoard'?root:detailBox;
+let selectedObjective, selected, selectedWork, detail, listMode='current';
+const p={id:'p',name:'Old project',repos:['/old'],check_cmd:'',archived:false,queue_enabled:false,queue_ready_count:2};
+const projectData=[p], objectiveData=[{id:'o',project_id:'p',title:'Hidden objective',progress:{done:0,total:1,ratio:0}}];
+const tasks=[{id:'t',repo:'/old',status:'ready'}], workItems=[], historyWork=[];
+const collapsedProjects=new Set(['p']); let workSummary=null, requests=[], failDelete=false;
+const sameRepo=(a,b)=>a===b, taskClosed=t=>t.status==='merged', needsAttention=()=>false;
+const pendingTask=t=>t.status==='ready', priorityOrder=()=>0, sortedObjectives=p=>objectiveData.filter(o=>o.project_id===p.id);
+const prefSet=()=>{}, openRecoverySettings=()=>{}, loadHistory=async()=>{}, repoName=x=>x, toast=()=>{};
+const openObjective=()=>{}, backlogRow=t=>el('div',null,t.id), taskRow=backlogRow;
+const workRow=backlogRow, historyRow=backlogRow;
+async function loadObjectiveData(){}
+async function post(url,body){requests.push({url,body});
+ if(url.endsWith('/delete') && failDelete) throw new Error('Cannot delete project: 2 open tasks items. Archive project instead.');
+ if(url.endsWith('/queue')) p.queue_enabled=body.queue_enabled;
+ if(url.endsWith('/restore')) p.archived=false;
+ return p;
+}
+''' + settings + board + r'''
+(async()=>{
+ renderLevels(); // State remains visible even with the project collapsed.
+ assert.match(texts(root),/Queue OFF/); assert.match(texts(root),/Queue is off: 2 ready tasks waiting/);
+ const off=walk(root).find(n=>n.textContent==='Queue OFF'); assert.match(off.cls,/s-idle/);
+ await walk(root).find(n=>n.textContent==='Turn on').onclick();
+ assert.equal(requests[0].body.queue_enabled,true); assert.match(texts(root),/Queue ON/);
+ assert.match(walk(root).find(n=>n.textContent==='Queue ON').cls,/s-ok/);
+ assert.doesNotMatch(texts(root),/ready tasks waiting/);
+ p.archived=true; collapsedProjects.clear(); renderLevels();
+ assert.doesNotMatch(texts(root),/Old project|Hidden objective/);
+ listMode='history'; renderLevels();
+ assert.match(texts(root),/Archived projects/); assert.match(texts(root),/Hidden objective/);
+ await walk(root).find(n=>n.textContent==='Restore project').onclick();
+ assert.equal(p.archived,false); assert.ok(requests.some(r=>r.url.endsWith('/restore')));
+ editProject(p); requests=[];
+ const remove=walk(detailBox).find(n=>n.textContent==='Delete project');
+ remove.onclick(); assert.equal(requests.length,0); assert.equal(remove.textContent,'Delete Old project?');
+ failDelete=true; await remove.onclick();
+ assert.equal(requests[0].body.confirm_name,'Old project'); assert.match(texts(detailBox),/Archive project instead/);
+ assert.equal(walk(detailBox).find(n=>n.textContent==='Archive project').disabled,false);
+ failDelete=false; await remove.onclick(); assert.match(texts(detailBox),/Task history and repository files were kept/);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+'''
+    result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_objective_planning_polling_cancel_and_inline_errors():
     from nexo.proc import HIDDEN
     interface = PAGE.with_name("interface.js").read_text(encoding="utf-8")
