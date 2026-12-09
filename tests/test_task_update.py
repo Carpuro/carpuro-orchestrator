@@ -274,10 +274,11 @@ def test_union_leaves_replacement_hunk_for_owner(repo):
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_recovery_buttons_post_inline_and_dashboard_parses():
-    page = Path(__file__).resolve().parents[1] / "src/nexo/ui/index.html"
-    html = page.read_text(encoding="utf-8")
-    scripts = re.findall(r"<script(?:\s[^>]*)?>(.*?)</script>", html, re.S)
-    recovery = "function mergeRecoveryBox(" + html.split("function mergeRecoveryBox(", 1)[1].split("function attentionNote", 1)[0]
+    ui_dir = Path(__file__).resolve().parents[1] / "src/nexo/ui"
+    html = (ui_dir / "index.html").read_text(encoding="utf-8")
+    detail_js = (ui_dir / "js/detail.js").read_text(encoding="utf-8")
+    scripts = re.findall(r"<script(?:\s[^>]*)?>(.*?)</script>", html, re.S) + [detail_js]
+    recovery = "function mergeRecoveryBox(" + detail_js.split("function mergeRecoveryBox(", 1)[1].split("function attentionNote", 1)[0]
     code = "\n".join("new Function(" + json.dumps(s) + ");" for s in scripts)
     code += recovery + r'''
 const assert = require('node:assert/strict');

@@ -1,0 +1,43 @@
+.detail.objective-layout { display: grid; grid-template-columns: minmax(0, 1fr); padding: 0; overflow: hidden; }
+.detail.objective-layout.has-task-detail { grid-template-columns: minmax(0, 1fr) 8px min(50%, max(380px, var(--objective-detail-width, 520px))); }
+.objective-main, .objective-detail { overflow: auto; min-width: 0; padding: var(--space-4); }
+.objective-main { container-type: inline-size; overflow-wrap: break-word; }
+.objective-detail { overflow-wrap: anywhere; }
+.objective-resize { display: none; background: var(--panel-2); border-inline: 1px solid var(--line); cursor: col-resize; touch-action: none; }
+.has-task-detail > .objective-resize { display: block; }
+.objective-resize:hover, .objective-resize:focus-visible { background: var(--accent); }
+.objective-main h2 { margin: var(--space-1) 0 var(--space-2); }
+.objective-main progress { width: 100%; height: 8px; accent-color: var(--accent); }
+.objective-board { display: grid; grid-template-columns: repeat(5, minmax(150px, 1fr)); gap: var(--space-2); margin: var(--space-4) 0; align-items: start; }
+.objective-pending { display: contents; }
+.objective-column { min-width: 0; background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius-2); padding: var(--space-2); min-height: 120px; }
+.objective-column h4 { margin: 0 0 var(--space-3); font-size: 12px; color: var(--ink-2); }
+.objective-column > summary { cursor: pointer; }
+.objective-column[data-column="Discarded"] { grid-column: 1 / -1; min-height: 0; }
+.objective-card { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-3); padding: var(--space-2); margin: var(--space-2) 0; box-shadow: var(--shadow-card); cursor: pointer; font-size: 13px; line-height: 1.35; overflow-wrap: normal; word-break: normal; }
+.objective-card-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; font-size: 13px; line-height: 1.35; max-height: 4.05em; }
+.objective-card .pill { white-space: normal; }
+.objective-card .logo { flex: none; }
+.objective-card .btn { max-width: 100%; white-space: normal; }
+@container (max-width: 799px) {
+  .objective-board { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .objective-pending { display: grid; gap: var(--space-2); min-width: 0; }
+}
+@container (max-width: 599px) { .objective-board { grid-template-columns: minmax(0, 1fr); } }
+.objective-card:hover { border-color: var(--ink-3); box-shadow: var(--shadow-card); }
+.objective-card:focus-visible { outline: 2px solid var(--accent); }
+.objective-card .meta { margin: var(--space-2) 0; gap: var(--space-1); font-size: 11px; }
+.objective-card[data-id] { user-select: none; }
+.objective-column[data-column="Ready"] .objective-card, .objective-column[data-column="Backlog"] .objective-card { touch-action: none; }
+.objective-card.placeholder { border: 1px dashed var(--accent); background: var(--accent-bg); box-shadow: none; }
+.objective-card.placeholder > * { opacity: .25; }
+.objective-criterion { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; padding: var(--space-3) 0; border-bottom: 1px solid var(--line); }
+.objective-draft { border: 1px solid var(--line); border-radius: var(--radius-2); padding: var(--space-4); margin: var(--space-4) 0; background: var(--panel); }
+.objective-draft label { display: block; font-size: 12px; margin: var(--space-2) 0; }
+.objective-draft input, .objective-draft textarea, .objective-draft select { display: block; width: 100%; margin-top: var(--space-1); }
+.objective-draft textarea { min-height: 130px; }
+@media (max-width: 1100px) {
+  .detail.objective-layout.has-task-detail { display: flex; flex-direction: column; overflow: auto; }
+  .objective-main, .objective-detail { flex: none; overflow: visible; }
+  .has-task-detail > .objective-resize { display: none; }
+}
