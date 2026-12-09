@@ -731,7 +731,7 @@ function objectiveItems(objective) {
 }
 
 function objectiveColumn(item) {
-  if (["rejected", "discarded", "cancelled", "abandoned", "reassigned"].includes(item.status)) return "Discarded";
+  if (["rejected", "discarded", "cancelled", "abandoned", "archived", "superseded", "reassigned"].includes(item.status)) return "Discarded";
   if (["merged", "done", "no_changes"].includes(item.status)) return "Done";
   if (item.status === "backlog") return "Backlog";
   if (item.status === "ready") return "Ready";
@@ -1548,7 +1548,9 @@ function workerControls(item) {
         } catch (e) { error.textContent = e.message; transfer.disabled = false; }
       };
       cancel.onclick = () => dialog.close();
-      form.append(el("h2", null, "Reassign worker"), agent, handoff, error, transfer, cancel);
+      form.append(el("h2", null, "Reassign worker"),
+        el("p", "muted", `Starts a Nexo task on this worktree. Stop any external ${NAMES[item.agent] || item.agent} session still editing it to avoid collisions.`),
+        agent, handoff, error, transfer, cancel);
       dialog.append(form); document.body.append(dialog);
       dialog.onclose = () => { dialog.remove(); reassign.disabled = false; }; dialog.showModal();
     } catch (e) { note.textContent = e.message; reassign.disabled = false; }

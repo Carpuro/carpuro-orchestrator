@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -29,15 +30,17 @@ CREATE TABLE IF NOT EXISTS work (
     branch      TEXT NOT NULL,
     worktree    TEXT NOT NULL,
     intent      TEXT NOT NULL,
-    status      TEXT NOT NULL,          -- active | submitted | merged | abandoned
+    status      TEXT NOT NULL,          -- active | submitted | paused | merged | abandoned | archived | superseded | reassigned
     note        TEXT,
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL
 );
 """
 OPEN = ("active", "submitted", "paused")
+CLOSED = ("merged", "abandoned", "archived", "superseded", "reassigned")
 EXTRA_COLUMNS = {"objective_id": "TEXT"}
 AGENT_RE = re.compile(r"^[a-z][a-z0-9-]{1,24}$")
+_reassign_lock = threading.Lock()
 
 
 def _now() -> str:
@@ -411,26 +414,50 @@ def pause(work_id: str) -> dict:
 
 
 def reassign(work_id: str, agent: str, note: str = "") -> dict:
-    from . import agents, coord
-    item = _require(work_id, OPEN)
-    agents.get(agent)
-    if agent == item["agent"]:
-        raise ValueError("Choose another agent")
-    new_id, now = store.new_id(), _now()
-    handoff = (f"Reassigned from {item['agent']} ({item['id']}). Continue on {item['branch']} "
-               f"in {item['worktree']}.\n{item['intent']}\n{item.get('note') or ''}\n{note}")
-    with store.connect() as conn:
-        conn.executescript(SCHEMA)
-        # Transfer the objective link so the retired attempt cannot dilute progress.
-        conn.execute("UPDATE work SET status = 'reassigned', objective_id = NULL, updated_at = ? WHERE id = ?",
-                     (now, item["id"]))
-        conn.execute("INSERT INTO work (id, agent, repo, base, branch, worktree, intent, status, note, created_at, updated_at, objective_id) "
-                     "VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)",
-                     (new_id, agent, item["repo"], item["base"], item["branch"], item["worktree"], item["intent"], handoff, now, now,
-                      item["objective_id"]))
-    _release_claims(item)
-    coord.post(item["repo"], "owner", handoff, agent, "handoff", new_id)
-    return get(new_id)
+    """Retire an interactive work item and launch a task on its saved worktree.
+
+    Interactive sessions run outside Nexo and cannot be terminated directly;
+    the previous agent is notified via inbox, and any external terminal still
+    editing the shared worktree must stop so it does not collide with the task.
+    """
+    from . import agents, coord, graph, server, trail
+
+    # Serialize duplicate clicks before checking OPEN or creating a task.
+    with _reassign_lock, server._active_lock:
+        if server._restart_pending:
+            raise ValueError("Nexo is restarting")
+        item = _require(work_id, OPEN)
+        agents.get(agent)
+        if agent == item["agent"]:
+            raise ValueError("Choose another agent")
+        wt = Path(item["worktree"])
+        if not (wt / ".git").exists():
+            raise ValueError("Worktree is missing; restore it before reassigning")
+        if gitops.current_branch(wt) != item["branch"]:
+            raise ValueError("Worktree is no longer on the registered branch")
+        handoff = (f"Reassigned from {item['agent']} ({item['id']}). Continue on {item['branch']}.\n\n"
+                   f"Original intent:\n{item['intent']}\n\nHandoff:\n{item.get('note') or ''}\n{note}")
+        task_id = graph.create(handoff, Path(item["repo"]), agent, None, item["base"],
+                               title=item["intent"], objective_id=item["objective_id"], work_id=item["id"])
+        stop_note = (f"Superseded by task {task_id} ({agent}). External {item['agent']} sessions are only "
+                     "notified via inbox; stop any terminal still editing this worktree to avoid collisions.")
+        _exec("UPDATE work SET status = 'superseded', objective_id = NULL, note = ?, updated_at = ? WHERE id = ?",
+              (f"{stop_note}\n\n{handoff}", _now(), item["id"]))
+        _release_claims(item)
+        coord.post(item["repo"], "owner",
+                   f"Stop this work: superseded by task {task_id} ({agent}) on this worktree; do not edit further.",
+                   item["agent"], work_id=item["id"])
+        coord.post(item["repo"], "owner", handoff, agent, "handoff", item["id"])
+        data = {"work_id": item["id"], "task_id": task_id, "branch": item["branch"], "agent": agent}
+        for subject in (f"work:{item['id']}", f"task:{task_id}"):
+            trail.safe_add(subject, "owner", "reassigned", "Work reassigned", handoff, data)
+        try:
+            server._in_background(task_id, graph.execute, task_id)
+        except Exception as exc:
+            store.update(task_id, status="error", note=f"Could not start reassigned task: {exc}", finished_at=_now())
+            trail.safe_add(f"task:{task_id}", "orchestrator", "error", "Reassigned task could not start", str(exc), data)
+            raise
+        return dict(store.get(task_id))
 
 
 def archive(work_id: str, *, superseded_by: str | None = None) -> dict:

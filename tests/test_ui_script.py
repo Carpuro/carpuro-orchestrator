@@ -378,12 +378,16 @@ async function api(){return {drafts:[{criterion_index:0,title:'Draft',task:'CONT
  assert.match(walk(root).map(n=>n.text).join(' '),/1 files/);
  // Historical work has no activity snapshot. Open both closed card columns,
  // including the real summary renderer so its activity reads are covered too.
- for (const status of ['merged','abandoned']) {
+ for (const status of ['merged','abandoned','superseded','reassigned','archived']) {
+   const expectedColumn = status === 'merged' ? 'Done' : 'Discarded';
+   assert.equal(objectiveColumn({status}), expectedColumn);
    const closed={id:'closed-'+status,intent:'Historical work',status,agent:'fake',
      files:[],conflicts:[],exists:false,repo:'/repo',base:'main',branch:'old'};
    historyWork.push(closed); objectiveData[0].work.push({id:closed.id,status});
    renderObjectivePage();
-   walk(root).find(n=>n.cls==='objective-card' && n.dataset.id===closed.id).onclick();
+   const col=walk(root).find(n=>n.dataset?.column===expectedColumn);
+   const card=walk(col).find(n=>n.cls==='objective-card' && n.dataset.id===closed.id);
+   assert.ok(card); card.onclick();
    const panelText=walk($('objectiveDetail')).map(n=>n.text).join(' ');
    assert.match(panelText,/Historical work/); assert.match(panelText,/0 commits/);
    assert.match(panelText,new RegExp(status));
