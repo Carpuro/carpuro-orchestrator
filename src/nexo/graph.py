@@ -191,13 +191,21 @@ def work(state: TaskState) -> TaskState:
         # execution. Without one, its CLI default is unknown: check all pools.
         worker_profile = roles.load()["worker"]
         agy_model = worker_profile.get("model") if worker_profile["agent"] == "antigravity" else None
-        fallback = usage.pick_fallback(state["agent"], [a for a in agents.names() if a != state["agent"]],
-                                       model=agy_model)
-        if fallback:
+        candidates = [a for a in agents.names() if a != state["agent"]]
+        if worker_profile.get("fallback") or agy_model:
+            profile = usage.pick_fallback(state["agent"], candidates,
+                                          model=agy_model, role="worker", return_profile=True,
+                                          current_model=state.get("model"))
+        else:
+            # Keep the original two-argument picker contract for default routing.
+            fallback = usage.pick_fallback(state["agent"], candidates)
+            profile = {"agent": fallback, "model": None} if fallback else None
+        if profile:
+            fallback = profile["agent"]
             note = (f"{agents.DISPLAY_NAMES.get(state['agent'], state['agent'])} hit its usage limit in round {round_}; "
                     f"re-ran the round on {agents.DISPLAY_NAMES.get(fallback, fallback)}.")
             retry_opts = {"permission": _opt(state, "permission", "edit")}
-            fallback_model = agy_model if fallback == "antigravity" else None
+            fallback_model = profile["model"]
             if fallback_model:
                 retry_opts["model"] = fallback_model
             effort = _opt(state, "effort")
@@ -314,24 +322,65 @@ def review(state: TaskState) -> TaskState:
         checks_text = (f"\nCheck command `{_opt(state, 'check_cmd')}` {status}. "
                        f"Output tail:\n```\n{state.get('check_output', '')[-2000:]}\n```\n")
     prompt = REVIEW_TEMPLATE.format(task=state["task"], base=state["base"], diff=diff, checks=checks_text)
-    result = agents.run(
-        agents.get(reviewer),
-        "reviewer",
-        prompt,
-        Path(state["worktree"]),
-        _log(state, f"review-{state['round']}.log"),
-        timeout=_timeout(state),
-        opts={"model": state.get("reviewer_model"), "effort": _opt(state, "reviewer_effort")},
-    )
-    availability.note_run(reviewer, result.exit_code, result.output)
-    matches = VERDICT_RE.findall(result.output)
+    model = state.get("reviewer_model")
+    effort = _opt(state, "reviewer_effort")
+    excluded = {(state["agent"], state.get("model") or "")}
+    limited = []
+    output, note = "", ""
+    while True:
+        level = usage.status(reviewer, model=model)["level"]
+        hit_limit = level in ("limited", "reserve")
+        if not hit_limit:
+            suffix = f"-{len(limited)}-{reviewer}" if limited else ""
+            result = agents.run(
+                agents.get(reviewer), "reviewer", prompt, Path(state["worktree"]),
+                _log(state, f"review-{state['round']}{suffix}.log"), timeout=_timeout(state),
+                opts={"model": model, "effort": effort},
+            )
+            availability.note_run(reviewer, result.exit_code, result.output)
+            output = result.output
+            hit_limit = result.exit_code != 0 and bool(usage.LIMIT_ERROR.search(output))
+        if not hit_limit:
+            if limited:
+                note = "; ".join(f"Reviewer {_who(name)} hit its limit; reviewed by {_who(reviewer)}"
+                                 for name in limited)
+            break
+        limited.append(reviewer)
+        excluded.add((reviewer, model or ""))
+        profile = roles.load()["reviewer"]
+        agy_model = profile.get("model") if profile["agent"] == "antigravity" else None
+        fallback = usage.pick_fallback(
+            reviewer, agents.names(), model=agy_model, role="reviewer", exclude=excluded,
+            return_profile=True, current_model=model,
+        ) if usage.policy()["fallback"] else None
+        if not fallback:
+            reason = "no fallback reviewer available" if usage.policy()["fallback"] else "reviewer fallback disabled"
+            note = f"Reviewer {_who(reviewer)} hit its limit; {reason}. Review UNKNOWN; manual review required."
+            break
+        trail.safe_add(_subject(state), "system", "note", "Reviewer usage limit: trying fallback",
+                       f"Reviewer {_who(reviewer)} hit its limit; retrying review with {_who(fallback['agent'])}",
+                       {"round": state["round"], "from": reviewer, "to": fallback["agent"],
+                        "model": fallback["model"]}, fallback["agent"])
+        reviewer, model = fallback["agent"], fallback["model"]
+        if effort not in agents.get(reviewer).efforts:
+            effort = None
+    matches = VERDICT_RE.findall(output) if not hit_limit else []
     verdict = matches[-1].upper() if matches else "UNKNOWN"
-    store.update(state["task_id"], verdict=verdict)
+    opts = {**state.get("opts", {}), "reviewer_effort": effort}
+    updates = {"verdict": verdict}
+    if note:
+        updates["note"] = note
+        trail.safe_add(_subject(state), "system", "note", "Reviewer fallback result", note,
+                       {"round": state["round"], "verdict": verdict}, reviewer)
+    store.update(state["task_id"], **updates)
+    if hit_limit:
+        output = note + ("\n\n" + output if output else "")
     trail.safe_add(_subject(state), "reviewer", "verdict",
                    f"{_who(reviewer)}: " + {"APPROVE": "approve", "CHANGES": "changes requested"}.get(verdict, "no clear verdict"),
-                   result.output.strip(), {"verdict": verdict, "round": state["round"],
-                   "model": state.get("reviewer_model") or "default"}, reviewer)
-    return {"review": result.output, "verdict": verdict}
+                   output.strip(), {"verdict": verdict, "round": state["round"],
+                   "model": model or "default"}, reviewer)
+    return {"review": output, "verdict": verdict, "reviewer": reviewer,
+            "reviewer_model": model, "opts": opts}
 
 
 def after_review(state: TaskState) -> Literal["review_feedback", "gate"]:

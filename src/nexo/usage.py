@@ -297,22 +297,48 @@ def describe(st: dict) -> str:
     return " · ".join(parts)
 
 
-def pick_fallback(current: str, candidates: list[str], model: str | None = None) -> str | None:
-    """Pick most headroom; `model` selects the pool if falling back to Antigravity."""
-    from . import availability
+def pick_fallback(current: str, candidates: list[str], model: str | None = None, *,
+                  role: str | None = None, exclude: set[tuple[str, str]] | None = None,
+                  return_profile: bool = False, current_model: str | None = None) -> str | dict | None:
+    """Try the role chain, then most headroom. Optionally return the selected model.
+
+    `model` selects the pool for an automatic Antigravity candidate. Explicit
+    chain entries use their own model. Exclusions identify agent/model pairs.
+    """
+    from . import availability, roles
 
     available = availability.snapshot()
+    excluded = exclude or set()
+
+    def eligible(name, selected_model):
+        if (name, selected_model or "") in excluded:
+            return None
+        entry = available.get(name, {})
+        if not entry.get("installed") or entry.get("signed_in") is not True:
+            return None
+        st = status(name, model=selected_model) if selected_model else status(name)
+        if st["level"] in ("limited", "reserve"):
+            return None
+        return st
+
+    def selected(name, selected_model):
+        return {"agent": name, "model": selected_model or None} if return_profile else name
+
+    for entry in roles.load()[role].get("fallback", []) if role else []:
+        name, selected_model = entry["agent"], entry.get("model")
+        if (name in candidates and (name, selected_model or "") != (current, current_model or "")
+                and eligible(name, selected_model) is not None):
+            return selected(name, selected_model)
+
     best, best_room = None, -1.0
     for name in candidates:
         if name == current:
             continue
-        entry = available.get(name, {})
-        if not entry.get("installed") or entry.get("signed_in") is not True:
-            continue
-        st = status(name, model=model) if model else status(name)
-        if st["level"] in ("limited", "reserve"):
+        selected_model = model if name == "antigravity" else None
+        st = eligible(name, selected_model)
+        if st is None:
             continue
         room = st["headroom"] if st["headroom"] is not None else 50.0  # unknown: assume middling
         if room > best_room:
             best, best_room = name, room
-    return best
+    return selected(best, model if best == "antigravity" else None) if best else None
