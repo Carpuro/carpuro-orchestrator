@@ -44,6 +44,7 @@ function applyNavigation(settings) {
   $("workspaceShortcut").hidden = !settings.items.find(i => i.id === "workspace").visible;
   $("newBtn").replaceChildren(navigationIcon("new_task"), document.createTextNode(" " + navigationLabel("new_task")));
   $("newBtn").hidden = !settings.items.find(i => i.id === "new_task").visible;
+  if (typeof updateTasksTabBadge === "function") updateTasksTabBadge();
   filterNavigation($("menuSearch").value.toLowerCase());
 }
 
@@ -80,6 +81,10 @@ function renderNavigationDraft() {
 function openNavigationSettings() {
   $("appMenu").open = false;
   $("themeSelect").value = window.nexoTheme.get();
+  if ($("desktopNotifyToggle")) {
+    $("desktopNotifyToggle").checked = desktopNotificationsEnabled();
+    updateDesktopNotifyStatus();
+  }
   navigationDraft = navigationSettings.items.map(item => ({ ...item }));
   $("navSettingsError").textContent = ""; renderNavigationDraft(); $("navSettingsDlg").showModal();
 }
@@ -212,6 +217,20 @@ function initInterface() {
   $("aTest").onchange = () => $("aSave").textContent = agentSaveLabel();
   $("aCancel").onclick = () => { restoreAgentSetup(); libraryTab = "account"; renderLibraryDetail(); };
   $("aSave").onclick = saveAgentSetup;
+  if ($("desktopNotifyToggle")) {
+    $("desktopNotifyToggle").checked = desktopNotificationsEnabled();
+    $("desktopNotifyToggle").onchange = async () => {
+      const enabled = $("desktopNotifyToggle").checked;
+      prefSet("nexo.desktopNotifications", enabled ? "on" : "off");
+      if (enabled && typeof Notification !== "undefined" && Notification.permission === "default" && typeof Notification.requestPermission === "function") {
+        try { await Notification.requestPermission(); } catch (e) {}
+      }
+      updateDesktopNotifyStatus();
+    };
+  }
+  if (typeof window !== "undefined" && typeof setInterval === "function") {
+    setInterval(updateLiveStripTimers, 1000);
+  }
 }
 
 let libraryItems = [], librarySelected = null, libraryTab = "account", libraryHarnesses = {}, libraryModels = {};
@@ -750,6 +769,19 @@ function objectiveColumn(item) {
   return "In progress";
 }
 
+const BOARD_FILTERS = ["running", "needs_you", "queued", "all"];
+function readBoardFilter() {
+  try {
+    const v = localStorage.getItem("nexo.boardFilter");
+    return BOARD_FILTERS.includes(v) ? v : "all";
+  } catch (e) { return "all"; }
+}
+function saveBoardFilter(value) {
+  boardFilter = BOARD_FILTERS.includes(value) ? value : "all";
+  try { localStorage.setItem("nexo.boardFilter", boardFilter); } catch (e) {}
+}
+let boardFilter = readBoardFilter();
+
 function renderObjectivePage() {
   if (!selectedObjective || objectiveDrag || document.activeElement?.closest("#objectiveMain input, #objectiveMain textarea, #objectiveMain select")) return;
   const objective = objectiveData.find(o => o.id === selectedObjective);
@@ -795,11 +827,33 @@ function renderObjectivePage() {
     for (const message of planning.messages || []) row.append(el("p", "muted", message));
     root.append(row);
   }
+  const matchBoardItem = (item, key) => {
+    if (key === "all") return true;
+    if (key === "running") return item.kind === "work" ? isRunningWork(item) : isRunningTask(item);
+    if (key === "needs_you") return item.kind === "work" ? workNeedsYouItem(item) : taskNeedsYou(item);
+    if (key === "queued") return item.kind !== "work" && !isRunningTask(item) && item.status === "ready";
+    return true;
+  };
+  const filterBar = el("div", "board-filters");
+  filterBar.setAttribute("role", "group");
+  filterBar.setAttribute("aria-label", "Filter board items");
+  for (const [key, title] of [["running", "Running"], ["needs_you", "Needs you"], ["queued", "Queued"], ["all", "All"]]) {
+    const count = items.filter(it => matchBoardItem(it, key)).length;
+    const btn = el("button", "board-filter" + (boardFilter === key ? " on" : ""));
+    btn.type = "button";
+    btn.dataset.filter = key;
+    btn.setAttribute("aria-pressed", String(boardFilter === key));
+    btn.append(title, " ", el("span", "board-filter-count", String(count)));
+    btn.onclick = () => { saveBoardFilter(key); renderObjectivePage(); };
+    filterBar.append(btn);
+  }
+  root.append(filterBar);
+  const filteredItems = items.filter(it => matchBoardItem(it, boardFilter));
   const board = el("div", "objective-board");
   const pendingColumns = el("div", "objective-pending"); board.append(pendingColumns);
   for (const name of ["Backlog", "Ready", "In progress", "In review", "Done", "Discarded"]) {
     const group = el(name === "Discarded" ? "details" : "section", "objective-column"); group.dataset.column = name;
-    const columnItems = items.filter(t => objectiveColumn(t) === name).sort((a,b) => (a.priority ?? Infinity) - (b.priority ?? Infinity) || a.id.localeCompare(b.id));
+    const columnItems = filteredItems.filter(t => objectiveColumn(t) === name).sort((a,b) => (a.priority ?? Infinity) - (b.priority ?? Infinity) || a.id.localeCompare(b.id));
     group.append(el(name === "Discarded" ? "summary" : "h4", null, `${name} · ${columnItems.length}`));
     for (const item of columnItems) {
       const card = el("div", "objective-card"); card.dataset.id = item.id; card.tabIndex = 0;
@@ -1064,14 +1118,135 @@ function projectQueue(project, rerender) {
   return row;
 }
 
+const URGENCY_RUNNING_RE = /^(queued|preparing|working|committing|checking|reviewing|auto-resolving|merging|approve…|reject…|revise…)/;
+const URGENCY_CLOSED = new Set(["merged", "rejected", "cancelled", "discarded"]);
+const URGENCY_NEEDS_YOU = new Set(["awaiting_approval", "failed", "error", "merge_failed", "no_changes", "interrupted"]);
+const WORK_RUNNING_STATES = new Set(["editing", "starting", "working", "checking", "reviewing"]);
+const WORK_NEEDS_YOU_STATES = new Set(["submitted", "ready to merge", "in review", "stalled", "orphaned", "missing"]);
+
+function isRunningTask(t) {
+  if (!t || URGENCY_CLOSED.has(t.status)) return false;
+  return Boolean(t.running) || URGENCY_RUNNING_RE.test(t.status || "");
+}
+
+function taskNeedsYou(t) {
+  if (!t || URGENCY_CLOSED.has(t.status) || isRunningTask(t)) return false;
+  return URGENCY_NEEDS_YOU.has(t.status)
+    || Boolean(t.merge_conflicts && t.merge_conflicts.length)
+    || t.rebase_state === "needs conflict resolution";
+}
+
+function isRunningWork(w) {
+  if (!w) return false;
+  const st = w.activity?.state || "";
+  if (st) return WORK_RUNNING_STATES.has(st);
+  return w.status === "active";
+}
+
+function workNeedsYouItem(w) {
+  if (!w || isRunningWork(w)) return false;
+  if (["merged", "done", "abandoned", "archived", "superseded", "reassigned"].includes(w.status)) return false;
+  const st = w.activity?.state || w.status || "";
+  return w.status === "submitted" || WORK_NEEDS_YOU_STATES.has(st) || Boolean(w.conflicts && w.conflicts.length);
+}
+
+function formatElapsed(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
+  const s = Math.floor(seconds);
+  if (s >= 3600) {
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+    return `${h}h ${String(m).padStart(2, "0")}m`;
+  }
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function urgencyGroups(taskList) {
+  const running = [], needsYou = [], queued = [], rest = [];
+  for (const t of taskList || []) {
+    if (!t || (t.group_id || "").startsWith("bench-") || URGENCY_CLOSED.has(t.status)) continue;
+    if (isRunningTask(t)) running.push(t);
+    else if (taskNeedsYou(t)) needsYou.push(t);
+    else if (t.status === "ready") queued.push(t);
+    else rest.push(t);
+  }
+  const byUpdated = (a, b) => (b.updated_at || b.created_at || "").localeCompare(a.updated_at || a.created_at || "");
+  running.sort(byUpdated);
+  needsYou.sort(byUpdated);
+  queued.sort((a, b) => (a.priority ?? Infinity) - (b.priority ?? Infinity)
+    || (a.created_at || "").localeCompare(b.created_at || "")
+    || String(a.id || "").localeCompare(String(b.id || "")));
+  return { running, needsYou, queued, rest };
+}
+
+function runningSummary(taskList, workList, options = {}) {
+  const now = Number.isFinite(options.now) ? options.now : Date.now();
+  const groups = urgencyGroups(taskList || []);
+  const externalWork = (workList || []).filter(w => w && w.kind !== "task");
+  const workRunning = externalWork.filter(isRunningWork);
+  const workNeedsYou = externalWork.filter(workNeedsYouItem);
+  const shortTitle = (t) => t.title || String(t.task || "").trim().split(/\r?\n/)[0] || t.id || "";
+  const taskStep = (t) => {
+    if (typeof stepState === "function") return stepState(t).current;
+    const map = { working: "Work", preparing: "Work", queued: "Work", committing: "Commit", checking: "Checks",
+      reviewing: "Review", awaiting_approval: "Approval", merging: "Merged" };
+    return map[t.status] || t.status || "Work";
+  };
+  const elapsedFor = (item) => {
+    if (Number.isFinite(item.current_round_seconds)) return Math.max(0, item.current_round_seconds);
+    const ts = Date.parse(item.updated_at || item.created_at || "");
+    return Number.isFinite(ts) ? Math.max(0, (now - ts) / 1000) : 0;
+  };
+  const runningItems = [
+    ...groups.running.map(t => ({
+      kind: "task", id: t.id, agent: t.agent, title: shortTitle(t),
+      step: taskStep(t), elapsedSeconds: elapsedFor(t),
+      since: Number.isFinite(t.current_round_seconds) ? now - t.current_round_seconds * 1000 : Date.parse(t.updated_at || t.created_at || "") || now,
+      item: t,
+    })),
+    ...workRunning.map(w => ({
+      kind: "work", id: w.id, agent: w.agent, title: w.intent || w.branch || w.id,
+      step: w.activity?.state || w.status || "active", elapsedSeconds: elapsedFor(w),
+      since: Date.parse(w.activity?.last_change || w.updated_at || w.created_at || "") || now,
+      item: w,
+    })),
+  ];
+  const needsYouItems = [
+    ...groups.needsYou.map(t => ({ kind: "task", id: t.id, title: shortTitle(t), item: t })),
+    ...workNeedsYou.map(w => ({ kind: "work", id: w.id, title: w.intent || w.branch || w.id, item: w })),
+  ];
+  let maxParallel = options.maxParallel;
+  if (!Number.isFinite(maxParallel) || maxParallel <= 0) {
+    const activeProjects = (options.projects || []).filter(p => p && !p.archived);
+    const enabledProjects = activeProjects.filter(p => p.queue_enabled !== false);
+    const pool = enabledProjects.length ? enabledProjects : activeProjects;
+    maxParallel = pool.length ? pool.reduce((sum, p) => sum + (Number(p.max_parallel) || 2), 0) : 2;
+  }
+  const next = groups.queued[0] ? { id: groups.queued[0].id, title: shortTitle(groups.queued[0]) } : null;
+  return {
+    runningCount: runningItems.length,
+    maxParallel,
+    runningItems,
+    needsYouCount: needsYouItems.length,
+    needsYouItems,
+    queuedCount: groups.queued.length,
+    queued: groups.queued,
+    nextQueued: next,
+    visible: runningItems.length > 0 || needsYouItems.length > 0 || groups.queued.length > 0,
+  };
+}
+
 function renderLevels() {
   const box = $("workBoard"); if (!box) return;
   box.replaceChildren();
   const visibleTasks = tasks.filter(t => !(t.group_id || "").startsWith("bench-"));
   const archivedRepo = repo => projectData.some(p => p.archived && p.repos.some(r => sameRepo(r, repo)));
   const currentTasks = visibleTasks.filter(t => !taskClosed(t) && !archivedRepo(t.repo)), closedTasks = visibleTasks.filter(taskClosed);
-  const attentionTasks = listMode === "current" ? currentTasks.filter(needsAttention) : [];
   const currentWork = workItems.filter(w => w.kind !== "task" && !archivedRepo(w.repo));
+  const urgency = listMode === "current" ? urgencyGroups(currentTasks) : { running: [], needsYou: [], queued: [], rest: [] };
+  const runningWork = listMode === "current" ? currentWork.filter(isRunningWork) : [];
+  const needsYouWork = listMode === "current" ? currentWork.filter(workNeedsYouItem) : [];
+  const urgencyTaskIds = new Set([...urgency.running, ...urgency.needsYou].map(t => t.id));
+  const urgencyWorkIds = new Set([...runningWork, ...needsYouWork].map(w => w.id));
 
   const bar = el("div", "level-bar");
   const tab = (mode, text, n) => {
@@ -1120,12 +1295,24 @@ function renderLevels() {
     if (chips.children.length) box.append(chips);
   }
 
-  if (attentionTasks.length) {
-    const sec = el("div", "level-attention");
-    sec.append(el("div", "level-attention-head", `Needs attention · ${attentionTasks.length}`));
-    attentionTasks.sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || "")).forEach(t => sec.append(taskRow(t)));
+  const runningTotal = urgency.running.length + runningWork.length;
+  if (runningTotal) {
+    const sec = el("div", "level-urgency level-running");
+    sec.append(el("div", "level-urgency-head running", `Running · ${runningTotal}`));
+    urgency.running.forEach(t => sec.append(taskRow(t)));
+    runningWork.forEach(w => sec.append(workRow(w)));
     box.append(sec);
   }
+
+  const needsYouTotal = urgency.needsYou.length + needsYouWork.length;
+  if (needsYouTotal) {
+    const sec = el("div", "level-urgency level-needs-you level-attention");
+    sec.append(el("div", "level-urgency-head warn level-attention-head", `Needs you · ${needsYouTotal}`));
+    urgency.needsYou.forEach(t => sec.append(taskRow(t)));
+    needsYouWork.forEach(w => sec.append(workRow(w)));
+    box.append(sec);
+  }
+
   const groups = new Map();
   const add = (repo, kind, obj) => {
     const project = projectData.find(p => p.repos.some(r => sameRepo(r, repo)));
@@ -1137,11 +1324,13 @@ function renderLevels() {
   if (listMode === "history") {
     historyWork.forEach(w => add(w.repo, "history", w)); closedTasks.forEach(t => add(t.repo, "task", t));
   } else {
-    currentWork.forEach(w => add(w.repo, "work", w)); currentTasks.filter(t => !needsAttention(t)).forEach(t => add(t.repo, "task", t));
+    currentWork.filter(w => !urgencyWorkIds.has(w.id)).forEach(w => add(w.repo, "work", w));
+    currentTasks.filter(t => !urgencyTaskIds.has(t.id)).forEach(t => add(t.repo, "task", t));
   }
   projectData.filter(p => !p.archived).forEach(p => { if (!groups.has(p.id)) groups.set(p.id, []); });
-  if (!groups.size) {
+  if (!groups.size && !runningTotal && !needsYouTotal) {
     box.append(el("div", "empty", listMode === "history" ? "Nothing closed yet." : "Nothing in progress. Start a new task, or look in History."));
+    if (typeof renderLiveStrip === "function") renderLiveStrip();
     return;
   }
   const latest = (rows) => rows.reduce((m, r) => (r.when > m ? r.when : m), "");
@@ -1188,6 +1377,7 @@ function renderLevels() {
     }
     box.append(sec);
   }
+  if (typeof renderLiveStrip === "function") renderLiveStrip();
 }
 
 function openWorkItem(id) {
@@ -1197,6 +1387,173 @@ function openWorkItem(id) {
   const item = workItems.find(w => w.id === id);
   if (item) renderWorkPanel(item);
   loadWorkBoard().catch(() => {});
+}
+
+// ---------------------------------------------------------------- live strip, tab badge & desktop notifications
+function updateTasksTabBadge(summary) {
+  const nav = $("navTasks");
+  if (!nav) return;
+  const s = summary || runningSummary(
+    typeof tasks !== "undefined" ? tasks : [],
+    typeof workItems !== "undefined" ? workItems : [],
+    { projects: typeof projectData !== "undefined" ? projectData : [] }
+  );
+  let host = nav.querySelector ? nav.querySelector(".nav-badges") : null;
+  if (!host) {
+    host = el("span", "nav-badges");
+    host.id = "navTasksBadges";
+    const entry = nav.querySelector && nav.querySelector(".nav-entry");
+    (entry || nav).append(host);
+  }
+  host.replaceChildren();
+  if (s.runningCount > 0) {
+    const b = el("span", "nav-badge run", `●${s.runningCount}`);
+    b.title = `${s.runningCount} running`;
+    host.append(b);
+  }
+  if (s.needsYouCount > 0) {
+    const b = el("span", "nav-badge warn", `⚠${s.needsYouCount}`);
+    b.title = `${s.needsYouCount} need you`;
+    host.append(b);
+  }
+  host.hidden = !host.children.length;
+}
+
+function renderLiveStrip() {
+  const summary = runningSummary(
+    typeof tasks !== "undefined" ? tasks : [],
+    typeof workItems !== "undefined" ? workItems : [],
+    { projects: typeof projectData !== "undefined" ? projectData : [] }
+  );
+  updateTasksTabBadge(summary);
+  const strip = $("liveStrip");
+  if (!strip) return;
+  if (!summary.visible) {
+    strip.hidden = true;
+    strip.replaceChildren();
+    return;
+  }
+  strip.hidden = false;
+  strip.replaceChildren();
+  const lbl = el("span", "live-label" + (summary.runningCount ? " active" : ""), `RUNNING ${summary.runningCount}/${summary.maxParallel}`);
+  strip.append(lbl);
+  for (const r of summary.runningItems) {
+    const chip = el("button", "live-chip live-chip-run");
+    chip.type = "button";
+    chip.title = `${r.title} · ${r.step}`;
+    if (r.agent && typeof logo === "function") chip.append(logo(r.agent, "sm"));
+    chip.append(el("span", "live-chip-title", r.title));
+    const meta = el("span", "live-chip-meta");
+    meta.append(r.step + " · ");
+    const elapsed = el("span", "live-elapsed", formatElapsed(r.elapsedSeconds));
+    elapsed.dataset.since = String(r.since);
+    meta.append(elapsed);
+    chip.append(meta);
+    chip.onclick = () => {
+      if (typeof setView === "function" && typeof view !== "undefined" && view !== "tasks") setView("tasks");
+      if (r.kind === "work") openWorkItem(r.id);
+      else if (typeof select === "function") select(r.id);
+    };
+    strip.append(chip);
+  }
+  if (summary.needsYouCount > 0) {
+    const warn = el("button", "live-chip live-chip-warn", `${summary.needsYouCount} need you`);
+    warn.type = "button";
+    warn.title = "Open tasks needing your attention";
+    warn.onclick = () => {
+      if (typeof setView === "function" && typeof view !== "undefined" && view !== "tasks") setView("tasks");
+      if (listMode !== "current") { listMode = "current"; prefSet("nexo.listMode", "current"); renderLevels(); }
+      const first = summary.needsYouItems[0];
+      if (first) {
+        if (first.kind === "work") openWorkItem(first.id);
+        else if (typeof select === "function") select(first.id);
+      }
+    };
+    strip.append(warn);
+  }
+  if (summary.queuedCount > 0) {
+    const nextText = summary.nextQueued ? ` · next: ${summary.nextQueued.title}` : "";
+    const q = el("button", "live-queued", `${summary.queuedCount} queued${nextText}`);
+    q.type = "button";
+    if (summary.nextQueued) {
+      q.title = `Next queued: ${summary.nextQueued.title}`;
+      q.onclick = () => {
+        if (typeof setView === "function" && typeof view !== "undefined" && view !== "tasks") setView("tasks");
+        if (typeof select === "function") select(summary.nextQueued.id);
+      };
+    }
+    strip.append(q);
+  }
+}
+
+function updateLiveStripTimers() {
+  const strip = $("liveStrip");
+  if (!strip || strip.hidden || !strip.querySelectorAll) return;
+  const now = Date.now();
+  for (const node of strip.querySelectorAll(".live-elapsed")) {
+    const since = Number(node.dataset.since);
+    if (Number.isFinite(since)) node.textContent = formatElapsed(Math.max(0, (now - since) / 1000));
+  }
+}
+
+const NOTIFY_STATUSES = new Set(["awaiting_approval", "merge_failed", "failed"]);
+const lastTaskStatuses = new Map();
+let taskNotificationsSeeded = false;
+
+function desktopNotificationsEnabled() {
+  return prefGet("nexo.desktopNotifications", "off") === "on";
+}
+
+function updateDesktopNotifyStatus() {
+  const note = $("desktopNotifyStatus");
+  if (!note) return;
+  if (!desktopNotificationsEnabled()) { note.textContent = ""; return; }
+  if (typeof Notification === "undefined") {
+    note.textContent = "Desktop notifications are not supported in this browser; in-app toasts will be used instead.";
+  } else if (Notification.permission === "denied") {
+    note.textContent = "Notifications are blocked by browser/webview permissions; in-app toasts will be used instead.";
+  } else if (Notification.permission === "default") {
+    note.textContent = "Allow notifications when prompted, or in-app toasts will be used as a fallback.";
+  } else {
+    note.textContent = "Desktop notifications enabled.";
+  }
+}
+
+function sendDesktopNotification(task) {
+  const titleMap = { awaiting_approval: "Nexo · Needs approval", merge_failed: "Nexo · Merge failed", failed: "Nexo · Task failed" };
+  const title = titleMap[task.status] || "Nexo · Task update";
+  const body = task.title || String(task.task || "").trim().split(/\r?\n/)[0] || task.id || "Task needs attention";
+  if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+    try {
+      const n = new Notification(title, { body, tag: `nexo-task-${task.id}` });
+      n.onclick = () => {
+        try { if (typeof window !== "undefined" && window.focus) window.focus(); } catch (e) {}
+        if (typeof setView === "function") setView("tasks");
+        if (typeof select === "function") select(task.id);
+      };
+      return "notification";
+    } catch (e) { /* fall through to toast */ }
+  }
+  if (typeof toast === "function") toast(`${title}: ${body}`);
+  return "fallback";
+}
+
+function checkTaskNotifications(taskList) {
+  const list = (taskList || []).filter(t => t && !(t.group_id || "").startsWith("bench-"));
+  if (!taskNotificationsSeeded) {
+    for (const t of list) lastTaskStatuses.set(t.id, t.status);
+    taskNotificationsSeeded = true;
+    return [];
+  }
+  const fired = [];
+  for (const t of list) {
+    const prev = lastTaskStatuses.get(t.id);
+    lastTaskStatuses.set(t.id, t.status);
+    if (prev !== t.status && NOTIFY_STATUSES.has(t.status) && desktopNotificationsEnabled()) {
+      fired.push({ id: t.id, status: t.status, via: sendDesktopNotification(t) });
+    }
+  }
+  return fired;
 }
 
 function renderWorkPanel(item) {

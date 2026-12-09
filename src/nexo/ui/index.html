@@ -50,6 +50,7 @@
   <button class="btn primary" id="newBtn" title="New task (N)">+ New task</button>
   <button class="btn" id="chatToggle" type="button" aria-expanded="false" aria-controls="chatPanel" title="Toggle Advisor chat">Chat</button>
 </header>
+<div class="live-strip" id="liveStrip" role="region" aria-label="Live activity" hidden></div>
 
 <div class="app-shell">
 <div class="app-main">
@@ -294,6 +295,9 @@
   <h3 id="navSettingsTitle">Settings</h3>
   <label for="themeSelect">Theme</label>
   <select id="themeSelect"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
+  <h4>Notifications</h4>
+  <label class="toggle" for="desktopNotifyToggle"><input type="checkbox" id="desktopNotifyToggle"> Desktop notifications when a task needs approval, fails, or fails to merge</label>
+  <p class="small" id="desktopNotifyStatus"></p>
   <h4>Navigation</h4>
   <p class="small">Rename items, change their order, or hide the ones you do not use. Tasks stays visible.</p>
   <div id="navSettingRows"></div><div class="err" id="navSettingsError" role="status"></div>
