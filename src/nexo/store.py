@@ -29,6 +29,18 @@ CREATE TABLE IF NOT EXISTS task_events (
     data TEXT
 );
 CREATE INDEX IF NOT EXISTS task_events_task ON task_events(task_id, created_at);
+CREATE TABLE IF NOT EXISTS task_followups (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    round INTEGER NOT NULL DEFAULT 1,
+    severity TEXT NOT NULL,
+    text TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    backlog_task_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS task_followups_task ON task_followups(task_id, created_at);
 CREATE TABLE IF NOT EXISTS tasks (
     id          TEXT PRIMARY KEY,
     task        TEXT NOT NULL,
@@ -230,3 +242,68 @@ def reorder(task_id: str, repos: list[str], body: dict) -> None:
             conn.execute("UPDATE tasks SET priority=?, updated_at=? WHERE id=?", (body["priority"], _now(), task_id))
         else:
             raise ValueError("Provide before or an integer priority")
+
+
+def add_followups(task_id: str, round_: int, findings: list[dict]) -> list[dict]:
+    """Persist P2/P3 follow-up suggestions for a task, deduplicating by severity and text."""
+    if not findings:
+        return []
+    now = _now()
+    created = []
+    with connect() as conn:
+        existing = {
+            (r["severity"], r["text"].strip().lower())
+            for r in conn.execute("SELECT severity, text FROM task_followups WHERE task_id=?", (task_id,))
+        }
+        for item in findings:
+            severity = (item.get("severity") or "").strip().upper()
+            text = (item.get("text") or "").strip()
+            if severity not in ("P2", "P3") or not text:
+                continue
+            key = (severity, text.lower())
+            if key in existing:
+                continue
+            existing.add(key)
+            fid = new_id()
+            conn.execute(
+                "INSERT INTO task_followups (id, task_id, round, severity, text, status, backlog_task_id, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, 'open', NULL, ?, ?)",
+                (fid, task_id, int(round_ or 1), severity, text, now, now),
+            )
+            created.append({
+                "id": fid, "task_id": task_id, "round": int(round_ or 1),
+                "severity": severity, "text": text, "status": "open",
+                "backlog_task_id": None, "created_at": now, "updated_at": now,
+            })
+    return created
+
+
+def followups(task_id: str) -> list[dict]:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM task_followups WHERE task_id=? ORDER BY severity, created_at, id",
+            (task_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_followup(followup_id: str) -> dict | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM task_followups WHERE id = ? OR id LIKE ?",
+            (followup_id, f"{followup_id}%"),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def update_followup(followup_id: str, **fields) -> dict:
+    allowed = {"status", "backlog_task_id"}
+    unknown = set(fields) - allowed
+    if unknown:
+        raise ValueError(f"Cannot update followup fields: {unknown}")
+    fields["updated_at"] = _now()
+    assignments = ", ".join(f"{k} = ?" for k in fields)
+    with connect() as conn:
+        conn.execute(f"UPDATE task_followups SET {assignments} WHERE id = ?", (*fields.values(), followup_id))
+        row = conn.execute("SELECT * FROM task_followups WHERE id = ?", (followup_id,)).fetchone()
+    return dict(row)

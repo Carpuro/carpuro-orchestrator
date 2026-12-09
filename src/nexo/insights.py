@@ -74,8 +74,8 @@ def scoreboard() -> dict:
                 p["n"] += 1
                 p["ok"] += ok
 
-        if row["reviewer"] and row["verdict"] in ("APPROVE", "CHANGES") and row["status"] != "awaiting_approval":
-            approved = row["verdict"] == "APPROVE"
+        if row["reviewer"] and row["verdict"] in ("APPROVE", "APPROVE_WITH_FOLLOWUPS", "CHANGES") and row["status"] != "awaiting_approval":
+            approved = row["verdict"] in ("APPROVE", "APPROVE_WITH_FOLLOWUPS")
             good = row["status"] in SUCCESS and row["check_status"] != "failed"
             r = reviewer[_key(row["reviewer"], row["reviewer_model"])]
             r["n"] += 1

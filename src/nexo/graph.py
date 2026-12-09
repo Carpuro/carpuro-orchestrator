@@ -27,7 +27,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
-from . import agents, availability, config, connections, context, gitops, store, trail, usage
+from . import agents, availability, config, connections, context, gitops, projects, store, trail, usage
 from .proc import HIDDEN
 from . import roles, runtime, settings
 
@@ -50,23 +50,110 @@ You are reviewing another coding agent's change. Do NOT modify any files.
 
 Task given to the worker:
 {task}
-
+{owner_scope}
 Diff against {base}:
 ```diff
 {diff}
 ```
 {checks}
-Check correctness, scope (only what the task asked), obvious bugs and missing
+Check correctness, scope (only what the task and any owner Revise feedback asked), obvious bugs and missing
 pieces. Judge the diff above: untracked caches or build/test artifacts in the
 working tree are not part of the change. Everything you need is in the diff
 above; do not run commands unless a fact cannot be checked from the diff, and
-never modify files. Be concise. End your answer with exactly one line:
+never modify files. Be concise.
+
+Classify every finding with one of these severities:
+- [P0] data loss, security vulnerability, or crash
+- [P1] bug in requested behavior or missing requested requirement
+- [P2] edge case or minor gap (follow-up, does not block approval)
+- [P3] polish, style, or nice-to-have (follow-up, does not block approval)
+
+Format each finding on its own line starting with `- [P0]`, `- [P1]`, `- [P2]`, or `- [P3]`.
+Only P0/P1 findings should trigger CHANGES. If only P2/P3 findings remain, use APPROVE_WITH_FOLLOWUPS.
+
+End your answer with exactly one line:
 VERDICT: APPROVE
+or
+VERDICT: APPROVE_WITH_FOLLOWUPS
 or
 VERDICT: CHANGES
 """
 
-VERDICT_RE = re.compile(r"VERDICT:\s*(APPROVE|CHANGES)", re.IGNORECASE)
+FOLLOWUP_REVIEW_TEMPLATE = """\
+You are reviewing round {round} of another coding agent's change. Do NOT modify any files.
+
+Task given to the worker:
+{task}
+{owner_scope}
+Previous findings to verify:
+{previous_findings}
+
+Changes since the last review round (delta only):
+```diff
+{diff}
+```
+{checks}
+For each previous finding, report whether it is FIXED or NOT FIXED, e.g.:
+- [P1] [FIXED] <finding>
+- [P1] [NOT FIXED] <finding>: <reason>
+
+Only report NEW findings if they are P0 (data loss/security) or P1 (bug in requested behavior).
+Do not raise new P2/P3 issues in round 2+.
+Everything you need is in the delta above; do not run commands unless a fact cannot be checked from the diff, and
+never modify files. Be concise.
+
+End your answer with exactly one line:
+VERDICT: APPROVE
+or
+VERDICT: APPROVE_WITH_FOLLOWUPS
+or
+VERDICT: CHANGES
+"""
+
+VERDICT_RE = re.compile(r"VERDICT:\s*(APPROVE_WITH_FOLLOWUPS|APPROVE|CHANGES)\b", re.IGNORECASE)
+FINDING_LINE_RE = re.compile(
+    r"^\s*(?:[-*]\s+|\d+\.\s+)?(?:\*\*)?\[?(P[0-3])\]?(?:\*\*)?(?:[\s:—-]+|$)(.*)$",
+    re.IGNORECASE,
+)
+STATUS_PREFIX_RE = re.compile(
+    r"^(?:\*\*)?\[?(FIXED|NOT[_ ]FIXED)\]?(?:\*\*)?(?:[\s:—-]+|$)(.*)$",
+    re.IGNORECASE,
+)
+STATUS_SUFFIX_RE = re.compile(
+    r"^(.*?)[\s:—-]+(?:\*\*)?\[?(FIXED|NOT[_ ]FIXED)\]?(?:\*\*)?\s*$",
+    re.IGNORECASE,
+)
+
+
+def parse_findings(text: str) -> list[dict]:
+    """Extract structured P0-P3 findings and optional FIXED / NOT FIXED status from review text."""
+    findings = []
+    for line in (text or "").splitlines():
+        m = FINDING_LINE_RE.match(line)
+        if not m:
+            continue
+        severity = m.group(1).upper()
+        rest = m.group(2).strip()
+        status = "open"
+        sm = STATUS_PREFIX_RE.match(rest)
+        if sm:
+            status = "fixed" if sm.group(1).upper() == "FIXED" else "not_fixed"
+            rest = sm.group(2).strip()
+        else:
+            em = STATUS_SUFFIX_RE.match(rest)
+            if em and em.group(1).strip():
+                rest = em.group(1).strip()
+                status = "fixed" if em.group(2).upper() == "FIXED" else "not_fixed"
+        if rest or status != "open":
+            findings.append({"severity": severity, "text": rest, "status": status})
+    return findings
+
+
+def parse_review(text: str) -> tuple[str, list[dict]]:
+    """Parse verdict and structured findings from a reviewer response."""
+    matches = VERDICT_RE.findall(text or "")
+    verdict = matches[-1].upper() if matches else "UNKNOWN"
+    return verdict, parse_findings(text)
 
 
 class TaskState(TypedDict, total=False):
@@ -98,6 +185,11 @@ class TaskState(TypedDict, total=False):
     auto_resolving: bool
     auto_resolve_attempts: int
     round_base: str
+    last_review_head: str
+    owner_feedback: list[str]
+    findings: list[dict]
+    blocking_findings: list[dict]
+    previous_findings: list[dict]
     merge_unresolved: list[str]
 
 
@@ -316,13 +408,54 @@ def check_feedback(state: TaskState) -> TaskState:
                         f"Fix the cause. Output:\n{state.get('check_output', '')}"}
 
 
+def _owner_revise_feedback(state: TaskState) -> list[str]:
+    """Return all owner Revise feedback in chronological order."""
+    items = []
+    try:
+        for ev in trail.events(_subject(state)):
+            if (ev["actor"] == "owner" and ev["kind"] == "decision"
+                    and (ev.get("data") or {}).get("action") == "revise"):
+                body = (ev.get("body") or "").strip()
+                if body:
+                    items.append(body)
+    except Exception:
+        pass
+    for fb in state.get("owner_feedback") or []:
+        text = (fb or "").strip()
+        if text and text not in items:
+            items.append(text)
+    return items
+
+
+def _owner_scope_block(state: TaskState) -> str:
+    items = _owner_revise_feedback(state)
+    if not items:
+        return ""
+    lines = [f"{i}. {text}" for i, text in enumerate(items, 1)]
+    return (
+        "\nAdditional scope requested by the owner (Revise feedback — treat as part of the task scope, not out of scope):\n"
+        + "\n".join(lines)
+        + "\n"
+    )
+
+
 def review(state: TaskState) -> TaskState:
     reviewer = state.get("reviewer")
     if not reviewer:
-        return {"review": "", "verdict": None}
+        return {"review": "", "verdict": None, "findings": [], "blocking_findings": []}
     store.update(state["task_id"], status=(f"auto-resolving conflicts (round {state['auto_resolve_attempts']})"
                  if state.get("auto_resolving") else "reviewing"))
-    diff = gitops.diff(Path(state["worktree"]), state["base"])
+    wt = Path(state["worktree"])
+    current_head = gitops.git("rev-parse", "HEAD", cwd=wt).strip()
+    is_followup = state.get("round", 1) >= 2 and bool(state.get("last_review_head") or state.get("round_base"))
+    if is_followup:
+        delta_base = state.get("last_review_head") or state.get("round_base")
+        try:
+            diff = gitops.git("diff", delta_base, "HEAD", cwd=wt)
+        except gitops.GitError:
+            diff = gitops.diff(wt, state["base"])
+    else:
+        diff = gitops.diff(wt, state["base"])
     if len(diff) > MAX_DIFF_CHARS:
         diff = diff[:MAX_DIFF_CHARS] + "\n... [diff truncated]"
     checks_text = ""
@@ -330,7 +463,18 @@ def review(state: TaskState) -> TaskState:
         status = "PASSED" if state["check_ok"] else "FAILED"
         checks_text = (f"\nCheck command `{_opt(state, 'check_cmd')}` {status}. "
                        f"Output tail:\n```\n{state.get('check_output', '')[-2000:]}\n```\n")
-    prompt = REVIEW_TEMPLATE.format(task=state["task"], base=state["base"], diff=diff, checks=checks_text)
+    owner_scope = _owner_scope_block(state)
+    if is_followup:
+        prev = state.get("previous_findings") or []
+        prev_text = "\n".join(f"- [{f['severity']}] {f['text']}" for f in prev) if prev else "None."
+        prompt = FOLLOWUP_REVIEW_TEMPLATE.format(
+            round=state["round"], task=state["task"], owner_scope=owner_scope,
+            previous_findings=prev_text, diff=diff, checks=checks_text,
+        )
+    else:
+        prompt = REVIEW_TEMPLATE.format(
+            task=state["task"], owner_scope=owner_scope, base=state["base"], diff=diff, checks=checks_text,
+        )
     model = state.get("reviewer_model")
     effort = _opt(state, "reviewer_effort")
     excluded = {(state["agent"], state.get("model") or "")}
@@ -342,7 +486,7 @@ def review(state: TaskState) -> TaskState:
         if not hit_limit:
             suffix = f"-{len(limited)}-{reviewer}" if limited else ""
             result = agents.run(
-                agents.get(reviewer), "reviewer", prompt, Path(state["worktree"]),
+                agents.get(reviewer), "reviewer", prompt, wt,
                 _log(state, f"review-{state['round']}{suffix}.log"), timeout=_timeout(state),
                 opts={"model": model, "effort": effort},
             )
@@ -373,8 +517,29 @@ def review(state: TaskState) -> TaskState:
         reviewer, model = fallback["agent"], fallback["model"]
         if effort not in agents.get(reviewer).efforts:
             effort = None
-    matches = VERDICT_RE.findall(output) if not hit_limit else []
-    verdict = matches[-1].upper() if matches else "UNKNOWN"
+    if hit_limit:
+        verdict, findings = "UNKNOWN", []
+    else:
+        verdict, findings = parse_review(output)
+    blocking_sevs = set(projects.auto_fix_severities(state["repo"]))
+    active_findings = [f for f in findings if f["status"] != "fixed"]
+    blocking_findings = [f for f in active_findings if f["severity"] in blocking_sevs]
+    followup_findings = [f for f in active_findings if f["severity"] in ("P2", "P3") and f["severity"] not in blocking_sevs]
+    if findings and not hit_limit:
+        if blocking_findings:
+            verdict = "CHANGES"
+        elif followup_findings:
+            if verdict in ("CHANGES", "APPROVE", "APPROVE_WITH_FOLLOWUPS"):
+                verdict = "APPROVE_WITH_FOLLOWUPS"
+        elif verdict == "CHANGES":
+            verdict = "APPROVE"
+    if followup_findings:
+        store.add_followups(state["task_id"], state["round"], followup_findings)
+    elif active_findings and state["round"] >= _max_rounds(state):
+        # If max rounds reached with open P2/P3 findings (e.g. project configured P2 as blocking), still offer follow-ups.
+        p23 = [f for f in active_findings if f["severity"] in ("P2", "P3")]
+        if p23:
+            store.add_followups(state["task_id"], state["round"], p23)
     opts = {**state.get("opts", {}), "reviewer_effort": effort}
     updates = {"verdict": verdict}
     if note:
@@ -384,17 +549,27 @@ def review(state: TaskState) -> TaskState:
     store.update(state["task_id"], **updates)
     if hit_limit:
         output = note + ("\n\n" + output if output else "")
+    verdict_label = {
+        "APPROVE": "approve",
+        "APPROVE_WITH_FOLLOWUPS": "approve with follow-ups",
+        "CHANGES": "changes requested",
+    }.get(verdict, "no clear verdict")
     trail.safe_add(_subject(state), "reviewer", "verdict",
-                   f"{_who(reviewer)}: " + {"APPROVE": "approve", "CHANGES": "changes requested"}.get(verdict, "no clear verdict"),
+                   f"{_who(reviewer)}: {verdict_label}",
                    output.strip(), {"verdict": verdict, "round": state["round"],
-                   "model": model or "default"}, reviewer)
+                   "model": model or "default", "findings": findings}, reviewer)
     return {"review": output, "verdict": verdict, "reviewer": reviewer,
-            "reviewer_model": model, "opts": opts}
+            "reviewer_model": model, "opts": opts, "last_review_head": current_head,
+            "findings": findings, "blocking_findings": blocking_findings,
+            "previous_findings": active_findings}
 
 
 def after_review(state: TaskState) -> Literal["review_feedback", "gate"]:
-    if (state.get("verdict") == "CHANGES" and _opt(state, "auto_fix", True)
-            and state["round"] < _max_rounds(state)):
+    if not _opt(state, "auto_fix", True) or state["round"] >= _max_rounds(state):
+        return "gate"
+    if state.get("findings"):
+        return "review_feedback" if state.get("blocking_findings") else "gate"
+    if state.get("verdict") == "CHANGES":
         return "review_feedback"
     return "gate"
 
@@ -402,7 +577,13 @@ def after_review(state: TaskState) -> Literal["review_feedback", "gate"]:
 def review_feedback(state: TaskState) -> TaskState:
     trail.safe_add(_subject(state), "orchestrator", "auto_fix", "Auto-fix triggered: reviewer requested changes",
                    state.get("review", ""), {"round": state["round"], "next_round": state["round"] + 1})
-    return {"feedback": state.get("review", "")}
+    blocking = state.get("blocking_findings") or []
+    if blocking:
+        lines = [f"- [{f['severity']}] {f['text']}" for f in blocking]
+        feedback = "Fix these blocking review findings:\n" + "\n".join(lines) + "\n\nFull review:\n" + state.get("review", "")
+    else:
+        feedback = state.get("review", "")
+    return {"feedback": feedback}
 
 
 def gate(state: TaskState) -> TaskState:
@@ -434,7 +615,7 @@ def gate(state: TaskState) -> TaskState:
         return {"decision": {"stop_conflicts": True}}
     if not _opt(state, "auto_merge", False):
         return {"decision": {}}
-    reviewed_ok = state.get("verdict") == "APPROVE" or (
+    reviewed_ok = state.get("verdict") in ("APPROVE", "APPROVE_WITH_FOLLOWUPS") or (
         not state.get("reviewer") and state.get("check_ok") is True)
     checks_ok = state.get("check_ok") is not False
     blocker = gitops.merge_blockers(Path(state["repo"]), state["base"])
@@ -483,7 +664,64 @@ def after_approval(state: TaskState) -> Literal["merge", "discard", "set_feedbac
 
 
 def set_feedback(state: TaskState) -> TaskState:
-    return {"feedback": state["decision"].get("feedback", "")}
+    fb = state["decision"].get("feedback", "")
+    history = list(state.get("owner_feedback") or [])
+    if fb.strip():
+        history.append(fb.strip())
+    return {"feedback": fb, "owner_feedback": history}
+
+
+def create_followup_backlog(task_id: str, followup_id: str) -> dict:
+    """Turn an open P2/P3 follow-up suggestion into a backlog task."""
+    row = store.get(task_id)
+    if row is None:
+        raise ValueError(f"No task matching '{task_id}'")
+    item = store.get_followup(followup_id)
+    if item is None or item["task_id"] != row["id"]:
+        raise ValueError(f"No follow-up matching '{followup_id}' on task {row['id']}")
+    if item["status"] != "open":
+        raise ValueError(f"Follow-up {item['id']} is already {item['status']}")
+    summary_line = item["text"].splitlines()[0].strip()
+    title = f"[{item['severity']}] {summary_line}"[:60]
+    new_task_id = create(
+        task=f"Follow-up ({item['severity']}) from task {row['id']}:\n{item['text']}",
+        repo=Path(row["repo"]),
+        agent=row["agent"],
+        reviewer=row["reviewer"],
+        base=row["base"],
+        title=title,
+        model=row["model"],
+        reviewer_model=row["reviewer_model"],
+        options=store.options(row),
+        objective_id=row["objective_id"],
+        backlog=True,
+    )
+    updated = store.update_followup(item["id"], status="created", backlog_task_id=new_task_id)
+    trail.safe_add(
+        f"task:{row['id']}", "owner", "followup",
+        f"Created backlog item {new_task_id}", item["text"],
+        {"followup_id": item["id"], "backlog_task_id": new_task_id, "severity": item["severity"]},
+    )
+    return {"followup": updated, "task_id": new_task_id}
+
+
+def dismiss_followup(task_id: str, followup_id: str) -> dict:
+    """Dismiss an open P2/P3 follow-up suggestion."""
+    row = store.get(task_id)
+    if row is None:
+        raise ValueError(f"No task matching '{task_id}'")
+    item = store.get_followup(followup_id)
+    if item is None or item["task_id"] != row["id"]:
+        raise ValueError(f"No follow-up matching '{followup_id}' on task {row['id']}")
+    if item["status"] != "open":
+        raise ValueError(f"Follow-up {item['id']} is already {item['status']}")
+    updated = store.update_followup(item["id"], status="dismissed")
+    trail.safe_add(
+        f"task:{row['id']}", "owner", "followup",
+        f"Dismissed {item['severity']} follow-up", item["text"],
+        {"followup_id": item["id"], "severity": item["severity"]},
+    )
+    return {"followup": updated}
 
 
 def _archive_diff(state: TaskState) -> None:
