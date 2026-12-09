@@ -30,13 +30,14 @@ CREATE TABLE IF NOT EXISTS work (
     branch      TEXT NOT NULL,
     worktree    TEXT NOT NULL,
     intent      TEXT NOT NULL,
-    status      TEXT NOT NULL,          -- active | submitted | merged | abandoned
+    status      TEXT NOT NULL,          -- active | submitted | paused | merged | abandoned | archived | superseded | reassigned
     note        TEXT,
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL
 );
 """
 OPEN = ("active", "submitted", "paused")
+CLOSED = ("merged", "abandoned", "archived", "superseded", "reassigned")
 EXTRA_COLUMNS = {"objective_id": "TEXT"}
 AGENT_RE = re.compile(r"^[a-z][a-z0-9-]{1,24}$")
 _reassign_lock = threading.Lock()
@@ -413,7 +414,12 @@ def pause(work_id: str) -> dict:
 
 
 def reassign(work_id: str, agent: str, note: str = "") -> dict:
-    """Retire an interactive work item and launch a task on its saved worktree."""
+    """Retire an interactive work item and launch a task on its saved worktree.
+
+    Interactive sessions run outside Nexo and cannot be terminated directly;
+    the previous agent is notified via inbox, and any external terminal still
+    editing the shared worktree must stop so it does not collide with the task.
+    """
     from . import agents, coord, graph, server, trail
 
     # Serialize duplicate clicks before checking OPEN or creating a task.
@@ -433,10 +439,13 @@ def reassign(work_id: str, agent: str, note: str = "") -> dict:
                    f"Original intent:\n{item['intent']}\n\nHandoff:\n{item.get('note') or ''}\n{note}")
         task_id = graph.create(handoff, Path(item["repo"]), agent, None, item["base"],
                                title=item["intent"], objective_id=item["objective_id"], work_id=item["id"])
+        stop_note = (f"Superseded by task {task_id} ({agent}). External {item['agent']} sessions are only "
+                     "notified via inbox; stop any terminal still editing this worktree to avoid collisions.")
         _exec("UPDATE work SET status = 'superseded', objective_id = NULL, note = ?, updated_at = ? WHERE id = ?",
-              (f"Superseded by task {task_id}\n{handoff}", _now(), item["id"]))
+              (f"{stop_note}\n\n{handoff}", _now(), item["id"]))
         _release_claims(item)
-        coord.post(item["repo"], "owner", f"Stop this work: superseded by task {task_id} ({agent}).",
+        coord.post(item["repo"], "owner",
+                   f"Stop this work: superseded by task {task_id} ({agent}) on this worktree; do not edit further.",
                    item["agent"], work_id=item["id"])
         coord.post(item["repo"], "owner", handoff, agent, "handoff", item["id"])
         data = {"work_id": item["id"], "task_id": task_id, "branch": item["branch"], "agent": agent}

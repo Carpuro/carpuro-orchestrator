@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from nexo import coord, gitops, graph, server, store, trail, work
+from nexo import coord, gitops, graph, projects, server, store, trail, work
 
 
 def test_reassign_executes_one_task_on_preserved_branch(repo, monkeypatch):
@@ -37,12 +37,16 @@ def test_reassign_executes_one_task_on_preserved_branch(repo, monkeypatch):
     assert (wt / "hello.txt").exists()
     assert "prior.txt" in gitops.git("diff", "--name-only", f"{original['base']}...HEAD", cwd=wt)
     assert work.items(str(repo)) == []
-    assert coord.inbox(str(repo), "claude")[0]["body"].startswith("Stop this work:")
+    stop_msg = coord.inbox(str(repo), "claude")[0]["body"]
+    assert stop_msg.startswith("Stop this work:")
+    assert "do not edit further" in stop_msg
     events = [event for event in trail.events(replacement["id"]) if event["kind"] == "reassigned"]
     assert len(events) == 1
     assert events[0]["data"]["work_id"] == original["id"]
     assert events[0]["data"]["task_id"] == replacement["id"]
-    assert replacement["id"] in work.get(original["id"])["note"]
+    original_note = work.get(original["id"])["note"]
+    assert replacement["id"] in original_note
+    assert "notified via inbox" in original_note
     with pytest.raises(ValueError, match="superseded"):
         work.reassign(original["id"], "fake")
     assert launched == [replacement["id"]]
@@ -80,3 +84,23 @@ def test_reassign_launch_failure_is_visible_and_does_not_duplicate(repo, monkeyp
     with pytest.raises(ValueError, match="superseded"):
         work.reassign(original["id"], "fake")
     assert len(store.all_tasks()) == 1
+
+
+@pytest.mark.parametrize("closed_status", ["superseded", "archived", "reassigned"])
+def test_closed_reassigned_and_archived_work_do_not_block_project_delete(repo, closed_status, monkeypatch):
+    if closed_status == "superseded":
+        monkeypatch.setattr(server, "_in_background", lambda task_id, fn, *args: fn(*args))
+        original = work.start(repo, "claude", "Create hello.txt")
+        replacement = work.reassign(original["id"], "fake", "Finish hello.txt")
+        graph.resume(replacement["id"], "approve")
+    elif closed_status == "archived":
+        item = work.start(repo, "claude", "Archive work")
+        work.archive(item["id"])
+    else:
+        item = work.start(repo, "claude", "Legacy reassigned work")
+        work._set(item["id"], "reassigned")
+
+    project = projects.all_projects()[0]
+    deleted = projects.lifecycle(project["id"], "delete")
+    assert deleted["deleted"] is True
+    assert not projects.all_projects(include_archived=True)

@@ -138,7 +138,7 @@ def lifecycle(project_id: str, action: str) -> dict:
         if action == "delete":
             reasons = []
             for table, closed in (("tasks", {"merged", "rejected", "cancelled", "no_changes", "done", "discarded"}),
-                                  ("work", {"merged", "abandoned", "reassigned"})):
+                                  ("work", set(work.CLOSED))):
                 count = sum(repo_key(r["repo"]) in repos and r["status"] not in closed
                             for r in conn.execute(f"SELECT repo, status FROM {table}"))
                 if count:

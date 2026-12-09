@@ -58,8 +58,10 @@ Today's Nexo task = a Task with one Worker; compare mode = a Task with several W
 | 60 min | **stalled** (orange) | **Reassign** (handoff with context to another agent), **Pause** |
 | 24 h, or handed off and not picked up | **orphaned** (red) | **Archive** (keep branch, remove worktree), **Abandon** |
 
-Show the reason on the card (e.g. "handed off to Codex, not picked up"). A reassigned worker
-starts from the previous worker's branch and handoff; the old one is archived.
+Show the reason on the card (e.g. "handed off to Codex, not picked up"). Reassign marks the
+previous work `superseded`, releases its claims, posts a stop notice to the previous agent's
+inbox, and starts a Nexo task on the preserved branch and worktree (external agent terminals
+cannot be stopped by Nexo, so close any session still editing that worktree to avoid collisions).
 
 ---
 
