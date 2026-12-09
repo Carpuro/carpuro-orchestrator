@@ -6,7 +6,30 @@ from pathlib import Path
 
 import pytest
 
-PAGE = Path(__file__).resolve().parents[1] / "src" / "nexo" / "ui" / "index.html"
+UI_DIR = Path(__file__).resolve().parents[1] / "src" / "nexo" / "ui"
+PAGE = UI_DIR / "index.html"
+
+
+def _js(name: str) -> str:
+    return (UI_DIR / "js" / name).read_text(encoding="utf-8")
+
+
+def _referenced_assets() -> tuple[list[str], list[str]]:
+    import re
+    html = PAGE.read_text(encoding="utf-8")
+    styles = re.findall(r'<link\s+rel="stylesheet"\s+href="([^"]+)"', html)
+    scripts = re.findall(r'<script\s+src="([^"]+)"', html)
+    return styles, scripts
+
+
+def _all_page_js() -> str:
+    """Concatenate all app scripts under ui/js/ in the exact order index.html loads them."""
+    _, scripts = _referenced_assets()
+    parts = []
+    for src in scripts:
+        if src.startswith("/js/"):
+            parts.append((UI_DIR / src.lstrip("/")).read_text(encoding="utf-8"))
+    return "\n".join(parts)
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
@@ -185,10 +208,10 @@ async function api(url) { gets.push(url); if(nextGet instanceof Error) throw nex
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_objective_order_and_task_spec_below_tabs():
     from nexo.proc import HIDDEN
-    html = PAGE.read_text(encoding="utf-8")
+    detail_js = _js("detail.js")
     interface = PAGE.with_name("interface.js").read_text(encoding="utf-8")
     sorting = "function sortedObjectives(" + interface.split("function sortedObjectives(", 1)[1].split("function projectQueue", 1)[0]
-    rendering = "function renderDetail()" + html.split("function renderDetail()", 1)[1].split("function mergeRecoveryBox", 1)[0]
+    rendering = "function renderDetail()" + detail_js.split("function renderDetail()", 1)[1].split("function mergeRecoveryBox", 1)[0]
     assert "for (const objective of sortedObjectives(project))" in interface
     script = r'''
 const assert=require('node:assert/strict');
@@ -253,9 +276,9 @@ for (const status of ['awaiting_approval','merge_failed','failed','error']) {
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_step_state_and_objective_progress():
     from nexo.proc import HIDDEN
-    html = PAGE.read_text(encoding="utf-8")
+    detail_js = _js("detail.js")
     interface = PAGE.with_name("interface.js").read_text(encoding="utf-8")
-    helpers = "function stepState(task)" + html.split("function stepState(task)", 1)[1].split("function taskDetailHeader", 1)[0]
+    helpers = "function stepState(task)" + detail_js.split("function stepState(task)", 1)[1].split("function taskDetailHeader", 1)[0]
     helpers += "function objectiveProgress(objective, items)" + interface.split("function objectiveProgress(objective, items)", 1)[1].split("function detailTarget", 1)[0]
     script = "const assert=require('node:assert/strict');\n" + helpers + r'''
 assert.equal(stepState({status:'backlog'}).current, 'Work');
@@ -296,11 +319,11 @@ assert.equal(items[1].status,'working'); assert.equal(objective.criteria[1].met,
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_objective_board_keeps_task_detail_inline_and_drafts_unstarted():
     from nexo.proc import HIDDEN
-    html = PAGE.read_text(encoding="utf-8")
+    detail_js = _js("detail.js")
     interface = PAGE.with_name("interface.js").read_text(encoding="utf-8")
     workspace = "let selectedObjective" + interface.split("let selectedObjective", 1)[1].split("const repoName", 1)[0]
     workspace += "function appendQueuePlan(" + interface.split("function appendQueuePlan(", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
-    header = "function stepState(task)" + html.split("function stepState(task)", 1)[1].split("function renderDetail()", 1)[0]
+    header = "function stepState(task)" + detail_js.split("function stepState(task)", 1)[1].split("function renderDetail()", 1)[0]
     work_panel = "function renderWorkPanel(item)" + interface.split("function renderWorkPanel(item)", 1)[1].split("// ---------------------------------------------------------------- worker review", 1)[0]
     work_summary = "function briefSummary(item)" + interface.split("function briefSummary(item)", 1)[1].split("async function requestSummary", 1)[0]
     script = r'''
@@ -404,11 +427,13 @@ def test_update_banner_retry_discard_and_worker_actions():
     import re
     from nexo.proc import HIDDEN
     html = PAGE.read_text(encoding="utf-8")
+    all_js = _all_page_js()
+    detail_js = _js("detail.js")
     interface = PAGE.with_name("interface.js").read_text(encoding="utf-8")
     chat_js = PAGE.with_name("chat.js").read_text(encoding="utf-8")
-    assert not re.search(r"\b(?:alert|confirm|prompt)\(", html + interface + chat_js)
+    assert not re.search(r"\b(?:alert|confirm|prompt)\(", html + all_js + interface + chat_js)
     banner = "async function checkForUpdate()" + interface.split("async function checkForUpdate()", 1)[1].split("// Only in a real page:", 1)[0]
-    recovery = "function taskRecoveryBox(d)" + html.split("function taskRecoveryBox(d)", 1)[1].split("function decisionBox(d)", 1)[0]
+    recovery = "function taskRecoveryBox(d)" + detail_js.split("function taskRecoveryBox(d)", 1)[1].split("function decisionBox(d)", 1)[0]
     workers = "function workerControls(item)" + interface.split("function workerControls(item)", 1)[1]
     script = r'''
 const assert = require('node:assert/strict');
@@ -456,10 +481,10 @@ async function refresh(){} async function loadWorkBoard(){} function renderDetai
 def test_task_readiness_and_recovery_controls():
     from nexo.proc import HIDDEN
 
-    html = PAGE.read_text(encoding="utf-8")
+    detail_js = _js("detail.js")
     interface = PAGE.with_name("interface.js").read_text(encoding="utf-8")
     readiness = interface.split("function readinessCard(item)", 1)[1].split('// ---------------------------------------------------------------- "Nexo was updated"', 1)[0]
-    recovery = html.split("function mergeRecoveryBox(d)", 1)[1].split("function decisionBox(d)", 1)[0]
+    recovery = detail_js.split("function mergeRecoveryBox(d)", 1)[1].split("function decisionBox(d)", 1)[0]
     script = r'''
 const assert = require('node:assert/strict');
 function el(tag, cls, text) {
@@ -549,9 +574,10 @@ async function api(url) {
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_ui_request_times_out_and_agents_do_not_wait_for_usage():
-    html = PAGE.read_text(encoding="utf-8")
-    api_function = "async function api(" + html.split("async function api(", 1)[1].split("const post", 1)[0]
-    agents_function = "async function loadAgents()" + html.split("async function loadAgents()", 1)[1].split('$("agClose")', 1)[0]
+    core_js = _js("core.js")
+    agents_js = _js("agents.js")
+    api_function = "async function api(" + core_js.split("async function api(", 1)[1].split("const post", 1)[0]
+    agents_function = "async function loadAgents()" + agents_js.split("async function loadAgents()", 1)[1].split('$("agClose")', 1)[0]
     script = r'''
 const assert = require('node:assert/strict');
 const TOKEN='test'; let calls=0;
@@ -576,21 +602,30 @@ let fetch = (path, opts) => { calls++; return new Promise((resolve,reject)=>
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_page_script_parses():
+    import re
     html = PAGE.read_text(encoding="utf-8")
-    script = html.split("<script>")[1].split("</script>")[0]
+    inline_scripts = re.findall(r"<script>(.*?)</script>", html, re.S)
     check = "const src = require('fs').readFileSync(0, 'utf8'); new Function(src);"
-    proc = subprocess.run(["node", "-e", check], input=script, capture_output=True, text=True, encoding="utf-8")
-    assert proc.returncode == 0, proc.stderr
-    for file in [PAGE.with_name("workspace.js"), PAGE.with_name("interface.js"), PAGE.with_name("chat.js"), PAGE.parent / "vendor" / "xterm.js"]:
-        proc = subprocess.run(["node", "-e", check], input=file.read_text(encoding="utf-8"), capture_output=True, text=True, encoding="utf-8")
+    for script in inline_scripts:
+        proc = subprocess.run(["node", "-e", check], input=script, capture_output=True, text=True, encoding="utf-8")
         assert proc.returncode == 0, proc.stderr
+    _, script_srcs = _referenced_assets()
+    for src in script_srcs:
+        file = UI_DIR / src.lstrip("/")
+        proc = subprocess.run(["node", "-e", check], input=file.read_text(encoding="utf-8"), capture_output=True, text=True, encoding="utf-8")
+        assert proc.returncode == 0, f"{src}: {proc.stderr}"
+    # Also verify all split scripts parse when concatenated in index.html load order.
+    combined = "\n".join(inline_scripts) + "\n" + _all_page_js()
+    proc = subprocess.run(["node", "-e", check], input=combined, capture_output=True, text=True, encoding="utf-8")
+    assert proc.returncode == 0, proc.stderr
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_usage_cards_render_cached_unknown_and_limited_data():
     html = PAGE.read_text(encoding="utf-8")
-    assert "codex-watermark" not in html
-    functions = "function windowLabel" + html.split("function windowLabel", 1)[1].split("const yesNo", 1)[0]
+    agents_js = _js("agents.js")
+    assert "codex-watermark" not in html and "codex-watermark" not in agents_js
+    functions = "function windowLabel" + agents_js.split("function windowLabel", 1)[1].split("const yesNo", 1)[0]
     script = r'''
 const assert = require('node:assert/strict');
 function el(tag, cls, text) {
@@ -729,8 +764,8 @@ assert.equal(setupHost.children[0],$('agentSetupPanel'));
 def test_trail_groups_rounds_preserves_full_comments_and_expansion():
     from nexo.proc import HIDDEN
 
-    html = PAGE.read_text(encoding="utf-8")
-    functions = "const trailExpanded" + html.split("const trailExpanded", 1)[1].split("function renderDetail", 1)[0]
+    detail_js = _js("detail.js")
+    functions = "const trailExpanded" + detail_js.split("const trailExpanded", 1)[1].split("function renderDetail", 1)[0]
     script = r'''
 const assert = require('node:assert/strict');
 function el(tag, cls, text) {
@@ -761,8 +796,8 @@ assert.equal(trailView(events).children.filter(n=>n.tag==='details')[1].open,tru
 def test_order_agents_keeps_saved_appends_new_and_drops_unknown():
     from nexo.proc import HIDDEN
 
-    html = PAGE.read_text(encoding="utf-8")
-    fn = "function orderAgents(" + html.split("function orderAgents(", 1)[1].split("function loadAgentOrder(", 1)[0]
+    agents_js = _js("agents.js")
+    fn = "function orderAgents(" + agents_js.split("function orderAgents(", 1)[1].split("function loadAgentOrder(", 1)[0]
     script = r'''
 const assert = require('node:assert/strict');
 ''' + fn + r'''
@@ -899,8 +934,8 @@ async function post(url, body) {
 def test_reset_countdown_and_agent_activity():
     from nexo.proc import HIDDEN
 
-    html = PAGE.read_text(encoding="utf-8")
-    code = "function resetCountdown" + html.split("function resetCountdown", 1)[1].split("let agTab", 1)[0]
+    agents_js = _js("agents.js")
+    code = "function resetCountdown" + agents_js.split("function resetCountdown", 1)[1].split("let agTab", 1)[0]
     script = code + r'''
 const assert = require('node:assert/strict');
 const now = Date.parse('2026-01-10T12:00:00Z');
@@ -923,3 +958,66 @@ assert.equal(none.successRate, null); assert.equal(none.avgSeconds, null); asser
 '''
     proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
     assert proc.returncode == 0, proc.stderr
+
+
+def test_index_html_is_slim():
+    lines = PAGE.read_text(encoding="utf-8").splitlines()
+    assert len(lines) < 500, f"index.html has {len(lines)} lines (expected < 500)"
+    assert "<style>" not in "\n".join(lines)
+
+
+def test_no_duplicate_functions_across_ui_scripts():
+    import re
+    _, script_srcs = _referenced_assets()
+    seen: dict[str, str] = {}
+    duplicates: list[tuple[str, str, str]] = []
+    pattern = re.compile(r"^(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(", re.M)
+    for src in script_srcs:
+        if src.startswith("/vendor/"):
+            continue
+        text = (UI_DIR / src.lstrip("/")).read_text(encoding="utf-8")
+        for name in pattern.findall(text):
+            if name in seen:
+                duplicates.append((name, seen[name], src))
+            else:
+                seen[name] = src
+    assert not duplicates, f"Duplicate top-level functions: {duplicates}"
+
+
+def test_all_referenced_assets_exist_and_are_served():
+    import threading
+    import urllib.error
+    import urllib.request
+    from nexo import server
+
+    styles, scripts = _referenced_assets()
+    assert styles and scripts
+
+    httpd = server.Server(("127.0.0.1", 0), server.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    try:
+        for href in styles:
+            path = UI_DIR / href.lstrip("/")
+            assert path.is_file(), f"Missing stylesheet: {href}"
+            with urllib.request.urlopen(base + href) as res:
+                assert res.status == 200
+                assert res.headers["Content-Type"].startswith("text/css"), href
+                assert res.read() == path.read_bytes()
+        for src in scripts:
+            path = UI_DIR / src.lstrip("/")
+            assert path.is_file(), f"Missing script: {src}"
+            with urllib.request.urlopen(base + src) as res:
+                assert res.status == 200
+                assert res.headers["Content-Type"].startswith("text/javascript"), src
+                assert res.read() == path.read_bytes()
+
+        # Verify path traversal and cross-type requests are rejected.
+        for bad in ("/css/../index.html", "/js/../index.html", "/css/core.js", "/js/tokens.css", "/css/missing.css"):
+            req = urllib.request.Request(base + bad, headers={"X-Nexo-Token": server.TOKEN})
+            with pytest.raises(urllib.error.HTTPError) as exc:
+                urllib.request.urlopen(req)
+            assert exc.value.code == 404, bad
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

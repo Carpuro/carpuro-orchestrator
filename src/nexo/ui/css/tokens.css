@@ -1,0 +1,38 @@
+/* Semantic roles; compatibility aliases keep existing views in sync. */
+:root {
+  --bg: var(--slate-1); --surface-1: var(--slate-2); --surface-2: var(--slate-3);
+  --surface-2-hover: var(--slate-4); --surface-3: var(--slate-4);
+  --border: var(--slate-6); --border-strong: var(--slate-7);
+  --text: var(--slate-12); --text-2: var(--slate-11); --text-3: var(--slate-10);
+  --accent: var(--indigo-9); --accent-text: var(--indigo-11); --accent-bg: var(--indigo-a3);
+  --accent-ink: var(--solid-ink); --solid-ink: #fcfcfd; /* Light Slate 1 for solid fills in both themes. */
+  --running: var(--indigo-11); --running-bg: var(--indigo-a3); --running-edge: var(--indigo-9);
+  --review: var(--violet-11); --review-bg: var(--violet-a3); --review-edge: var(--violet-9);
+  --approval: var(--amber-11); --approval-bg: var(--amber-a3); --approval-edge: var(--amber-9);
+  --merged: var(--green-11); --merged-bg: var(--green-a3); --merged-edge: var(--green-9);
+  --failed: var(--red-11); --failed-bg: var(--red-a3); --failed-edge: var(--red-9);
+  --panel: var(--surface-1); --panel-2: var(--surface-2); --line: var(--border);
+  --ink: var(--text); --ink-2: var(--text-2); --ink-3: var(--text-3); --muted: var(--text-2);
+  --ok: var(--merged); --ok-bg: var(--merged-bg); --warn: var(--approval); --warn-bg: var(--approval-bg);
+  --bad: var(--failed); --bad-bg: var(--failed-bg); --run: var(--running); --run-bg: var(--running-bg);
+  --add: var(--green-a3); --add-ink: var(--green-11); --del: var(--red-a3); --del-ink: var(--red-11); --hunk: var(--violet-11);
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-6: 24px;
+  --radius-1: 6px; --radius-2: 10px; --radius-3: 14px;
+  --shadow-soft: 0 2px 8px var(--slate-a3);
+  --shadow-raised: 0 12px 32px #1c202440, 0 4px 12px #1c202426;
+  --shadow-card: var(--shadow-soft);
+  --mono: "Cascadia Code", "JetBrains Mono", Consolas, ui-monospace, monospace;
+  --sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  color-scheme: light;
+}
+/* Slate 11 on dark Slate 3 is Lc 59.1; this small lift clears Lc 60. */
+:root[data-theme="dark"] {
+  color-scheme: dark; --shadow-card: none;
+  --text-2: color-mix(in srgb, var(--slate-11) 96%, var(--slate-12));
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not([data-theme="dark"]) {
+    color-scheme: dark; --shadow-card: none;
+    --text-2: color-mix(in srgb, var(--slate-11) 96%, var(--slate-12));
+  }
+}

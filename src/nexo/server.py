@@ -43,6 +43,7 @@ DELETE_PATH = re.compile(r"^/api/(mcp|secrets)/([a-z0-9][a-z0-9_-]{0,40})/delete
 FACT_PATH = re.compile(r"^/api/context/facts/([0-9a-f]{8})$")
 AGENT_PATH = re.compile(r"^/api/agents/([a-z0-9-]{1,32})/verify$")
 LOGO_PATH = re.compile(r"^/logos/([a-z0-9-]{1,40})\.svg$")
+UI_STATIC_PATH = re.compile(r"^/(css|js)/([a-z0-9][a-z0-9-]{0,60})\.(css|js)$")
 TERMINAL_PATH = re.compile(r"^/api/terminals/([0-9a-f]{12})(?:/(input|resize|close))?$")
 CHAT_THREAD_PATH = re.compile(r"^/api/chat/threads/([0-9a-f]{4,32})(?:/(delete))?$")
 ASSETS = {"/vendor/radix-colors.css": ("ui/vendor/radix-colors.css", "text/css"),
@@ -576,6 +577,18 @@ class Handler(BaseHTTPRequestHandler):
         if path in ASSETS:
             file, mime = ASSETS[path]
             return self._send(200, self._asset(file), mime)
+        static = UI_STATIC_PATH.match(path)
+        if static and static.group(1) == static.group(3):
+            folder, stem, ext = static.groups()
+            rel = f"ui/{folder}/{stem}.{ext}"
+            mime = "text/css" if ext == "css" else "text/javascript"
+            snapshot = getattr(self.server, "ui_files", {})
+            if rel in snapshot:
+                return self._send(200, snapshot[rel], mime)
+            file = resources.files("nexo").joinpath(rel)
+            if file.is_file():
+                return self._send(200, file.read_bytes(), mime)
+            return self._error(404, "Not found")
         logo = LOGO_PATH.match(path)
         if logo:
             file = resources.files("nexo").joinpath(f"ui/logos/{logo.group(1)}.svg")
@@ -1006,6 +1019,13 @@ class Server(ThreadingHTTPServer):
     def __init__(self, *args, **kwargs):
         # Keep one coherent UI/backend version while source files are updated.
         names = {"ui/index.html", *(file for file, _ in ASSETS.values())}
+        ui_root = resources.files("nexo").joinpath("ui")
+        for folder, ext in (("css", ".css"), ("js", ".js")):
+            sub = ui_root.joinpath(folder)
+            if hasattr(sub, "is_dir") and sub.is_dir():
+                for entry in sub.iterdir():
+                    if entry.is_file() and entry.name.endswith(ext):
+                        names.add(f"ui/{folder}/{entry.name}")
         self.ui_files = {name: resources.files("nexo").joinpath(name).read_bytes() for name in names}
         super().__init__(*args, **kwargs)
 

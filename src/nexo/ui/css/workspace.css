@@ -1,0 +1,33 @@
+body.workspace-open .agents { display: none; }
+.workbench { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.ws-toolbar { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--line); }
+.ws-toolbar select { max-width: 490px; min-width: 180px; }
+.ws-location { font: 11px var(--mono); color: var(--ink-2); padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.ws-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 230px minmax(0, 1fr); }
+.ws-explorer { border-right: 1px solid var(--line); overflow: auto; padding: var(--space-2) var(--space-2); }
+.ws-explorer button { display: block; width: 100%; text-align: left; background: transparent; color: var(--ink-2); border: 0; border-radius: var(--radius-1); padding: var(--space-1) var(--space-2); font-size: 12px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-explorer button:hover, .ws-explorer button.on { background: var(--accent-bg); color: var(--accent-text); }
+.ws-center { min-width: 0; min-height: 0; display: grid; grid-template-rows: minmax(100px, 1fr) 8px minmax(130px, var(--terminal-height, 260px)); }
+.ws-editor { display: flex; flex-direction: column; min-height: 0; }
+.ws-filebar { display: flex; align-items: center; gap: var(--space-2); min-height: 40px; padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--line); }
+.ws-filename { font: 12px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-editbody { display: flex; flex: 1; min-height: 0; overflow: hidden; background: var(--panel); }
+.ws-lines { width: 54px; flex: none; margin: 0; padding: var(--space-3) var(--space-2); text-align: right; font: 13px/21px var(--mono); color: var(--ink-3); background: var(--panel-2); overflow: hidden; user-select: none; }
+#wsCode { flex: 1; min-width: 0; resize: none; border: 0; border-radius: 0; margin: 0; padding: var(--space-3); outline: none; font: 13px/21px var(--mono); background: transparent; color: var(--ink); tab-size: 4; white-space: pre; overflow: auto; }
+#wsDiff { flex: 1; min-height: 0; overflow: auto; }
+#wsDiff .code { max-height: none; margin: 0; }
+#wsEditBody[hidden], #wsDiff[hidden] { display: none; }
+.ws-changes-heading { display: block; padding: var(--space-2) var(--space-1); }
+.ws-explorer button.ws-change { color: var(--accent-text); }
+.ws-split { cursor: row-resize; background: var(--panel-2); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); touch-action: none; }
+.ws-split:hover { background: var(--accent); }
+.ws-terminal { min-height: 0; display: flex; flex-direction: column; background: var(--bg); color: var(--text); }
+.ws-termbar { display: flex; gap: var(--space-1); align-items: center; padding: var(--space-1) var(--space-2); border-bottom: 1px solid var(--border); }
+#wsTermTabs { display: flex; gap: var(--space-1); flex: 1; min-width: 0; overflow-x: auto; }
+.ws-termtab { display: flex; align-items: center; gap: var(--space-1); }
+.ws-terminal button, .ws-terminal select { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-1); padding: var(--space-1) var(--space-2); font-size: 11px; cursor: pointer; }
+.ws-terminal button.on { border-color: var(--accent-text); }
+#wsTermHost { flex: 1; min-height: 0; position: relative; padding: var(--space-2) var(--space-2); }
+.ws-term-pane { position: absolute; inset: 8px 10px; }
+.ws-status { font-size: 11px; color: var(--ink-2); min-height: 28px; padding: var(--space-1) var(--space-4); border-top: 1px solid var(--line); }
+@media (max-width: 800px) { .ws-grid { grid-template-columns: 160px minmax(0, 1fr); } .ws-toolbar select { max-width: 280px; } }

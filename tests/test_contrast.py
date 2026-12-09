@@ -15,6 +15,7 @@ import pytest
 UI = Path(__file__).resolve().parents[1] / "src/nexo/ui"
 CSS = (UI / "vendor/radix-colors.css").read_text(encoding="utf-8")
 HTML = (UI / "index.html").read_text(encoding="utf-8")
+TOKENS = (UI / "css/tokens.css").read_text(encoding="utf-8")
 
 
 def luminance(hex_color):
@@ -48,10 +49,9 @@ def palette(theme):
 
 
 def semantic(name, values, theme):
-    tokens = HTML.split("  * {", 1)[0]
-    base = tokens.split("  :root {", 1)[1].split("}", 1)[0]
+    base = TOKENS.split(":root {", 1)[1].split("}", 1)[0]
     if theme == "dark":
-        base += tokens.split(':root[data-theme="dark"] {', 1)[1].split("}", 1)[0]
+        base += TOKENS.split(':root[data-theme="dark"] {', 1)[1].split("}", 1)[0]
     declarations = dict(re.findall(r"(--[\w-]+):\s*([^;]+);", base))
 
     def resolve(key):
@@ -106,7 +106,8 @@ def test_vendor_scales_and_theme_precedence():
             if kind == "explicit":
                 assert ':root[data-theme="dark"]' in block
     assert '<script src="/theme.js"></script>' in HTML
-    assert HTML.index('/vendor/radix-colors.css') < HTML.index('--bg:')
+    assert HTML.index('/vendor/radix-colors.css') < HTML.index('/css/tokens.css')
+    assert '--bg:' in TOKENS
 
 
 def test_theme_assets_are_served_and_packaged():
