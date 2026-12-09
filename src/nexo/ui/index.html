@@ -208,7 +208,6 @@
   .setup-body { padding: 20px 24px; }
   .setup-footer { padding: 14px 24px; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; gap: 8px; background: var(--panel-2); }
   .agent-preview { position: relative; isolation: isolate; overflow: hidden; display: flex; align-items: center; gap: 14px; padding: 18px; border: 1px solid var(--line); border-radius: 12px; margin: 8px 0 16px; background: var(--panel-2); }
-  .agent-preview .agent-watermark { width: 100px; height: 100px; }
   .agent-preview p { color: var(--ink-2); font-size: 12px; margin: 4px 0 0; }
   .agent-setup-note { padding: 12px 14px; border-radius: 9px; background: var(--accent-bg); color: var(--ink-2); margin: 12px 0; font-size: 12px; }
   .agent-install { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
@@ -252,8 +251,9 @@
   .agents { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; width: 100%; order: 4; flex-basis: 100%; padding-top: 2px; }
   .agent {
     position: relative; isolation: isolate; overflow: hidden; display: flex; flex-direction: column;
-    width: 100%; height: 164px; gap: 12px; padding: 14px 16px; border-radius: 14px;
+    width: 100%; min-height: 164px; gap: 12px; padding: 14px 16px; border-radius: 14px;
     border: 1px solid var(--line); background: var(--panel); cursor: pointer; text-align: left;
+    box-shadow: 0 2px 8px rgb(0 0 0 / .04);
     transition: border-color .18s, box-shadow .18s, background .18s;
   }
   .agent:hover { border-color: var(--ink-3); box-shadow: 0 4px 16px rgb(0 0 0 / .07); }
@@ -268,10 +268,11 @@
     will-change: transform;
   }
   body.agent-dragging, body.agent-dragging * { cursor: grabbing !important; }
-  :root { --wm-opacity: .11; }
-  @media (prefers-color-scheme: dark) { :root { --wm-opacity: .15; } }
+  :root { --wm-opacity: .10; }
+  @media (prefers-color-scheme: dark) { :root { --wm-opacity: .14; } }
   .agent-watermark { position: absolute; z-index: -1; pointer-events: none; user-select: none;
-    width: 88px; height: 88px; object-fit: contain; right: 10px; bottom: 10px; opacity: var(--wm-opacity); }
+    width: 64px; height: 64px; object-fit: contain; right: 10px; bottom: 10px; opacity: var(--wm-opacity); }
+  .agent > .agent-watermark { top: 10px; bottom: auto; }
   @media (prefers-reduced-motion: reduce) { .agent, .agent-clone { transition: none !important; } }
   #agentDlg { width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; }
   #agentDlg .tabs { margin: 12px 0 14px; }
@@ -289,7 +290,7 @@
   .ag-list .ttl { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .ag-role { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
   .ag-role select { max-width: 220px; }
-  .agent-top { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; }
+  .agent-top { min-height: 64px; display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; }
   .agent-top > span:nth-child(2) { min-width: 0; flex: 1; }
   .agent .nm { display: block; font-weight: 650; font-size: 14px; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .agent .st { display: flex; align-items: center; gap: 5px; margin-top: 3px; font-size: 11px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -353,8 +354,21 @@
   .btn:disabled { opacity: .5; cursor: not-allowed; }
 
   /* ---------- tasks view ---------- */
-  main { display: grid; grid-template-columns: minmax(280px, 380px) 1fr; flex: 1; min-height: 0; }
-  .list { border-right: 1px solid var(--line); overflow: auto; }
+  main { display: grid; grid-template-columns: 300px minmax(0, 1fr); flex: 1; min-height: 0; min-width: 0; position: relative; }
+  main.list-collapsed { grid-template-columns: 32px minmax(0, 1fr); }
+  main.list-collapsed .list > :not(.list-toggle) { display: none; }
+  .list { border-right: 1px solid var(--line); overflow: auto; min-width: 0; }
+  .list-toggle { margin: 4px; padding: 3px 5px; }
+  .level-bar { flex-wrap: wrap; }
+  .project-actions { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
+  .project-queue { display: flex; align-items: center; gap: 6px; font-size: 11px; padding: 6px 0; min-width: 0; }
+  .project-queue input { width: 24px; flex: none; accent-color: var(--accent); }
+  .project-queue span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .objective-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px 8px; width: 100%; padding: 9px 8px; border: 0; border-radius: 0; background: transparent; color: var(--ink); text-align: left; font: inherit; font-size: 13px; cursor: pointer; }
+  .objective-row:hover { background: var(--panel-2); }
+  .objective-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .objective-row-count { color: var(--ink-3); font-size: 11px; }
+  .objective-row progress { grid-column: 1 / -1; width: 100%; height: 3px; accent-color: var(--accent); }
   .level-bar { display: flex; gap: 4px; padding: 10px 12px 6px; }
   .level-tab { flex: 1; background: none; border: 1px solid var(--line); color: var(--ink-3); border-radius: 8px;
     padding: 6px 8px; font: inherit; font-size: 12.5px; cursor: pointer; display: flex; gap: 6px; justify-content: center; align-items: center; }
@@ -418,17 +432,33 @@
   .task-details { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 10px; font-size: 12px; }
   .task-details summary { cursor: pointer; color: var(--ink-2); }
   .task-details > div { display: grid; grid-template-columns: auto 1fr; gap: 8px 14px; padding-top: 12px; overflow-wrap: anywhere; }
-  .detail.objective-layout { display: grid; grid-template-columns: minmax(360px, 1.3fr) minmax(340px, 1fr); gap: 20px; padding: 0; overflow: hidden; }
+  .detail { min-width: 0; }
+  .detail.objective-layout { display: grid; grid-template-columns: minmax(0, 1fr); padding: 0; overflow: hidden; }
+  .detail.objective-layout.has-task-detail { grid-template-columns: minmax(0, 1fr) 8px min(50%, max(380px, var(--objective-detail-width, 520px))); }
   .objective-main, .objective-detail { overflow: auto; min-width: 0; padding: 20px; }
-  .objective-main { border-right: 1px solid var(--line); }
+  .objective-main { container-type: inline-size; overflow-wrap: break-word; }
+  .objective-detail { overflow-wrap: anywhere; }
+  .objective-resize { display: none; background: var(--panel-2); border-inline: 1px solid var(--line); cursor: col-resize; touch-action: none; }
+  .has-task-detail > .objective-resize { display: block; }
+  .objective-resize:hover, .objective-resize:focus-visible { background: var(--accent); }
   .objective-main h2 { margin: 4px 0 8px; }
   .objective-main progress { width: 100%; height: 8px; accent-color: var(--accent); }
-  .objective-board { display: grid; grid-template-columns: repeat(5, minmax(175px, 1fr)); gap: 10px; overflow-x: auto; margin: 20px 0; padding-bottom: 12px; align-items: start; }
-  .objective-column { background: var(--panel-2); border: 1px solid var(--line); border-radius: 12px; padding: 10px; min-height: 145px; }
+  .objective-board { display: grid; grid-template-columns: repeat(5, minmax(150px, 1fr)); gap: 10px; margin: 20px 0; align-items: start; }
+  .objective-pending { display: contents; }
+  .objective-column { min-width: 0; background: var(--panel-2); border: 1px solid var(--line); border-radius: 12px; padding: 10px; min-height: 120px; }
   .objective-column h4 { margin: 0 0 12px; font-size: 12px; color: var(--ink-2); }
   .objective-column > summary { cursor: pointer; }
-  .objective-column:last-child { grid-column: 1 / -1; min-height: 0; }
-  .objective-card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin: 8px 0; box-shadow: 0 2px 8px rgb(0 0 0 / .04); cursor: pointer; overflow-wrap: anywhere; }
+  .objective-column[data-column="Discarded"] { grid-column: 1 / -1; min-height: 0; }
+  .objective-card { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 10px; margin: 8px 0; box-shadow: 0 2px 8px rgb(0 0 0 / .04); cursor: pointer; font-size: 13px; line-height: 1.35; overflow-wrap: normal; word-break: normal; }
+  .objective-card-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; font-size: 13px; line-height: 1.35; max-height: 4.05em; }
+  .objective-card .pill { white-space: normal; }
+  .objective-card .logo { flex: none; }
+  .objective-card .btn { max-width: 100%; white-space: normal; }
+  @container (max-width: 799px) {
+    .objective-board { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .objective-pending { display: grid; gap: 10px; min-width: 0; }
+  }
+  @container (max-width: 599px) { .objective-board { grid-template-columns: minmax(0, 1fr); } }
   .objective-card:hover { border-color: var(--ink-3); box-shadow: 0 4px 16px rgb(0 0 0 / .07); }
   .objective-card:focus-visible { outline: 2px solid var(--accent); }
   .objective-card .meta { margin: 8px 0; gap: 5px; font-size: 11px; }
@@ -441,7 +471,12 @@
   .objective-draft label { display: block; font-size: 12px; margin: 8px 0; }
   .objective-draft input, .objective-draft textarea, .objective-draft select { display: block; width: 100%; margin-top: 4px; }
   .objective-draft textarea { min-height: 130px; }
-  @media (max-width: 1100px) { .detail.objective-layout { display: block; overflow: auto; } .objective-main, .objective-detail { overflow: visible; } .objective-main { border-right: 0; border-bottom: 1px solid var(--line); } }
+  @media (max-width: 1100px) {
+    .detail.objective-layout.has-task-detail { display: flex; flex-direction: column; overflow: auto; }
+    .objective-main, .objective-detail { flex: none; overflow: visible; }
+    .has-task-detail > .objective-resize { display: none; }
+  }
+  .tasktext.task-spec { font-size: 13px; line-height: 1.5; max-height: none; overflow-wrap: anywhere; }
   .meta { color: var(--ink-2); font-size: 13px; margin-bottom: 10px; display: flex; gap: 6px 14px; flex-wrap: wrap; align-items: center; }
   .meta b { color: var(--ink); font-weight: 600; }
   .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
@@ -792,6 +827,7 @@
 
 <main id="tasksView">
   <section class="list">
+    <button class="btn sm list-toggle" type="button" aria-label="Toggle task list" aria-expanded="true" onclick="const collapsed = this.closest('main').classList.toggle('list-collapsed'); this.setAttribute('aria-expanded', String(!collapsed)); this.textContent = collapsed ? '›' : '‹ Collapse';">‹ Collapse</button>
     <div id="workBoard"></div>
     <div class="list-head" hidden><span>Tasks</span><span id="count"></span></div>
     <div id="tasks" hidden></div>
@@ -1771,6 +1807,18 @@ function renderDetail() {
   const o = d.options || {};
 
   box.append(taskDetailHeader(d));
+  const reviews = d.logs.filter(l => l.name.startsWith("review-"));
+  const checks = d.logs.filter(l => l.name.startsWith("check-"));
+  const tabs = el("div", "tabs");
+  for (const [key, name] of [["spec", "Spec"], ["trail", "Trail"], ["diff", "Diff"], ["review", `Review${reviews.length ? "" : " (none)"}`],
+                             ["checks", `Checks${checks.length ? ` (${checks.length})` : " (none)"}`], ["logs", `Logs (${d.logs.length})`]]) {
+    const b = el("button", "tab" + (tab === key ? " on" : ""), name);
+    b.onclick = () => { tab = key; openLog = null; renderDetail(); };
+    tabs.append(b);
+  }
+  box.append(tabs);
+
+
   const workspaceActions = el("div", "actions");
   const source = el("button", "btn sm", "Open repository in Workspace");
   source.onclick = () => openWorkspaceTarget({ repo: d.repo }); workspaceActions.append(source);
@@ -1793,7 +1841,6 @@ function renderDetail() {
     box.append(g);
   }
 
-  box.append(el("div", "tasktext", d.task.trim()));
   if (d.attention && ["failed", "error", "no_changes"].includes(d.status) && !d.running) box.append(attentionNote(d));
   else if (d.note && !(d.status === "merge_failed" && d.merge_conflicts?.length)) box.append(el("div", "note", d.note));
   if (["awaiting_approval", "merge_failed"].includes(d.status)) {
@@ -1810,18 +1857,9 @@ function renderDetail() {
   if (d.status === "merge_failed" && !d.running) box.append(mergeRecoveryBox(d));
   if (d.status === "awaiting_approval" && !d.running) box.append(decisionBox(d));
 
-  const reviews = d.logs.filter(l => l.name.startsWith("review-"));
-  const checks = d.logs.filter(l => l.name.startsWith("check-"));
-  const tabs = el("div", "tabs");
-  for (const [key, name] of [["trail", "Trail"], ["diff", "Diff"], ["review", `Review${reviews.length ? "" : " (none)"}`],
-                             ["checks", `Checks${checks.length ? ` (${checks.length})` : " (none)"}`], ["logs", `Logs (${d.logs.length})`]]) {
-    const b = el("button", "tab" + (tab === key ? " on" : ""), name);
-    b.onclick = () => { tab = key; openLog = null; renderDetail(); };
-    tabs.append(b);
-  }
-  box.append(tabs);
-
-  if (tab === "trail") {
+  if (tab === "spec") {
+    box.append(el("div", "tasktext task-spec", (d.task || "").trim()));
+  } else if (tab === "trail") {
     box.append(trailView(d.trail || []));
   } else if (tab === "diff") {
     if (d.diff_stat) box.append(el("pre", "stat", d.diff_stat));

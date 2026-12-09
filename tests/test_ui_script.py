@@ -10,6 +10,38 @@ PAGE = Path(__file__).resolve().parents[1] / "src" / "nexo" / "ui" / "index.html
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_objective_order_and_task_spec_below_tabs():
+    from nexo.proc import HIDDEN
+    html = PAGE.read_text(encoding="utf-8")
+    interface = PAGE.with_name("interface.js").read_text(encoding="utf-8")
+    sorting = "function sortedObjectives(" + interface.split("function sortedObjectives(", 1)[1].split("function projectQueue", 1)[0]
+    rendering = "function renderDetail()" + html.split("function renderDetail()", 1)[1].split("function mergeRecoveryBox", 1)[0]
+    assert "for (const objective of sortedObjectives(project))" in interface
+    script = r'''
+const assert=require('node:assert/strict');
+const objectiveData=[{project_id:'p',title:'O4 Planning'},{project_id:'p',title:'O2 Tokens'},
+ {project_id:'q',title:'O1 Other'},{project_id:'p',title:'O10 Later'},{project_id:'p',title:'O1 Reliability'}];
+function el(tag,cls,text){return {tag,cls,text,children:[],append(...x){this.children.push(...x);},replaceChildren(){this.children=[];}};}
+const root=el('section'), detailTarget=()=>root;
+const detail={id:'t',task:'Full task prompt\nCONTEXT MANIFEST',status:'working',logs:[],options:{}};
+let tab='trail',openLog=null;
+const taskDetailHeader=()=>el('header'),trailView=()=>el('div','trail'),textView=t=>el('pre','log',t);
+''' + sorting + rendering + r'''
+assert.deepEqual(sortedObjectives({id:'p'}).map(o=>o.title),['O1 Reliability','O2 Tokens','O4 Planning','O10 Later']);
+assert.equal(objectiveData[0].title,'O4 Planning');
+renderDetail();
+assert.equal(root.children[0].tag,'header'); assert.equal(root.children[1].cls,'tabs');
+assert.ok(!root.children.some(n=>n.text===detail.task));
+root.children[1].children.find(n=>n.text==='Spec').onclick();
+const tabsIndex=root.children.findIndex(n=>n.cls==='tabs');
+const promptIndex=root.children.findIndex(n=>n.cls==='tasktext task-spec');
+assert.ok(promptIndex>tabsIndex); assert.equal(root.children[promptIndex].text,detail.task);
+'''
+    proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_step_state_and_objective_progress():
     from nexo.proc import HIDDEN
     html = PAGE.read_text(encoding="utf-8")
@@ -70,7 +102,7 @@ const ago=()=> 'just now', workerControls=()=>el('div'), readinessCard=()=>el('d
 async function loadDetail(){loads++;} function toast(){} async function refresh(){}
 async function post(url,body){posts.push({url,body});return {};}
 async function api(){return {drafts:[{criterion_index:0,title:'Draft',task:'CONTEXT MANIFEST\n- exact.js',estimate:'S',acceptance:'Works'}]};}
-''' + workspace + header + work_panel + work_summary + r'''
+''' + workspace + interface[interface.index('function projectQueue('):interface.index('function renderLevels()')] + header + work_panel + work_summary + r'''
 (async()=>{
  selectedObjective='o'; renderObjectivePage();
  assert.ok($('objectiveMain')); assert.ok($('objectiveDetail'));
