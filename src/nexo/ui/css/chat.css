@@ -1,0 +1,22 @@
+#chatToggle.on { border-color: var(--accent); background: var(--accent-bg); color: var(--accent-text); font-weight: 600; }
+.chat-panel { width: 380px; max-width: 100vw; flex: none; border-left: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+.chat-head { display: flex; align-items: center; gap: var(--space-1); padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--line); flex: none; }
+.chat-head select { flex: 1; min-width: 0; padding: var(--space-1) var(--space-2); font-size: 13px; }
+.chat-messages { flex: 1; min-height: 0; overflow: auto; padding: var(--space-3); display: flex; flex-direction: column; gap: var(--space-2); background: var(--bg); }
+.chat-empty { margin: auto; text-align: center; padding: var(--space-4); }
+.chat-msg { display: flex; flex-direction: column; max-width: 88%; gap: var(--space-1); }
+.chat-msg.user { align-self: flex-end; align-items: flex-end; }
+.chat-msg.assistant { align-self: flex-start; align-items: flex-start; }
+.chat-bubble { padding: var(--space-2) var(--space-3); border-radius: var(--radius-2); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.45; border: 1px solid var(--line); background: var(--panel); }
+.chat-msg.user .chat-bubble { background: var(--accent-bg); border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
+.chat-msg.pending .chat-bubble { color: var(--ink-2); font-style: italic; }
+.chat-meta { font-size: 11px; padding: 0 2px; }
+.chat-composer { padding: var(--space-2) var(--space-3) var(--space-3); border-top: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; gap: var(--space-2); flex: none; }
+.chat-composer .err:empty { display: none; }
+.chat-composer textarea { min-height: 62px; max-height: 180px; font-size: 13px; line-height: 1.45; }
+.chat-controls { display: flex; align-items: center; gap: var(--space-1); }
+#chatModel { flex: 1; min-width: 0; padding: var(--space-1) var(--space-2); font-size: 12.5px; }
+#chatEffort { width: auto; max-width: 115px; padding: var(--space-1) var(--space-2); font-size: 12.5px; }
+@media (max-width: 860px) {
+.chat-panel { position: fixed; top: 52px; right: 0; bottom: 0; z-index: 8; box-shadow: var(--shadow-raised); }
+}

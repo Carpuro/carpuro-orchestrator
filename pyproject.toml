@@ -27,7 +27,7 @@ orch = "nexo.cli:main"  # old name, kept as an alias
 where = ["src"]
 
 [tool.setuptools.package-data]
-nexo = ["ui/*.html", "ui/*.css", "ui/*.ico", "ui/*.png", "ui/*.js", "ui/logos/*.svg", "ui/logos/*.md", "ui/vendor/*"]
+nexo = ["ui/*.html", "ui/*.css", "ui/*.ico", "ui/*.png", "ui/*.js", "ui/css/*.css", "ui/js/*.js", "ui/logos/*.svg", "ui/logos/*.md", "ui/vendor/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
