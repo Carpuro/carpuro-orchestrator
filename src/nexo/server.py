@@ -44,7 +44,10 @@ AGENT_PATH = re.compile(r"^/api/agents/([a-z0-9-]{1,32})/verify$")
 LOGO_PATH = re.compile(r"^/logos/([a-z0-9-]{1,40})\.svg$")
 TERMINAL_PATH = re.compile(r"^/api/terminals/([0-9a-f]{12})(?:/(input|resize|close))?$")
 CHAT_THREAD_PATH = re.compile(r"^/api/chat/threads/([0-9a-f]{4,32})(?:/(delete))?$")
-ASSETS = {"/workspace.js": ("ui/workspace.js", "text/javascript"),
+ASSETS = {"/vendor/radix-colors.css": ("ui/vendor/radix-colors.css", "text/css"),
+          "/design-system.css": ("ui/design-system.css", "text/css"),
+          "/theme.js": ("ui/theme.js", "text/javascript"),
+          "/workspace.js": ("ui/workspace.js", "text/javascript"),
           "/interface.js": ("ui/interface.js", "text/javascript"),
           "/chat.js": ("ui/chat.js", "text/javascript"),
           "/vendor/xterm.js": ("ui/vendor/xterm.js", "text/javascript"),
