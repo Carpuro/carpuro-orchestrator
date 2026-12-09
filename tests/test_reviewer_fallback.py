@@ -118,11 +118,33 @@ def test_fallback_disabled_keeps_unknown(repo, reviewers):
 
 
 def test_role_fallback_storage_preserves_and_clears_chain(reviewers):
-    assert all(profile["fallback"] == [] for profile in roles.load().values())
+    assert all(profile.get("fallback", []) == [] for profile in roles.load().values())
     chain = [{"agent": "review-first", "model": "custom"}]
     roles.save("reviewer", "review-primary", fallback=chain)
     assert roles.save("reviewer", "review-second")["reviewer"]["fallback"] == chain
-    assert roles.save("reviewer", "review-primary", fallback=[])["reviewer"]["fallback"] == []
+    assert roles.save("reviewer", "review-primary", fallback=[])["reviewer"].get("fallback", []) == []
+
+
+def test_default_role_save_keeps_original_profile_shape(reviewers):
+    assert roles.save("worker", "fake", "test-model", "high")["worker"] == {
+        "agent": "fake", "model": "test-model", "effort": "high"}
+
+
+def test_default_worker_fallback_keeps_two_argument_picker(repo, reviewers, monkeypatch):
+    original_run = agents.run
+
+    def run(agent, role, prompt, *args, **kwargs):
+        if role == "worker" and agent.name == "fake":
+            return SimpleNamespace(exit_code=1, output="Usage limit reached")
+        return original_run(agent, role, prompt, *args, **kwargs)
+
+    monkeypatch.setattr(agents, "run", run)
+    monkeypatch.setattr(usage, "pick_fallback", lambda current, candidates: "review-first")
+    task = graph.start("Create hello.txt", repo, "fake", None)
+    row = store.get(task)
+    assert row["status"] == "awaiting_approval"
+    assert row["agent"] == "review-first"
+    assert not row["model"]
 
 
 def test_same_provider_different_model_chain(reviewers, monkeypatch):

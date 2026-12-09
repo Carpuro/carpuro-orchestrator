@@ -191,9 +191,15 @@ def work(state: TaskState) -> TaskState:
         # execution. Without one, its CLI default is unknown: check all pools.
         worker_profile = roles.load()["worker"]
         agy_model = worker_profile.get("model") if worker_profile["agent"] == "antigravity" else None
-        profile = usage.pick_fallback(state["agent"], [a for a in agents.names() if a != state["agent"]],
-                                      model=agy_model, role="worker", return_profile=True,
-                                      current_model=state.get("model"))
+        candidates = [a for a in agents.names() if a != state["agent"]]
+        if worker_profile.get("fallback") or agy_model:
+            profile = usage.pick_fallback(state["agent"], candidates,
+                                          model=agy_model, role="worker", return_profile=True,
+                                          current_model=state.get("model"))
+        else:
+            # Keep the original two-argument picker contract for default routing.
+            fallback = usage.pick_fallback(state["agent"], candidates)
+            profile = {"agent": fallback, "model": None} if fallback else None
         if profile:
             fallback = profile["agent"]
             note = (f"{agents.DISPLAY_NAMES.get(state['agent'], state['agent'])} hit its usage limit in round {round_}; "
