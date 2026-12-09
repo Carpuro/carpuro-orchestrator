@@ -19,8 +19,25 @@ def title(row) -> str:
 
 
 def quota_wait(row) -> str:
-    for name in (row["agent"], row["reviewer"]):
-        if name and usage.status(name)["level"] in ("reserve", "limited"):
+    for name, model in ((row["agent"], row["model"]), (row["reviewer"], row["reviewer_model"])):
+        if not name:
+            continue
+        st = usage.status(name, model=model) if model else usage.status(name)
+        if st["level"] in ("reserve", "limited"):
+            if name == "antigravity":
+                pool = usage.antigravity_pool(model)
+                label = f"Antigravity {pool} pool" if pool else "Antigravity quota"
+                if st["level"] == "limited":
+                    reset = (st.get("limited") or {}).get("until")
+                    reason = "limit reached"
+                else:
+                    # Every window in reserve must reset before the pool is usable.
+                    threshold = 100 - usage.policy()["reserve_percent"]
+                    reset = max((w["resets_at"] for w in st["windows"]
+                                 if w["used"] >= threshold and w.get("resets_at")), default=None)
+                    reason = "in reserve"
+                until = f" until {usage._local_hhmm(reset)}" if reset else ""
+                return f"waiting: {label} {reason}{until}"
             return f"waiting: {name.capitalize()} quota"
     return ""
 
@@ -43,20 +60,35 @@ def predicted(row) -> list[str]:
     return sorted({f.replace("\\", "/").rstrip(".,;") for f in files})
 
 
-def plan(row, rows) -> dict:
+def files_unknown(row, files) -> bool:
+    # Claims and observed edits cannot establish the scope of an unmanifested task.
+    return not files or not re.search(r"(?im)^\s*(?:#+\s*)?CONTEXT MANIFEST\b", row["task"])
+
+
+def plan(row, rows, *, active_ids=()) -> dict:
     files = predicted(row)
+    unknown = files_unknown(row, files)
     overlaps = []
     for other in rows:
-        if (other["id"] == row["id"] or other["status"] not in BUSY
+        if (other["id"] == row["id"] or (other["status"] not in BUSY and other["id"] not in active_ids)
                 or projects.repo_key(other["repo"]) != projects.repo_key(row["repo"])):
             continue
         other_files = predicted(other)
         shared = sorted({a for a in files for b in other_files if coord._overlaps(a, b)})
-        if shared:
-            overlaps.append({"id": other["id"], "title": title(other), "files": shared})
-    unknown = not files or not re.search(r"(?im)^\s*(?:#+\s*)?CONTEXT MANIFEST\b", row["task"])
+        other_unknown = files_unknown(other, other_files)
+        if shared or unknown or other_unknown:
+            overlaps.append({"id": other["id"], "title": title(other), "files": shared,
+                             "files_unknown": bool(unknown or other_unknown)})
+    waiting = quota_wait(row) if row["status"] == "ready" else ""
+    if row["status"] == "ready" and not waiting and overlaps:
+        hit = overlaps[0]
+        if hit["files_unknown"]:
+            waiting = f"waiting: files unknown; run alone with {hit['title']}"
+        else:
+            names = ", ".join(Path(f).name for f in hit["files"])
+            waiting = f"waiting: shares {names} with {hit['title']}"
     return {"predicted_files": files, "files_unknown": unknown, "may_conflict": overlaps,
-            "queue_waiting": quota_wait(row) if row["status"] == "ready" else ""}
+            "queue_waiting": waiting}
 
 
 def after_merge(repo: str, task_id: str = "") -> None:

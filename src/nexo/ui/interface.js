@@ -1041,7 +1041,7 @@ function projectQueue(project, rerender) {
   parallelLabel.append(parallel); row.append(parallelLabel);
   const next = project.queue_next;
   const overlap = next?.may_conflict?.[0];
-  const waiting = next?.queue_waiting || (overlap && project.queue_running >= (project.max_parallel || 2)
+  const waiting = next?.queue_waiting || (overlap
     ? `waiting: shares ${overlap.files.map(f => f.split("/").pop()).join(", ")} with ${overlap.title}` : "");
   row.append(el("span", null, `Running ${project.queue_running || 0}/${project.max_parallel || 2} · next: ${next?.title || "none"}${waiting ? ` (${waiting})` : ""}`));
   if (!enabled && project.queue_ready_count > 0) {

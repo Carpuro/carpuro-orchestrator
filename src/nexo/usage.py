@@ -220,13 +220,25 @@ def _last_match_line(text: str) -> str:
 
 # ------------------------------------------------------------------ status
 
-def status(agent: str) -> dict:
-    """Usage windows, headroom and the resulting level for one agent."""
+def antigravity_pool(model: str | None) -> str | None:
+    model = (model or "").lower()
+    if model.startswith("gemini-"):
+        return "Gemini"
+    if model.startswith(("claude-", "gpt-")):
+        return "Claude/GPT"
+    return None
+
+
+def status(agent: str, model: str | None = None) -> dict:
+    """Usage for one agent, restricted to the model's pool on Antigravity."""
     reader = READERS.get(agent)
     data = reader() if reader else None
     now = _now()
+    pool = antigravity_pool(model) if agent == "antigravity" else None
     windows = []
     for w in (data or {}).get("windows", []):
+        if pool and not w["name"].startswith(pool + " "):
+            continue
         reset = w.get("resets_at")
         try:
             expired = reset and datetime.fromisoformat(reset) <= now
@@ -285,8 +297,8 @@ def describe(st: dict) -> str:
     return " · ".join(parts)
 
 
-def pick_fallback(current: str, candidates: list[str]) -> str | None:
-    """The usable agent with the most headroom, other than `current`."""
+def pick_fallback(current: str, candidates: list[str], model: str | None = None) -> str | None:
+    """Pick most headroom; `model` selects the pool if falling back to Antigravity."""
     from . import availability
 
     available = availability.snapshot()
@@ -297,7 +309,7 @@ def pick_fallback(current: str, candidates: list[str]) -> str | None:
         entry = available.get(name, {})
         if not entry.get("installed") or entry.get("signed_in") is not True:
             continue
-        st = status(name)
+        st = status(name, model=model) if model else status(name)
         if st["level"] in ("limited", "reserve"):
             continue
         room = st["headroom"] if st["headroom"] is not None else 50.0  # unknown: assume middling
