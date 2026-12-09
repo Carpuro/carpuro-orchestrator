@@ -1,4 +1,6 @@
 import json
+import logging
+import threading
 from io import BytesIO
 
 import pytest
@@ -67,3 +69,50 @@ def test_running_server_keeps_matching_frontend_when_source_changes(monkeypatch)
         assert handler._asset("ui/interface.js") == b"original UI"
     finally:
         httpd.server_close()
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_desktop_starts_one_queue_runner_and_stops_it(monkeypatch, restart):
+    from nexo import server
+
+    entered = threading.Event()
+    exited = threading.Event()
+    stops, approvals, launches = [], [], []
+
+    def queue_runner(stop):
+        stops.append(stop)
+        entered.set()
+        try:
+            assert stop.wait(5)
+        finally:
+            exited.set()
+
+    def window(url, httpd, log):
+        assert entered.wait(2)
+        assert approvals == [True]
+        # Repeated startup calls must reuse the process's live runner.
+        assert server.start_background(httpd) is stops[0]
+        assert server.start_background(httpd) is stops[0]
+        assert len(stops) == 1
+        assert not stops[0].is_set()
+        httpd.restart_requested = restart
+
+    monkeypatch.setattr(app, "_log", lambda: logging.getLogger("test-startup"))
+    monkeypatch.setattr(app, "_already_running", lambda url: False)
+    monkeypatch.setattr(app, "_native_window", window)
+    monkeypatch.setattr(app, "_fallback_window", lambda *args: pytest.fail("Unexpected window fallback"))
+    monkeypatch.setattr(app, "launch", lambda *args: launches.append(args))
+    monkeypatch.setattr(server, "run_pending_approve", lambda: approvals.append(True))
+    monkeypatch.setattr(server, "_queue_runner", queue_runner)
+    monkeypatch.setattr(server, "_queue_thread", None)
+    monkeypatch.setattr(server, "_queue_stop", None)
+
+    app.run(port=0)
+
+    assert len(stops) == 1 and stops[0].is_set()
+    assert exited.wait(2)
+    server._queue_thread.join(2)
+    assert approvals == [True]
+    assert len(launches) == int(restart)
+    if restart:
+        assert launches[0][0] == "app"

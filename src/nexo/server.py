@@ -79,6 +79,9 @@ def _refresh_in_background() -> None:
 _active: set[str] = set()
 _active_lock = threading.RLock()
 _restart_pending = False
+_background_lock = threading.Lock()
+_queue_thread: threading.Thread | None = None
+_queue_stop: threading.Event | None = None
 
 # Ephemeral planning results: never create tasks until the owner accepts a draft.
 _plan_jobs: dict[str, dict] = {}
@@ -351,6 +354,21 @@ def _queue_runner(stop: threading.Event) -> None:
             _queue_tick()
         except Exception:
             traceback.print_exc()
+
+
+def start_background(httpd: Server) -> threading.Event:
+    """Start pending approvals and one queue runner for this process."""
+    global _queue_thread, _queue_stop
+    with _background_lock:
+        if _queue_thread is None or not _queue_thread.is_alive():
+            run_pending_approve()
+            _queue_stop = threading.Event()
+            _queue_thread = threading.Thread(
+                target=_queue_runner, args=(_queue_stop,), name="nexo-queue", daemon=True,
+            )
+            _queue_thread.start()
+        httpd.queue_stop = _queue_stop
+        return _queue_stop
 
 
 def _detail(task_id: str) -> dict | None:
@@ -866,7 +884,14 @@ class Server(ThreadingHTTPServer):
         self.ui_files = {name: resources.files("nexo").joinpath(name).read_bytes() for name in names}
         super().__init__(*args, **kwargs)
 
+    def shutdown(self):
+        if getattr(self, "queue_stop", None) is not None:
+            self.queue_stop.set()
+        super().shutdown()
+
     def server_close(self):
+        if getattr(self, "queue_stop", None) is not None:
+            self.queue_stop.set()
         terminals.manager.close_all()
         super().server_close()
 
@@ -882,9 +907,7 @@ def serve(port: int = 8765, open_browser: bool = True) -> None:
         httpd.restart_requested = True
         httpd.shutdown()
     httpd.restart_callback = restart
-    run_pending_approve()
-    queue_stop = threading.Event()
-    threading.Thread(target=_queue_runner, args=(queue_stop,), name="nexo-queue", daemon=True).start()
+    queue_stop = start_background(httpd)
     print(f"nexo dashboard on {url}  (Ctrl+C to stop)")
     if open_browser:
         import webbrowser
