@@ -54,15 +54,11 @@ def _slug(text: str) -> str:
 
 def _rows(sql: str, args=()) -> list[dict]:
     with store.connect() as conn:
-        conn.executescript(SCHEMA)
-        _migrate(conn)
         return [dict(r) for r in conn.execute(sql, args).fetchall()]
 
 
 def _exec(sql: str, args=()) -> None:
     with store.connect() as conn:
-        conn.executescript(SCHEMA)
-        _migrate(conn)
         conn.execute(sql, args)
 
 

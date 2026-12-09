@@ -2,6 +2,7 @@ import json
 import sqlite3
 import shutil
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 
@@ -287,6 +288,67 @@ def test_criterion_link_validated_and_auto_ticks_only_on_merge(base_url, repo, m
     with store.connect() as conn:
         persisted = json.loads(conn.execute("SELECT criteria FROM objectives WHERE id=?", (obj["id"],)).fetchone()[0])
     assert persisted[0]["met"] is True
+
+
+def test_objective_gets_execute_no_writes(base_url, tmp_path, monkeypatch):
+    tid = task(tmp_path)
+    project = projects.all_projects()[0]
+    obj = objectives.save({"project_id": project["id"], "title": "Read only",
+                           "criteria": [{"text": "Accepted", "met": False}], "link_tasks": [tid]})
+    # Emulate an old merged task without running the merge hook or startup backfill.
+    with store.connect() as conn:
+        conn.execute("UPDATE tasks SET status='merged', options=? WHERE id=?",
+                     (json.dumps({"criterion_index": 0}), tid))
+    connect = store.connect
+    statements = []
+
+    @contextmanager
+    def read_only_connection():
+        with connect() as conn:
+            conn.execute("PRAGMA query_only=ON")
+            conn.set_trace_callback(statements.append)
+            yield conn
+
+    monkeypatch.setattr(store, "connect", read_only_connection)
+    assert call(base_url + "/api/objectives")[0] == 200
+    code, result = call(base_url + "/api/objectives/" + obj["id"])
+    assert code == 200
+    assert result["criteria"][0]["met"] is False
+    assert not any(sql.lstrip().upper().startswith(("UPDATE", "INSERT", "DELETE", "CREATE", "ALTER"))
+                   for sql in statements)
+
+
+def test_merge_finish_persists_criterion_and_is_idempotent(tmp_path):
+    from nexo import graph
+
+    tid = task(tmp_path)
+    obj = objectives.save({"project_id": projects.all_projects()[0]["id"], "title": "Ship",
+                           "criteria": [{"text": "Accepted", "met": False}], "link_tasks": [tid]})
+    store.update(tid, options=json.dumps({"criterion_index": 0}))
+    graph._finish({"task_id": tid}, "merged")
+    with store.connect() as conn:
+        before = dict(conn.execute("SELECT * FROM objectives WHERE id=?", (obj["id"],)).fetchone())
+    assert json.loads(before["criteria"])[0]["met"] is True
+    objectives.tick_criterion(tid)
+    with store.connect() as conn:
+        assert dict(conn.execute("SELECT * FROM objectives WHERE id=?", (obj["id"],)).fetchone()) == before
+
+
+def test_startup_backfills_merged_criteria_once(tmp_path, monkeypatch):
+    tid = task(tmp_path)
+    obj = objectives.save({"project_id": projects.all_projects()[0]["id"], "title": "Ship",
+                           "criteria": [{"text": "Accepted", "met": False}], "link_tasks": [tid]})
+    with store.connect() as conn:
+        conn.execute("UPDATE tasks SET status='merged', options=? WHERE id=?",
+                     (json.dumps({"criterion_index": 0}), tid))
+    # Simulate a fresh process opening an existing database.
+    monkeypatch.setattr(store, "_initialized", set())
+    with store.connect() as conn:
+        criteria = conn.execute("SELECT criteria FROM objectives WHERE id=?", (obj["id"],)).fetchone()[0]
+        assert json.loads(criteria)[0]["met"] is True
+        conn.execute("UPDATE objectives SET criteria=? WHERE id=?",
+                     (json.dumps([{"text": "Accepted", "met": False}]), obj["id"]))
+    assert objectives.get(obj["id"])["criteria"][0]["met"] is False
 
 
 def test_objective_advisor_drafts_are_read_only_and_accept_to_backlog(base_url, repo, monkeypatch):

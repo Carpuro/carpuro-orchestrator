@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from . import config
+
+_init_lock = threading.Lock()
+_initialized: set[str] = set()
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS project_queue (
@@ -112,11 +116,27 @@ def _migrate(conn: sqlite3.Connection) -> None:
 
 @contextmanager
 def connect():
-    conn = sqlite3.connect(config.db_path(), timeout=15)
+    path = str(config.db_path().resolve())
+    conn = sqlite3.connect(path, timeout=15)
     conn.row_factory = sqlite3.Row
     try:
-        conn.executescript(SCHEMA)
-        _migrate(conn)
+        conn.execute("PRAGMA busy_timeout=15000")
+        conn.execute("PRAGMA foreign_keys=ON")
+        # Initialize every feature before exposing the connection, so reads never
+        # need lazy DDL or migrations. Publish the guard only after commit.
+        with _init_lock:
+            if path not in _initialized:
+                from . import chat, context, coord, objectives, projects, work
+
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.executescript(SCHEMA + work.SCHEMA + context.SCHEMA + coord.SCHEMA + chat.SCHEMA)
+                _migrate(conn)
+                work._migrate(conn)
+                projects._init(conn)
+                objectives._init(conn)
+                objectives._backfill(conn)
+                conn.commit()
+                _initialized.add(path)
         yield conn
         conn.commit()
     finally:
@@ -153,6 +173,9 @@ def update(task_id: str, **fields) -> None:
     assignments = ", ".join(f"{k} = ?" for k in fields)
     with connect() as conn:
         conn.execute(f"UPDATE tasks SET {assignments} WHERE id = ?", (*fields.values(), task_id))
+        if fields.get("status") == "merged":
+            from . import objectives
+            objectives.tick_criterion(task_id, conn=conn)
 
 
 def get(task_id: str) -> sqlite3.Row | None:
