@@ -99,6 +99,8 @@ async function post(url,body){requests.push({url,body});
  p.queue_next={title:'Next task',may_conflict:[{title:'Running task',files:['src/nexo/server.py']}]};
  renderLevels();
  assert.match(texts(root),/Running 2\/2 · next: Next task \(waiting: shares server.py with Running task\)/);
+ p.queue_running=1; renderLevels();
+ assert.match(texts(root),/Running 1\/2 · next: Next task \(waiting: shares server.py with Running task\)/);
  const parallel=walk(root).find(n=>n['aria-label']==='Maximum parallel tasks');
  parallel.value='4'; await parallel.onchange();
  assert.equal(requests.at(-1).body.max_parallel,4);
