@@ -194,6 +194,9 @@ const checking=stepState({status:'checking',rounds:1,options:{max_rounds:2}});
 assert.deepEqual(checking.steps.map(s=>s.state),['done','done','current','pending','pending','pending']);
 assert.equal(checking.steps[2].detail,'round 1/2');
 assert.equal(checking.steps[2].tab,null);
+const running=stepState({status:'working (round 1)',running:true,current_round_seconds:84.9,rounds:1,options:{max_rounds:2}});
+assert.equal(running.current,'Work'); assert.equal(running.steps[0].state,'current');
+assert.equal(running.steps[0].detail,'1:24 · round 1/2');
 const failedChecks=stepState({status:'awaiting_approval',check_status:'failed',logs:[
  {name:'check-1.log',text:'2 failed, 287 passed'}, {name:'check-2.log',text:'1 failed, 288 passed'}]});
 assert.equal(failedChecks.steps[2].state,'failed');
@@ -243,6 +246,7 @@ const NAMES={fake:'Fake'}, firstLine=s=>s.split('\n')[0], label=s=>s, statusClas
 const logo=()=>el('img'), pendingTask=t=>['ready','backlog'].includes(t.status), repoName=()=> 'Demo', sameRepo=(a,b)=>a===b;
 const dur=n=>n+'s', modelLabel=m=>m || 'default'; let selected=null,selectedWork=null,detail=null,tab=null,openLog=null,loads=0,posts=[];
 const projectData=[{id:'p',name:'Project',repos:['/repo'],queue_enabled:false}];
+const usageData={agents:{fake:{windows:[{used:42},{used:null}]}}};
 const objectiveData=[{id:'o',project_id:'p',title:'Objective',why:'Purpose',criteria:[{text:'Works',met:false}],
  tasks:[{id:'a',title:'First',task:'Spec',status:'backlog',criterion_index:0},{id:'b',title:'Second',task:'Other',status:'ready'}],work:[]}];
 const tasks=[],workItems=[],historyWork=[];
@@ -270,17 +274,22 @@ async function api(){return {drafts:[{criterion_index:0,title:'Draft',task:'CONT
  assert.equal(posts.at(-1).url,'/api/tasks'); assert.equal(posts.at(-1).body.backlog,true);
  assert.equal(posts.at(-1).body.criterion_index,0); assert.deepEqual(posts.at(-1).body.acceptance,['Works']);
  const head=taskDetailHeader({id:'a',title:'First',repo:'/repo',base:'main',branch:'feature',agent:'fake',
-  status:'working',check_status:'failed',rounds:2,running:true,options:{max_rounds:3},
+  status:'working',check_status:'failed',rounds:2,running:true,current_round_seconds:84,options:{max_rounds:3},
+  live_changes:{files:['feature.js'],added:3,removed:1},objective:{id:'o',title:'Objective'},
   logs:[{name:'check-1.log',text:'FAILED test_feature - 1 failed, 288 passed'}],created_at:new Date().toISOString()});
  const text=walk(head).map(n=>n.text).join(' ');
  assert.match(text,/round 2\/3/); assert.match(text,/Fake is fixing it in round 2/);
  assert.match(text,/FAILED test_feature/); assert.match(text,/Details/);
+ assert.match(text,/WORKER/); assert.match(text,/REVIEWER/); assert.ok(!text.includes('→'));
+ assert.match(text,/42%/); assert.match(text,/1 · \+3\/−1/); assert.match(text,/84s/);
+ assert.ok(walk(head).some(n=>n.tag==='a' && n.text==='Objective'));
+ assert.ok(walk(head).some(n=>n.cls==='task-copy' && n['aria-label']==='Copy task ID'));
  const stepper=walk(head).find(n=>n.cls==='task-steps');
  assert.equal(stepper.children.length,6);
  assert.ok(!walk(stepper).some(n=>n.tag==='button'));
  const current=stepper.children[0];
  assert.equal(current['aria-current'],'step');
- assert.ok(walk(current).some(n=>n.cls==='step-status' && n.text==='round 2/3'));
+ assert.ok(walk(current).some(n=>n.cls==='step-status' && n.text==='1:24 · round 2/3'));
  const failedStep=stepper.children[2];
  assert.equal(failedStep.cls,'step failed');
  assert.ok(walk(failedStep).some(n=>n.cls==='step-circle' && n.text==='×'));

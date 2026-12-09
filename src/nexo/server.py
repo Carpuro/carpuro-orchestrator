@@ -11,6 +11,7 @@ import json
 import re
 import secrets
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -27,6 +28,7 @@ from . import coord, mergeflow, review
 from . import __version__
 from . import runtime, settings
 from . import chat, projects, objectives
+from .proc import HIDDEN
 
 TOKEN = secrets.token_urlsafe(24)
 MAX_LOG_CHARS = 40_000
@@ -400,6 +402,38 @@ def _detail(task_id: str) -> dict | None:
             data["diff"] = gitops.diff(wt, row["base"])[:MAX_DIFF_CHARS]
         except gitops.GitError as exc:
             data["diff_stat"] = str(exc)
+        if data["running"]:
+            try:
+                # Compare the branch's starting point to the working tree so
+                # staged and unstaged edits are counted together with commits.
+                base = gitops.git("merge-base", row["base"], "HEAD", cwd=wt).strip()
+                stats = gitops.git("diff", "--numstat", "--no-renames", base, "--", cwd=wt)
+                added = removed = 0
+                for record in stats.splitlines():
+                    parts = record.split("\t", 2)
+                    if len(parts) == 3:
+                        added += int(parts[0]) if parts[0].isdigit() else 0
+                        removed += int(parts[1]) if parts[1].isdigit() else 0
+                files = work.touched(dict(row))
+                untracked = gitops.git("ls-files", "--others", "--exclude-standard", "-z", cwd=wt)
+                for name in filter(None, untracked.split("\0")):
+                    if name not in files:
+                        continue
+                    # --no-index returns 1 for a difference, including a new
+                    # file. Let Git handle binary files and line counting.
+                    result = subprocess.run(
+                        ["git", "diff", "--no-index", "--numstat", "--", "/dev/null", name],
+                        cwd=wt, capture_output=True, text=True, encoding="utf-8", errors="replace", **HIDDEN,
+                    )
+                    if result.returncode == 1:
+                        for record in result.stdout.splitlines():
+                            parts = record.split("\t", 2)
+                            if len(parts) == 3:
+                                added += int(parts[0]) if parts[0].isdigit() else 0
+                                removed += int(parts[1]) if parts[1].isdigit() else 0
+                data["live_changes"] = {"files": files, "added": added, "removed": removed}
+            except (gitops.GitError, OSError):
+                pass
     log_dir = config.home() / "logs" / row["id"]
     archived = log_dir / "final.diff"
     if not data["diff"] and archived.exists():
@@ -412,6 +446,14 @@ def _detail(task_id: str) -> dict | None:
             text = path.read_text(encoding="utf-8", errors="replace")
             logs.append({"name": path.name, "text": connections.redact(text[-MAX_LOG_CHARS:], secret_values)})
     data["trail"] = trail.events(row["id"])
+    if data["running"] and row["status"].startswith(("working", "auto-resolving")):
+        started = next((event for event in reversed(data["trail"])
+                        if event["actor"] == "worker" and event["kind"] == "started"
+                        and event["round"] == row["rounds"]), None)
+        if started:
+            data["current_round_seconds"] = max(0, (
+                datetime.now(timezone.utc) - datetime.fromisoformat(started["created_at"])
+            ).total_seconds())
     data["logs"] = logs
     return data
 
