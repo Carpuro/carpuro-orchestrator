@@ -61,8 +61,10 @@ function flipCards(box, mutate) {
   setTimeout(() => { for (const c of moved) { c.style.transition = ""; c.style.transform = ""; } }, 190);
 }
 
-function startAgentPointer(e, b, box, name) {
+function startAgentPointer(e, b, box, name, options = {}) {
   if (e.button !== 0 || e.target.closest("a")) return;
+  const selector = options.selector || ".agent[data-agent]";
+  const originalNext = b.nextSibling;
   const rect = b.getBoundingClientRect();
   const st = agentDrag = { name, b, box, x0: e.clientX, y0: e.clientY, id: e.pointerId, active: false, clone: null,
     offX: e.clientX - rect.left, offY: e.clientY - rect.top, w: rect.width, h: rect.height };
@@ -85,7 +87,7 @@ function startAgentPointer(e, b, box, name) {
     }
     ev.preventDefault();
     place(ev.clientX, ev.clientY, true);
-    const over = [...box.querySelectorAll(".agent[data-agent]")].find(c => {
+    const over = [...box.querySelectorAll(selector)].find(c => {
       if (c === b) return false;
       const r = c.getBoundingClientRect();
       return ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom;
@@ -101,12 +103,18 @@ function startAgentPointer(e, b, box, name) {
     document.removeEventListener("pointerup", up);
     document.removeEventListener("pointercancel", cancelUp);
     document.removeEventListener("keydown", esc);
-    agentDrag = null;
     setTimeout(() => { suppressAgentClick = false; }, 0);
-    if (!st.active) return;
+    if (!st.active) { agentDrag = null; return; }
     document.body.classList.remove("agent-dragging");
-    if (!cancel) saveAgentOrder([...box.querySelectorAll(".agent[data-agent]")].map(c => c.dataset.agent));
-    const done = () => { st.clone.remove(); b.classList.remove("placeholder"); if (cancel || renderAgents.pending) { renderAgents.pending = false; renderAgents(); } };
+    if (cancel) box.insertBefore(b, originalNext);
+    if (!cancel && !options.onDrop) saveAgentOrder([...box.querySelectorAll(selector)].map(c => c.dataset.agent));
+    const done = () => {
+      agentDrag = null;
+      st.clone.remove(); b.classList.remove("placeholder");
+      if (!cancel && options.onDrop) options.onDrop();
+      if (cancel && options.onCancel) options.onCancel();
+      if (renderAgents.pending || (cancel && !options.onDrop)) { renderAgents.pending = false; renderAgents(); }
+    };
     if (reducedMotion() || cancel) { done(); return; }
     const r = b.getBoundingClientRect();
     st.clone.style.transition = "transform 150ms ease, box-shadow 150ms ease";

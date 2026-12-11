@@ -1294,3 +1294,94 @@ assert.match(sentNotifs[0].title, /Task failed/);
 '''
     proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
     assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_backlog_queue_actions_estimates_and_keyboard_reorder():
+    from nexo.proc import HIDDEN
+
+    interface = PAGE.with_name("interface.js").read_text(encoding="utf-8")
+    helpers = "const pendingTask =" + interface.split("const pendingTask =", 1)[1].split("function historyRow", 1)[0]
+    script = r'''
+const assert = require('node:assert/strict');
+''' + helpers + r'''
+const a = {id:'a', status:'ready', project_id:'p', repo:'/one', priority:0, created_at:'2026-01-01'};
+const b = {...a, id:'b', priority:1, repo:'/two'};
+const c = {...a, id:'c', status:'backlog', priority:2};
+const other = {...a, id:'other', project_id:'other', priority:-1};
+const list = [b, c, other, a];
+assert.equal(queuePosition(a, list), 1);
+assert.equal(queuePosition(b, list), 2); // Same project, different repo
+assert.equal(queuePosition(c, list), null);
+assert.deepEqual(list.map(t=>t.id), ['b','c','other','a']); // Sorting is pure
+assert.equal(queuePosition({...a,project_id:null,repo:'C:\\repo\\'}, [
+  {...a,project_id:null,repo:'c:/repo'}, {...b,project_id:null,repo:'c:/else'}]), 1);
+const tied = [ {...a,id:'z',priority:null}, {...a,id:'d',priority:0,created_at:'2026-01-02'}, {...a,id:'c'} ];
+assert.equal(queuePosition(tied[0], tied), 3);
+assert.equal(queuePosition(tied[2], tied), 1);
+assert.equal(rowAction(c,list).action, 'ready');
+assert.equal(rowAction(b,list).label, 'Queued · #2');
+assert.equal(rowAction({...b,depends_on:'["dep"]'},list).label, 'Waiting for dep');
+assert.equal(rowAction({...b,depends_on:['dep']},[...list,{id:'dep',title:'Design tokens',status:'working'}]).label, 'Waiting for Design tokens');
+assert.equal(rowAction({...b,depends_on:['dep']},[...list,{id:'dep',status:'merged'}]).kind, 'queued');
+assert.equal(rowAction({...b,blocked_by:['Design tokens']},list).action, 'unready');
+assert.equal(rowAction({...b,status:'working',running:true},list).label, 'Working');
+assert.equal(rowAction({...b,status:'checking'},list).label, 'Checking');
+assert.equal(rowAction({...b,status:'reviewing'},list).label, 'Reviewing');
+assert.equal(rowAction({...b,status:'awaiting_approval'},list).action, 'open');
+
+const task = {...c,agent:'codex',estimate:'M'};
+const history = [300,900,3600].map((total,i)=>({...task,id:'h'+i,status:'merged',worker_seconds:[200,600,3000][i],total_seconds:total,quota_delta:[2,10,90][i]}));
+const est = estimateFor(task,history);
+assert.equal(est.text, '~15 min · ~10% Codex');
+assert.equal(est.workerSeconds,600); assert.equal(est.totalSeconds,900);
+assert.equal(estimateFor(task,history.slice(0,2)).text,'~?');
+assert.equal(estimateFor(task,[...history.slice(0,2),{...history[2],status:'failed'}]).text,'~?');
+assert.equal(estimateFor({...task,agent:'claude'},history).text,'~?');
+assert.equal(estimateFor({...task,estimate:'S'},history).text,'~?');
+assert.equal(estimateFor(task,history.map(({quota_delta,...t})=>t)).text,'~15 min');
+assert.equal(estimateFor(task,[...history,{...history[0],worker_seconds:NaN}]).samples,3);
+assert.equal(estimateFor(task,[...history,{...history[0],total_seconds:1500,quota_delta:20}]).text,'~20 min · ~15% Codex');
+const dated = history.map(({total_seconds,...t})=>({...t,created_at:'2026-01-01T00:00:00Z',finished_at:'2026-01-01T00:15:00Z'}));
+assert.equal(estimateFor(task,dated).totalSeconds,900);
+assert.match(backlogTooltip({...task,manifest_files:['src/a.js','src/b.js'],depends_on:['a']},[{...a,title:'Tokens'}],est), /Size M · Manifest: 2 files · Dependencies: Tokens/);
+assert.match(backlogTooltip({...task,task:'CONTEXT MANIFEST (read ONLY): src/a.js, package.json\nDO\nChange src/other.js'},[],est), /Manifest: 2 files/);
+
+// Render with a small DOM double: exercise the actual action and keyboard handlers.
+function el(tag,cls,text) {return {tag,cls,textContent:text||'',children:[],dataset:{},style:{},
+  append(...nodes){this.children.push(...nodes)},setAttribute(){},focus(){}};}
+const firstLine = t => t || '', logo = () => el('img'), formatElapsed = s => String(s);
+const tasks = [task,a,b], projectData = [{id:'p',repos:['/one','/two']}];
+const sameRepo = (a,b)=>a===b, selected=null;
+let calls=[], opened=[], suppressAgentClick=false;
+const select = id=>opened.push(id), toast = msg=>{throw Error(msg)}, renderLevels=()=>{};
+const post = async(url,body)=>calls.push([url,body]);
+const loadObjectiveData=async()=>{}, refresh=async()=>{}, $=()=>({querySelector:()=>null});
+let pointerOptions;
+const startAgentPointer=(e,row,box,id,options)=>{pointerOptions=options};
+(async()=>{
+ const row=backlogRow(task,[a,b,task]);
+ assert.equal(row.children[1].tag,'img');
+ assert.equal(row.children[3].textContent,'~?');
+ const actions=row.children.at(-1);
+ assert.equal(actions.children[0].textContent,'▶ Start');
+ await actions.children[0].onclick();
+ assert.deepEqual(calls.pop(),['/api/tasks/c/ready',{}]);
+ row.onkeydown({altKey:true,key:'ArrowUp',preventDefault(){}});
+ await new Promise(r=>setImmediate(r));
+ assert.deepEqual(calls.pop(),['/api/tasks/c/priority',{before:'b'}]);
+ const top=backlogRow(a,[a,b,task]);
+ top.onkeydown({altKey:true,key:'ArrowDown',preventDefault(){}});
+ await new Promise(r=>setImmediate(r));
+ assert.deepEqual(calls.pop(),['/api/tasks/a/priority',{before:'c'}]);
+ row.parentElement={querySelectorAll:()=>[row]};
+ row.onpointerdown({target:{closest:()=>true},preventDefault(){}});
+ assert.equal(pointerOptions.selector,'.backlog-row[data-reorder]');
+ pointerOptions.onDrop(); await new Promise(r=>setImmediate(r));
+ assert.deepEqual(calls.pop(),['/api/tasks/c/priority',{position:'last'}]);
+ const review=backlogRow({...task,status:'awaiting_approval'},[]);
+ review.children.at(-1).children[0].onclick(); assert.deepEqual(opened,['c']);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+'''
+    proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
+    assert proc.returncode == 0, proc.stderr

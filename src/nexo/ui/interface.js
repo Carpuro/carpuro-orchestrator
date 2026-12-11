@@ -1012,33 +1012,136 @@ function appendQueuePlan(row, task) {
 }
 
 const pendingTask = t => ["backlog", "ready"].includes(t.status);
-const priorityOrder = (a, b) => (a.priority ?? Infinity) - (b.priority ?? Infinity) || a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id);
+const priorityOrder = (a, b) => (a.priority ?? Infinity) - (b.priority ?? Infinity)
+  || (a.created_at || "").localeCompare(b.created_at || "") || String(a.id).localeCompare(String(b.id));
+
+// These helpers accept API records and never read UI state.
+function backlogArray(value) {
+  if (Array.isArray(value)) return value;
+  try { const parsed = JSON.parse(value || "[]"); return Array.isArray(parsed) ? parsed : []; } catch { return []; }
+}
+
+function queuePosition(task, taskList) {
+  const repo = value => String(value || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const sameProject = t => task.project_id && t.project_id ? t.project_id === task.project_id : repo(t.repo) === repo(task.repo);
+  const ready = taskList.filter(t => t.status === "ready" && sameProject(t)).sort(priorityOrder);
+  const index = ready.findIndex(t => t.id === task.id);
+  return index < 0 ? null : index + 1;
+}
+
+function rowAction(task, taskList) {
+  if (task.status === "awaiting_approval") return {kind:"review", label:"Review", action:"open"};
+  if (task.running || /^(queued|preparing|working|committing|checking|reviewing|auto-resolving|merging)/.test(task.status || "")) {
+    const text = task.status === "checking" ? "Checking" : task.status === "reviewing" ? "Reviewing" : "Working";
+    return {kind:"running", label:text, action:null};
+  }
+  if (task.status === "ready") {
+    const deps = backlogArray(task.depends_on).filter(id => taskList.find(t => t.id === id)?.status !== "merged");
+    const blocked = task.blocked_by?.length ? task.blocked_by : deps.map(id => {
+      const dep = taskList.find(t => t.id === id); return dep?.title || dep?.task?.split("\n")[0] || id;
+    });
+    return blocked.length ? {kind:"blocked", label:`Waiting for ${blocked.join(", ")}`, action:"unready"}
+      : {kind:"queued", label:`Queued · #${queuePosition(task, taskList) ?? "?"}`, action:"unready"};
+  }
+  if (task.status === "backlog") return {kind:"start", label:"Start", action:"ready"};
+  return {kind:"open", label:String(task.status || "Open").replace(/_/g, " "), action:"open"};
+}
+
+function estimateFor(task, history) {
+  const median = values => {
+    const sorted = values.filter(n => typeof n === "number" && Number.isFinite(n) && n >= 0).sort((a,b) => a-b);
+    const i = Math.floor(sorted.length / 2);
+    return sorted.length ? sorted.length % 2 ? sorted[i] : (sorted[i-1] + sorted[i]) / 2 : null;
+  };
+  const samples = history.filter(t => t.status === "merged" && t.agent === task.agent && t.estimate === task.estimate)
+    .map(t => ({worker:t.worker_seconds,
+      total:t.total_seconds ?? (Date.parse(t.finished_at || t.updated_at) - Date.parse(t.created_at)) / 1000,
+      quota:t.quota_delta ?? t.cost?.quota_delta ?? t.quota_percent}))
+    .filter(t => typeof t.worker === "number" && Number.isFinite(t.worker) && t.worker >= 0 && Number.isFinite(t.total) && t.total > 0);
+  if (!task.estimate || samples.length < 3) return {text:"~?", samples:samples.length, workerSeconds:null, totalSeconds:null, quotaPercent:null};
+  const workerSeconds = median(samples.map(t => t.worker)), totalSeconds = median(samples.map(t => t.total));
+  const quotaPercent = median(samples.map(t => t.quota));
+  const agent = {codex:"Codex", claude:"Claude", kimi:"Kimi", antigravity:"Antigravity"}[task.agent] || task.agent || "agent";
+  return {text:`~${Math.max(1, Math.round(totalSeconds / 60))} min` + (quotaPercent == null ? "" : ` · ~${Math.round(quotaPercent)}% ${agent}`),
+    samples:samples.length, workerSeconds, totalSeconds, quotaPercent};
+}
+
+function backlogTooltip(task, taskList, estimate) {
+  const files = backlogArray(task.manifest_files || task.context_manifest?.files || task.context_manifest || task.files);
+  const manifest = /CONTEXT MANIFEST[^\n:]*:\s*([\s\S]*?)(?:\n(?:DO|RULES|ACCEPTANCE|TESTS)\b|$)/i.exec(task.task || "")?.[1] || task.task || "";
+  const paths = manifest.match(/(?:[\w.-]+[\/])*[\w*-]+\.[\w*]+/g) || [];
+  const count = files.length || new Set(paths).size;
+  const deps = backlogArray(task.depends_on).map(id => taskList.find(t => t.id === id)?.title || id);
+  return `Size ${task.estimate || "?"} · Manifest: ${count} files · Dependencies: ${deps.join(", ") || "none"}`
+    + (estimate.totalSeconds == null ? " · Fewer than 3 timing samples" : ` · ${estimate.samples} merged samples · Median worker ${Math.round(estimate.workerSeconds / 60)} min / total ${Math.round(estimate.totalSeconds / 60)} min`)
+    + (task.queue_waiting ? ` · ${task.queue_waiting}` : "");
+}
 
 function backlogRow(t, pending) {
-  const row = el("div", "backlog-row");
-  row.append(taskRow(t));
-  const controls = el("div", "library-actions");
-  const ready = el("input"); ready.type = "checkbox"; ready.checked = t.status === "ready";
-  const label = el("label", null, "Ready "); label.prepend(ready); controls.append(label);
-  const act = async (action, body = {}) => {
-    try { await post(`/api/tasks/${t.id}/${action}`, body); await loadObjectiveData(); await refresh(); }
-    catch (e) { toast(e.message); }
+  pending = pending.filter(item => (item.objective_id || null) === (t.objective_id || null));
+  const row = el("div", "backlog-row" + (t.id === selected ? " sel" : ""));
+  row.dataset.id = t.id; row.tabIndex = 0;
+  row.setAttribute("aria-label", t.title || firstLine(t.task));
+  const scope = tasks.map(item => ({...item, project_id:projectData.find(p => p.repos.some(r => sameRepo(r, item.repo)))?.id}));
+  const task = {...scope.find(item => item.id === t.id), ...t};
+  const estimate = estimateFor(task, tasks), action = rowAction(task, scope);
+  row.title = backlogTooltip(task, tasks, estimate);
+  const act = async (name, body = {}) => {
+    try {
+      await post(`/api/tasks/${t.id}/${name}`, body); await loadObjectiveData(); await refresh();
+      const replacement = $("workBoard").querySelector?.(`[data-id="${t.id}"]`); replacement?.focus();
+    } catch (e) { toast(e.message); renderLevels(); }
   };
-  ready.onchange = () => act(ready.checked ? "ready" : "unready");
-  const index = pending.findIndex(p => p.id === t.id);
-  for (const [text, offset] of [["↑", -1], ["↓", 1]]) {
-    const button = el("button", "btn sm", text); button.type = "button";
-    button.setAttribute("aria-label", offset < 0 ? "Move up in queue" : "Move down in queue");
-    button.disabled = index + offset < 0 || index + offset >= pending.length;
-    button.onclick = () => offset < 0 ? act("priority", {before: pending[index - 1].id}) :
-      post(`/api/tasks/${pending[index + 1].id}/priority`, {before: t.id}).then(async () => { await loadObjectiveData(); await refresh(); }).catch(e => toast(e.message));
+  const grip = el("span", "backlog-grip");
+  grip.setAttribute("aria-hidden", "true");
+  for (let i = 0; i < 6; i++) grip.append(el("i"));
+  const title = el("button", "backlog-title", t.title || firstLine(t.task));
+  title.onclick = () => { if (!suppressAgentClick) select(t.id); };
+  row.append(grip, logo(t.agent, "sm"), title, el("span", "backlog-estimate", estimate.text));
+  const controls = el("span", "backlog-actions");
+  if (["start", "review", "open"].includes(action.kind)) {
+    const button = el("button", "btn sm" + (action.kind === "review" ? " primary" : ""), (action.kind === "start" ? "▶ " : "") + action.label);
+    button.onclick = () => action.action === "open" ? select(t.id) : act(action.action);
+    if (action.kind === "start") button.title = "Queue this task; it starts when a slot is free";
     controls.append(button);
+  } else {
+    const state = el("span", "backlog-state " + action.kind, (action.kind === "blocked" ? "🔒 " : action.kind === "running" ? "● " : "") + action.label);
+    state.title = action.label;
+    if (action.kind === "running" && action.label === "Working") {
+      const seconds = t.current_round_seconds ?? (Number.isFinite(Date.parse(t.updated_at))
+        ? Math.max(0, (Date.now() - Date.parse(t.updated_at)) / 1000) : t.worker_seconds || 0);
+      const timer = el("span", "backlog-elapsed", formatElapsed(seconds));
+      timer.dataset.since = String(Date.now() - seconds * 1000);
+      state.append(" ", timer);
+    }
+    controls.append(state);
+    if (action.action === "unready") {
+      const remove = el("button", "btn sm backlog-unqueue", "×"); remove.setAttribute("aria-label", "Unqueue task");
+      remove.onclick = () => act("unready"); controls.append(remove);
+    }
   }
-  if (t.estimate) controls.append(el("span", "chip", t.estimate));
-  if (t.target_date) controls.append(el("span", "chip", t.target_date));
   row.append(controls);
-  for (const title of t.blocked_by || []) row.append(el("div", "muted", `blocked by ${title}`));
-  appendQueuePlan(row, t);
+  if (pendingTask(t)) {
+    row.setAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown");
+    row.onpointerdown = e => {
+      if (!e.target.closest(".backlog-grip, .backlog-title") && e.target !== row) return;
+      if (e.target.closest(".backlog-grip")) e.preventDefault();
+      startAgentPointer(e, row, row.parentElement, t.id, {selector:".backlog-row[data-reorder]", onDrop:() => {
+        const ordered = [...row.parentElement.querySelectorAll(".backlog-row[data-reorder]")];
+        const next = ordered[ordered.indexOf(row) + 1];
+        act("priority", next ? {before:next.dataset.id} : {position:"last"});
+      }, onCancel:() => renderLevels()});
+    };
+    row.dataset.reorder = "true";
+    row.onkeydown = e => {
+      if (!e.altKey || !["ArrowUp", "ArrowDown"].includes(e.key)) return;
+      e.preventDefault();
+      const index = pending.findIndex(item => item.id === t.id), offset = e.key === "ArrowUp" ? -1 : 1;
+      if (index + offset < 0 || index + offset >= pending.length) return;
+      const before = offset < 0 ? pending[index-1] : pending[index+2];
+      act("priority", before ? {before:before.id} : {position:"last"});
+    };
+  }
   return row;
 }
 
@@ -1237,6 +1340,7 @@ function runningSummary(taskList, workList, options = {}) {
 }
 
 function renderLevels() {
+  if (typeof agentDrag !== "undefined" && agentDrag?.active) return;
   const box = $("workBoard"); if (!box) return;
   box.replaceChildren();
   const visibleTasks = tasks.filter(t => !(t.group_id || "").startsWith("bench-"));
@@ -1300,7 +1404,7 @@ function renderLevels() {
   if (runningTotal) {
     const sec = el("div", "level-urgency level-running");
     sec.append(el("div", "level-urgency-head running", `Running · ${runningTotal}`));
-    urgency.running.forEach(t => sec.append(taskRow(t)));
+    urgency.running.forEach(t => sec.append(backlogRow(t, [])));
     runningWork.forEach(w => sec.append(workRow(w)));
     box.append(sec);
   }
@@ -1309,7 +1413,7 @@ function renderLevels() {
   if (needsYouTotal) {
     const sec = el("div", "level-urgency level-needs-you level-attention");
     sec.append(el("div", "level-urgency-head warn level-attention-head", `Needs you · ${needsYouTotal}`));
-    urgency.needsYou.forEach(t => sec.append(taskRow(t)));
+    urgency.needsYou.forEach(t => sec.append(t.status === "awaiting_approval" ? backlogRow(t, []) : taskRow(t)));
     needsYouWork.forEach(w => sec.append(workRow(w)));
     box.append(sec);
   }
@@ -1359,8 +1463,8 @@ function renderLevels() {
         const add = el("button", "btn sm", "+ Objective"); add.onclick = () => editObjective(project);
         actions.append(settings, add); items.append(actions);
       }
-      const appendRow = r => items.append(r.kind === "work" ? workRow(r.obj) : r.kind === "history" ? historyRow(r.obj) :
-        pendingTask(r.obj) ? backlogRow(r.obj, pending) : taskRow(r.obj));
+      const appendRow = (r, host) => host.append(r.kind === "work" ? workRow(r.obj) : r.kind === "history" ? historyRow(r.obj) :
+        listMode === "current" ? backlogRow(r.obj, pending) : taskRow(r.obj));
       for (const objective of sortedObjectives(project)) {
         const p = objective.progress;
         const button = el("button", "objective-row");
@@ -1370,10 +1474,12 @@ function renderLevels() {
         button.onclick = () => openObjective(objective.id); items.append(button);
         const progress = el("progress"); progress.max = 1; progress.value = p.ratio;
         progress.setAttribute("aria-label", `${objective.title} progress`); button.append(progress);
-        rows.filter(r => r.obj.objective_id === objective.id).forEach(appendRow);
+        const group = el("div", "objective-task-rows"); items.append(group);
+        rows.filter(r => r.obj.objective_id === objective.id).forEach(r => appendRow(r, group));
       }
       items.append(el("div", "level-sub", "Unplanned"));
-      rows.filter(r => !r.obj.objective_id).forEach(appendRow);
+      const unplanned = el("div", "objective-task-rows"); items.append(unplanned);
+      rows.filter(r => !r.obj.objective_id).forEach(r => appendRow(r, unplanned));
       sec.append(items);
     }
     box.append(sec);
@@ -1488,9 +1594,13 @@ function renderLiveStrip() {
 }
 
 function updateLiveStripTimers() {
+  const now = Date.now();
+  for (const node of $("workBoard")?.querySelectorAll?.(".backlog-elapsed") || []) {
+    const since = Number(node.dataset.since);
+    if (Number.isFinite(since)) node.textContent = formatElapsed(Math.max(0, (now - since) / 1000));
+  }
   const strip = $("liveStrip");
   if (!strip || strip.hidden || !strip.querySelectorAll) return;
-  const now = Date.now();
   for (const node of strip.querySelectorAll(".live-elapsed")) {
     const since = Number(node.dataset.since);
     if (Number.isFinite(since)) node.textContent = formatElapsed(Math.max(0, (now - since) / 1000));
