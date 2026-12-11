@@ -53,6 +53,9 @@ async function refresh() {
   try {
   loadAgents().catch(() => {});
   if (typeof loadWorkBoard === "function") loadWorkBoard().catch(() => {});
+  // Project navigation must load even if the initial task delta times out.
+  const objectiveLoad = loadObjectiveData().then(() => renderList())
+    .catch(e => console.error("Could not refresh project navigation", e));
   try {
     const delta = await api(`/api/tasks?since=${encodeURIComponent(tasksSince)}`);
     const previous = new Map(tasks.map(t => [t.id, t]));
@@ -66,10 +69,10 @@ async function refresh() {
     // Store timestamps have second precision: overlap the boundary second.
     tasksSince = new Date(Date.parse(delta.server_time) - 1000).toISOString();
     if (typeof checkTaskNotifications === "function") checkTaskNotifications(tasks);
-    await loadObjectiveData();
     renderList();
     if (typeof renderLiveStrip === "function") renderLiveStrip();
-  } catch (e) { toast("Server unreachable: " + e.message); return; }
+  } catch (e) { console.error("Could not refresh tasks", e); toast("Server unreachable: " + e.message); }
+  await objectiveLoad;
   renderObjectivePage();
   const cur = tasks.find(t => t.id === selected);
   if (cur && (needsRefresh(detail, cur) || cur.running)) await loadDetail({preserve: true});

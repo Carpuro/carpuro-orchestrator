@@ -66,15 +66,25 @@ def files_unknown(row, files) -> bool:
     return not files or not re.search(r"(?im)^\s*(?:#+\s*)?CONTEXT MANIFEST\b", row["task"])
 
 
-def plan(row, rows, *, active_ids=()) -> dict:
-    files = predicted(row)
+def plan(row, rows, *, active_ids=(), predictions=None) -> dict:
+    # A list response visits the same busy worktrees for every open task.
+    # Share observations only within that response; the next poll reads fresh edits.
+    if predictions is None:
+        predictions = {}
+
+    def files_for(item):
+        if item["id"] not in predictions:
+            predictions[item["id"]] = predicted(item)
+        return predictions[item["id"]]
+
+    files = files_for(row)
     unknown = files_unknown(row, files)
     overlaps = []
     for other in rows:
         if (other["id"] == row["id"] or (other["status"] not in BUSY and other["id"] not in active_ids)
                 or projects.repo_key(other["repo"]) != projects.repo_key(row["repo"])):
             continue
-        other_files = predicted(other)
+        other_files = files_for(other)
         shared = sorted({a for a in files for b in other_files if coord._overlaps(a, b)})
         other_unknown = files_unknown(other, other_files)
         if shared or unknown or other_unknown:
