@@ -394,7 +394,7 @@ function initComposer() {
       $("cUndoPlan").hidden = true; $("cPlanInfo").textContent = "";
       advice.local = advice.ai = advice.aiKey = null; renderAdvice();
       toast(backlog ? "Added to backlog" : res.ids.length > 1 ? `${res.ids.length} parallel runs started` : `Task ${res.id} started`);
-      setView("tasks"); selected = res.id; tab = "logs";
+      setView("tasks"); selected = res.id; tab = null;
       await refresh();
     } catch (e) { $("cErr").textContent = e.message; }
     finally { btn.disabled = false; $("cBacklog").disabled = false; updateSummary(); }
