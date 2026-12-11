@@ -1159,7 +1159,6 @@ def check_decision(task_id: str, action: str) -> sqlite3.Row:
     if row["status"] != "awaiting_approval":
         raise ValueError(f"Task {row['id']} is '{row['status']}', not awaiting approval")
     if action == "approve":
-        runtime.require_current()
         from .mergeflow import predict_conflicts
         repo = Path(row["repo"])
         try:

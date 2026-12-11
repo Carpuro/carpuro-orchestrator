@@ -7,7 +7,6 @@ import threading
 from pathlib import Path
 
 from .proc import HIDDEN
-from . import runtime
 
 
 class GitError(RuntimeError):
@@ -301,10 +300,6 @@ def merge(repo: Path, branch: str, message: str, base: str | None = None) -> Non
     from .mergeflow import predict_conflicts
 
     with _repo_lock(repo):
-        try:
-            runtime.require_current()
-        except ValueError as exc:
-            raise MergeError(str(exc), []) from exc
         blocker = merge_blockers(repo, base or current_branch(repo))
         if blocker:
             raise MergeError(blocker, [])

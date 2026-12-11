@@ -38,25 +38,80 @@ def test_fingerprint_tracks_head_and_source_mtimes_but_not_caches(repo):
     assert runtime.fingerprint(source)["head"] != second["head"]
 
 
-def test_stale_code_blocks_all_merge_entrypoints(base_url, repo, monkeypatch):
+@pytest.mark.parametrize("stale", [False, True])
+@pytest.mark.parametrize("fails", [False, True])
+def test_approve_uses_fresh_process_only_when_stale(base_url, repo, monkeypatch, stale, fails):
+    from nexo import cli
+    from nexo.proc import HIDDEN
+    import subprocess
+
     task_id = graph.start("Create hello.txt", repo, "fake", None)
-    item = work.start(repo, "codex", "Work to merge")
-    (Path(item["worktree"]) / "other.txt").write_text("other", encoding="utf-8")
-    gitops.commit_all(Path(item["worktree"]), "Other work")
-    work.submit(item["id"])
+    wt = Path(store.get(task_id)["worktree"])
+    monkeypatch.setattr(runtime, "health", lambda: {"stale": stale})
+    assert runtime.require_current() == (runtime.STALE_MESSAGE if stale else None)
+    if fails:
+        def fail_merge(*args, **kwargs):
+            raise gitops.MergeError("Test merge failure", ["hello.txt"])
+        monkeypatch.setattr(gitops, "merge", fail_merge)
+    original_run = subprocess.run
+    calls = []
+    def run(args, **kwargs):
+        if args[1:4] != ["-m", "nexo.cli", "merge"]:
+            return original_run(args, **kwargs)
+        calls.append((args, kwargs))
+        try:
+            cli.main(["merge", args[-1]])
+            code = 0
+        except SystemExit as exc:
+            code = exc.code
+        return subprocess.CompletedProcess(args, code, "CLI output", "")
+    monkeypatch.setattr(subprocess, "run", run)
+    assert call(base_url + f"/api/tasks/{task_id}/approve", "POST", {})[0] == 202
+    row = wait_for(task_id, "merge_failed" if fails else "merged")
+    assert len(calls) == int(stale)
+    if stale:
+        args, kwargs = calls[0]
+        assert args[-1] == task_id and kwargs["timeout"] == 120
+        assert kwargs["capture_output"] and kwargs["text"]
+        assert kwargs["env"]["PYTHONPATH"].split(os.pathsep)[0] == str(Path(server.__file__).resolve().parent.parent)
+        assert all(kwargs[key] == value for key, value in HIDDEN.items())
+    events = call(base_url + f"/api/tasks/{task_id}/trail")[1]
+    if fails:
+        assert row["note"] == "Resolve merge conflicts before retrying."
+        assert json.loads(row["merge_conflicts"]) == ["hello.txt"]
+        assert wt.exists()
+        assert events[-1]["kind"] == "merge"
+        assert events[-1]["data"]["conflicts"] == ["hello.txt"]
+    else:
+        assert (repo / "hello.txt").exists() and not wt.exists()
+        assert events[-1]["kind"] == "merge"
+
+
+@pytest.mark.parametrize("failure", ["exit", "timeout", "launch"])
+def test_merge_subprocess_errors_surface_as_merge_failed(repo, monkeypatch, failure):
+    import subprocess
+    task_id = graph.start("Create hello.txt", repo, "fake", None)
+    def run(args, **kwargs):
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+        if failure == "launch":
+            raise OSError("Cannot launch Python")
+        return subprocess.CompletedProcess(args, 1, "", "Cannot merge yet: blocked")
+    monkeypatch.setattr(subprocess, "run", run)
+    server._merge_on_disk(task_id)
+    row = store.get(task_id)
+    assert row["status"] == "merge_failed" and row["note"]
+
+
+def test_merge_cli_checks_blockers_before_resuming(repo):
+    from nexo import cli
+    task_id = graph.start("Create hello.txt", repo, "fake", None)
     head = gitops.git("rev-parse", "HEAD", cwd=repo)
-    monkeypatch.setattr(runtime, "RUNNING", {"head": "old", "mtimes": "old"})
-    status, health = call(base_url + "/api/health", token=None)
-    assert status == 200 and health["stale"]
-    for fn in (lambda: graph.check_decision(task_id, "approve"), lambda: work.merge(item["id"]),
-               lambda: gitops.merge(repo, store.get(task_id)["branch"], "Must refuse")):
-        with pytest.raises((ValueError, gitops.GitError), match="restart to load it"):
-            fn()
-    assert call(base_url + f"/api/tasks/{task_id}/approve", "POST", {})[0] == 400
+    (repo / "README.md").write_text("Uncommitted owner edits", encoding="utf-8")
+    with pytest.raises(SystemExit, match="uncommitted changes"):
+        cli.main(["merge", task_id])
+    assert store.get(task_id)["status"] == "awaiting_approval"
     assert gitops.git("rev-parse", "HEAD", cwd=repo) == head
-    graph.resume(task_id, "approve")  # direct / automatic graph path is protected too
-    assert store.get(task_id)["status"] == "merge_failed"
-    assert runtime.STALE_MESSAGE in store.get(task_id)["note"]
 
 
 def test_zero_token_additions_return_for_approval(repo, monkeypatch):
