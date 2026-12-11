@@ -1118,7 +1118,8 @@ def explain_error(note: str | None, status: str = "error") -> dict:
         text, action = f"Quota reached: resume after {when} or retry with another agent", "Resume later or retry with another agent"
     elif "permission denied" in low or "not allowed" in low or "requires approval" in low or "was denied" in low:
         text, action = "The agent was not allowed to run a tool", "Retry with a more permissive mode"
-    elif runtime.STALE_MESSAGE in raw:
+    elif runtime.STALE_MESSAGE in raw or "Nexo's code changed since this window started" in raw:
+        # Saved task notes may contain the blocking message from older versions.
         text, action = "Nexo's code changed since this window started", "Restart & merge"
     elif status == "merge_failed":
         text, action = "The merge did not go through", "Rebase & retry merge"
