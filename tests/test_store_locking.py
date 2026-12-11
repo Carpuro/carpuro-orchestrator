@@ -84,8 +84,33 @@ def test_feature_reads_do_not_repeat_schema_setup(monkeypatch):
         assert coord._rows("SELECT * FROM claims") == []
         assert work._rows("SELECT * FROM work") == []
         assert objectives.all_objectives() == []
-    assert not any(sql.lstrip().upper().startswith(("CREATE", "ALTER", "UPDATE", "INSERT", "DELETE"))
+        assert projects.all_projects() == []
+    assert not any(sql.lstrip().upper().startswith(("CREATE", "ALTER", "UPDATE", "INSERT", "DELETE", "BEGIN IMMEDIATE"))
                    for sql in statements)
+
+
+@pytest.mark.parametrize("lifecycle", [None, "archive", "delete"])
+def test_project_reads_do_not_wait_for_writer(lifecycle, monkeypatch):
+    create_task(status="merged")
+    project = projects.all_projects()[0]
+    if lifecycle:
+        projects.lifecycle(project["id"], lifecycle)
+    expected = projects.all_projects()
+    connect = store.connect
+
+    @contextmanager
+    def read_only_connection():
+        with connect() as conn:
+            conn.execute("PRAGMA query_only=ON")
+            yield conn
+
+    with connect() as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        writer.execute("UPDATE tasks SET task='Uncommitted change'")
+        monkeypatch.setattr(store, "connect", read_only_connection)
+        assert projects.all_projects() == expected
+        assert projects.for_repo("demo") == (None if lifecycle == "delete" else
+                                             {**project, "archived": lifecycle == "archive"})
 
 
 def test_reader_snapshot_does_not_block_writer():

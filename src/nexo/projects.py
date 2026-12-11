@@ -72,15 +72,24 @@ def _init(conn) -> None:
                     raise
 
 
-def _seed(conn) -> None:
+def _seed_candidates(conn) -> list[tuple[str, str | None]]:
+    """Find unregistered repositories without acquiring a write lock."""
     known = {repo_key(r) for row in conn.execute("SELECT repos FROM projects") for r in json.loads(row[0])}
     known.update(r[0] for r in conn.execute("SELECT repo FROM project_tombstones"))
     rows = conn.execute("SELECT repo, options FROM tasks ORDER BY created_at DESC").fetchall()
     rows = [(r["repo"], r["options"]) for r in rows]
     rows += [(r[0], None) for r in conn.execute("SELECT repo FROM work ORDER BY created_at DESC")]
+    candidates = []
     for repo, options in rows:
         if not repo or repo_key(repo) in known:
             continue
+        candidates.append((repo, options))
+        known.add(repo_key(repo))
+    return candidates
+
+
+def _seed(conn) -> None:
+    for repo, options in _seed_candidates(conn):
         try:
             check = json.loads(options or "{}").get("check_cmd", "")
         except (ValueError, AttributeError):
@@ -88,13 +97,14 @@ def _seed(conn) -> None:
         conn.execute("INSERT INTO projects (id, name, repos, check_cmd, roles, created_at) VALUES (?, ?, ?, ?, ?, ?)",
                      (store.new_id(), ntpath.basename(repo.rstrip("/\\")), json.dumps([repo]),
                       check or "", "{}", store._now()))
-        known.add(repo_key(repo))
 
 
 def all_projects(*, include_archived: bool = False) -> list[dict]:
     with store.connect() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        _seed(conn)
+        if _seed_candidates(conn):
+            conn.execute("BEGIN IMMEDIATE")
+            # Recheck ownership and tombstones after waiting for other writers.
+            _seed(conn)
         return [_decode(r) for r in conn.execute("SELECT * FROM projects "
                 + ("" if include_archived else "WHERE archived=0 ") + "ORDER BY name, id")]
 
