@@ -290,6 +290,9 @@ def test_desktop_restart_closes_old_server_before_launch(monkeypatch):
             events.append("close")
     monkeypatch.setattr(app, "_log", lambda: __import__('logging').getLogger("test"))
     monkeypatch.setattr(app, "_already_running", lambda url: False)
+    # This lifecycle fake has no HTTP listener. Model successful readiness
+    # explicitly so the window can request a restart after startup.
+    monkeypatch.setattr(app, "_wait_health", lambda url, seconds: (True, ""))
     monkeypatch.setattr(server, "Server", FakeServer)
     monkeypatch.setattr(app, "_native_window", lambda url, httpd, log: setattr(httpd, "restart_requested", True))
     monkeypatch.setattr(app, "launch", lambda mode, port: events.append((mode, port)))
