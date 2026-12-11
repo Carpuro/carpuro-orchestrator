@@ -13,6 +13,7 @@ resumed later from the CLI or the dashboard.
 from __future__ import annotations
 
 import json
+import hashlib
 import logging
 import os
 import re
@@ -28,8 +29,8 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
 from . import agents, availability, config, connections, context, gitops, projects, store, trail, usage
-from .proc import HIDDEN
-from . import roles, runtime, settings
+from .proc import HIDDEN, check as run_check
+from . import operations, roles, runtime, settings
 
 DEFAULT_MAX_ROUNDS = 3
 DEFAULT_TIMEOUT_MIN = 30
@@ -186,11 +187,13 @@ class TaskState(TypedDict, total=False):
     auto_resolve_attempts: int
     round_base: str
     last_review_head: str
+    reviewed_patch: str
     owner_feedback: list[str]
     findings: list[dict]
     blocking_findings: list[dict]
     previous_findings: list[dict]
     merge_unresolved: list[str]
+    validation_identity: dict
 
 
 def _subject(state: TaskState) -> str:
@@ -253,6 +256,7 @@ def prepare(state: TaskState) -> TaskState:
 
 
 def work(state: TaskState) -> TaskState:
+    operations.assert_no_agent(state["task_id"])
     round_ = state.get("round", 0) + 1
     escalated = _escalate(state, round_)
     if escalated:
@@ -277,6 +281,11 @@ def work(state: TaskState) -> TaskState:
     trail.safe_add(_subject(state), "worker", "started", f"Worker round {round_} started",
                    state.get("feedback", ""), {"round": round_}, state["agent"])
     started = time.monotonic()
+    def process_event(event, data):
+        trail.safe_add(_subject(state), "worker", "process_" + event,
+                       f"Worker process {event}", data={**data, "round": round_}, agent=data.get("agent", state["agent"]))
+        if event == "exited":
+            store.update(state["task_id"], status="committing")
     result = agents.run(
         agents.get(state["agent"]),
         "worker",
@@ -288,8 +297,9 @@ def work(state: TaskState) -> TaskState:
               "permission": _opt(state, "permission", "edit")},
         # Tools and tokens for the worker only, and only what the task selected.
         access=connections.resolve(state["agent"], state["repo"], _opt(state, "mcp", []), _opt(state, "secrets", [])),
+        on_event=process_event,
     )
-    availability.note_run(state["agent"], result.exit_code, result.output)
+    _note_worker_result(state, state["agent"], result)
     if result.exit_code != 0 and usage.LIMIT_ERROR.search(result.output) and usage.policy()["fallback"]:
         # Use an explicit Antigravity worker profile for both quota selection and
         # execution. Without one, its CLI default is unknown: check all pools.
@@ -323,8 +333,9 @@ def work(state: TaskState) -> TaskState:
                 _log(state, f"worker-{round_}-{fallback}.log"), timeout=_timeout(state),
                 opts=retry_opts,
                 access=connections.resolve(fallback, state["repo"], _opt(state, "mcp", []), _opt(state, "secrets", [])),
+                on_event=lambda event, data: process_event(event, {**data, "agent": fallback}),
             )
-            availability.note_run(fallback, retry.exit_code, retry.output)
+            _note_worker_result(state, fallback, retry)
             trail.safe_add(_subject(state), "system", "note", f"Usage limit: round {round_} moved to {_who(fallback)}", note,
                            {"round": round_, "from": state["agent"], "to": fallback}, fallback)
             seconds = state.get("worker_seconds", 0.0) + (time.monotonic() - started)
@@ -340,6 +351,16 @@ def work(state: TaskState) -> TaskState:
     return {**escalated, "round": round_, "worker_exit": result.exit_code, "worker_seconds": seconds,
             "worker_summary": result.output.strip(),
             "login_error": login_error, "round_base": round_base}
+
+
+def _note_worker_result(state, name, result):
+    try:
+        availability.note_run(name, result.exit_code, result.output)
+    except Exception as exc:
+        # Account/cache bookkeeping is ancillary to committing an exited
+        # worker's edits. Keep its failure visible without losing the result.
+        trail.safe_add(_subject(state), "orchestrator", "note", "Availability update failed after worker exit",
+                       str(exc), agent=name)
 
 
 def commit(state: TaskState) -> TaskState:
@@ -370,31 +391,84 @@ def after_commit(state: TaskState) -> Literal["checks", "finish_empty", "gate"]:
     return "checks" if state["changed"] else "finish_empty"
 
 
-def checks(state: TaskState) -> TaskState:
+def checks(state: TaskState, *, target=None) -> TaskState:
     """Run the optional check command (tests, lint, build) in the worktree."""
     cmd = _opt(state, "check_cmd")
+    operations.assert_no_agent(state["task_id"])
     if not cmd:
         trail.safe_add(_subject(state), "checks", "check", "Checks skipped: no command configured",
                        data={"round": state["round"]})
         return {"check_ok": None, "check_output": ""}
+    identity = _validation_identity(state, target=target)
+    key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+    with store.connect() as conn:
+        cached = conn.execute("SELECT result FROM validations WHERE task_id=? AND identity=?",
+                              (state["task_id"], key)).fetchone()
+    if cached and not identity["dirty"]:
+        result = json.loads(cached["result"])
+        store.update(state["task_id"], check_status="passed" if result["check_ok"] else "failed")
+        trail.safe_add(_subject(state), "checks", "check_reused", "Checks reused: identical tested state",
+                       data={"identity": identity, "validation": key, "ok": result["check_ok"], "round": state["round"]})
+        return result
     store.update(state["task_id"], status=(f"auto-resolving conflicts (round {state['auto_resolve_attempts']})"
                  if state.get("auto_resolving") else "checking"))
+    trail.safe_add(_subject(state), "checks", "check_started", "Checks started",
+                   data={"identity": identity, "validation": key, "round": state["round"], "reason": "new tested state"})
+    started = time.monotonic()
     try:
         # No bytecode: a __pycache__ left by the check would look like a stray change.
         env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
-        proc = subprocess.run(
-            cmd, shell=True, cwd=state["worktree"], capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=_timeout(state), env=env, **HIDDEN,
-        )
+        proc = run_check(cmd, cwd=state["worktree"], timeout=_timeout(state), env=env,
+                         receipt_path=_log(state, f"check-{state['round']}.process.json"))
         ok, output = proc.returncode == 0, (proc.stdout or "") + (proc.stderr or "")
         output += f"\n[nexo] exit {proc.returncode}\n"
     except subprocess.TimeoutExpired:
         ok, output = False, f"[nexo] check timed out after {_timeout(state)}s\n"
+    except OSError as exc:
+        ok, output = False, f"[nexo] check could not start: {exc}\n"
+    # Base may advance independently, but the worktree being tested must stay
+    # immutable. Retain results for the captured base, never relabel them.
+    after = _validation_identity(state, target=identity["target"])
+    stable = identity == after
+    if not stable:
+        ok = False
+        output += "\n[nexo] Tested worktree changed during checks; update and revalidate.\n"
+    import uuid
+    log_name = f"check-{state['round']}-{key[:12]}-{uuid.uuid4().hex[:8]}.log"
+    _log(state, log_name).write_text(f"$ {cmd}\n\n{output}", encoding="utf-8")
+    # Keep the existing Checks view's latest-round log, plus immutable run logs.
     _log(state, f"check-{state['round']}.log").write_text(f"$ {cmd}\n\n{output}", encoding="utf-8")
     store.update(state["task_id"], check_status="passed" if ok else "failed")
     trail.safe_add(_subject(state), "checks", "check", f"Checks {'passed' if ok else 'failed'} (round {state['round']})",
-                   f"$ {cmd}\n{output[-MAX_CHECK_OUTPUT:]}", {"ok": ok, "command": cmd, "round": state["round"]})
-    return {"check_ok": ok, "check_output": output[-MAX_CHECK_OUTPUT:]}
+                   f"$ {cmd}\n{output[-MAX_CHECK_OUTPUT:]}",
+                   {"ok": ok, "command": cmd, "round": state["round"], "identity": identity,
+                    "validation": key, "stable": stable, "seconds": round(time.monotonic() - started, 3), "log": log_name})
+    result = {"check_ok": ok, "check_output": output[-MAX_CHECK_OUTPUT:], "validation_identity": identity}
+    if stable and not identity["dirty"]:
+        with store.connect() as conn:
+            conn.execute("INSERT OR REPLACE INTO validations VALUES (?, ?, ?)",
+                         (state["task_id"], key, json.dumps(result)))
+    return result
+
+
+def _validation_identity(state, *, target=None):
+    wt = Path(state["worktree"])
+    dirty = gitops.git("diff", "--binary", "HEAD", cwd=wt)
+    untracked = hashlib.sha256()
+    for name in gitops.git("ls-files", "--others", "--exclude-standard", "-z", cwd=wt).split("\0"):
+        if not name or "__pycache__" in Path(name).parts or name.endswith(".pyc"):
+            continue
+        path = wt / name
+        untracked.update(json.dumps(name).encode())
+        untracked.update(hashlib.sha256(path.read_bytes()).digest())
+    return {"task": state["task_id"], "worktree": str(wt.resolve()),
+            "head": gitops.git("rev-parse", "HEAD", cwd=wt).strip(),
+            "tree": gitops.git("rev-parse", "HEAD^{tree}", cwd=wt).strip(),
+            "target": target or gitops.git("rev-parse", state["base"], cwd=wt).strip(),
+            "base": state["base"], "command": _opt(state, "check_cmd"), "timeout": _timeout(state),
+            "options": {"PYTHONDONTWRITEBYTECODE": "1"},
+            "untracked": untracked.hexdigest(),
+            "dirty": hashlib.sha256(dirty.encode()).hexdigest() if dirty else ""}
 
 
 def after_checks(state: TaskState) -> Literal["check_feedback", "review"]:
@@ -563,6 +637,7 @@ def review(state: TaskState) -> TaskState:
                    "model": model or "default", "findings": findings}, reviewer)
     return {"review": output, "verdict": verdict, "reviewer": reviewer,
             "reviewer_model": model, "opts": opts, "last_review_head": current_head,
+            "reviewed_patch": gitops.task_patch_id(wt, state["base"]),
             "findings": findings, "blocking_findings": blocking_findings,
             "previous_findings": active_findings}
 
@@ -748,7 +823,16 @@ def merge(state: TaskState) -> TaskState:
             pass
     _archive_diff(state)
     try:
-        gitops.merge(repo, state["branch"], f"Merge nexo task {state['task_id']}: {_title(state)}", base=state["base"])
+        with gitops._repo_lock(repo):
+            # Approval is for a concrete tested state, including the target.
+            # Keep this comparison atomic with the base-branch mutation.
+            current = {**state, "opts": store.options(store.get(state["task_id"]))}
+            if _opt(current, "check_cmd") and state.get("validation_identity") != _validation_identity(current):
+                _finish(state, "merge_failed", note="Tested state changed. Use Update from main to validate before merging.")
+                trail.safe_add(_subject(state), "orchestrator", "merge", "Merge needs validation",
+                               data={"reason": "tested state changed", "tested": state.get("validation_identity")})
+                return {"decision": {}}
+            gitops.merge(repo, state["branch"], f"Merge nexo task {state['task_id']}: {_title(state)}", base=state["base"])
     except gitops.GitError as exc:
         files = getattr(exc, "conflicts", [])
         body = str(exc) + ("\n\nConflicting files:\n" + "\n".join(f"- {name}" for name in files) if files else "")
@@ -762,10 +846,15 @@ def merge(state: TaskState) -> TaskState:
     _finish(state, "merged", note="auto-merged (review approved, checks passed)" if auto else None,
             merge_conflicts="[]", superseded_work=json.dumps(superseded))
     from . import queueing
-    queueing.after_merge(str(repo), state["task_id"])
     trail.safe_add(_subject(state), "orchestrator", "merge",
                    f"Auto-merged into {state['base']} (review approved, checks passed)" if auto else f"Merged into {state['base']}",
                    data={"round": state["round"]})
+    try:
+        queueing.after_merge(str(repo), state["task_id"])
+    except Exception:
+        # The Git operation and merged status are already durable. Reporting
+        # maintenance failure must never turn this successful merge into error.
+        logging.getLogger(__name__).exception("Post-merge maintenance notification failed for %s", state["task_id"])
     return {}
 
 
@@ -1052,11 +1141,14 @@ def _escalate(state: TaskState, round_: int) -> dict:
     return {"agent": pick["agent"], "model": pick["model"] or None, "opts": opts}
 
 
+@operations.exclusive
 def execute(task_id: str) -> None:
     """Run a queued task until it pauses for approval or finishes."""
     row = store.get(task_id)
     if row["status"] in ("backlog", "ready"):
         raise ValueError("Task must be queued before execution")
+    if row["status"] != "queued" or row["rounds"]:
+        raise ValueError("Task was already executed; use an explicit recovery action")
     if not row["rounds"]:
         route_on_start(task_id)
         row = store.get(task_id)
@@ -1108,7 +1200,9 @@ def explain_error(note: str | None, status: str = "error") -> dict:
     """Map a raw error to {text, action, detail}: plain language plus a suggested action."""
     raw = (note or "").strip()
     low = raw.lower()
-    if status == "interrupted":
+    if status == "interrupted" and ("process state is unknown" in low or "process is still live" in low):
+        text, action = "The previous task process needs inspection", raw
+    elif status == "interrupted":
         text, action = "Nexo restarted while this task was running", "Resume a new round in the same worktree, or discard"
     elif "winerror 206" in low or "too long" in low:
         text, action = "The prompt was too long for the command line", "Resume (fixed in Nexo)"
@@ -1177,6 +1271,7 @@ def check_decision(task_id: str, action: str) -> sqlite3.Row:
     return row
 
 
+@operations.exclusive
 def retry(task_id: str, feedback: str = "", agent: str | None = None, model: str | None = None) -> None:
     """Continue the saved branch and checkpoint, including pre-checkpoint failures."""
     row = store.get(task_id)
@@ -1223,6 +1318,7 @@ def retry(task_id: str, feedback: str = "", agent: str | None = None, model: str
         saver.conn.close()
 
 
+@operations.exclusive
 def resume_step(task_id: str, startup: bool = False) -> None:
     """Re-run only the node a crashed task stopped at, then continue the graph."""
     saver = _saver()
@@ -1233,6 +1329,8 @@ def resume_step(task_id: str, startup: bool = False) -> None:
         node = nxt[0] if nxt else None
         if node not in STEP_STATUS:
             raise ValueError("Nothing to resume: the checkpoint has no pending step")
+        if node in WORKER_STEPS:
+            raise ValueError("Worker state is uncertain; use Retry for an explicit new round in the retained worktree")
         store.update(task_id, status=STEP_STATUS[node], finished_at=None, note=None)
         if startup:
             logging.getLogger(__name__).info("Startup recovery: resuming task %s at %s", task_id, node)
@@ -1248,6 +1346,7 @@ def resume_step(task_id: str, startup: bool = False) -> None:
         saver.conn.close()
 
 
+@operations.exclusive
 def discard_failed(task_id: str) -> None:
     row = check_decision(task_id, "discard")
     trail.safe_add(f"task:{task_id}", "owner", "decision", "Owner: discard",
@@ -1305,57 +1404,74 @@ def _resolve_once(state: TaskState, files: list[str]) -> bool:
 def _update_from_main(state: TaskState, action: str, *, automatic: bool = False) -> TaskState:
     """Update a branch for either a live gate or an owner recovery checkpoint."""
     task_id = state["task_id"]
+    operations.assert_no_agent(task_id)
     row = store.get(task_id)
     state.update(opts={**state.get("opts", {}), "auto_merge": False, "auto_fix": False},
                  auto_resolving=False, decision={}, merge_unresolved=[])
     repo, wt = Path(row["repo"]), Path(row["worktree"])
     with gitops._repo_lock(repo):
+        target = gitops.git("rev-parse", row["base"], cwd=repo).strip()
+        trail.safe_add(_subject(state), "orchestrator", "rebase", "Update started",
+                       data={"reason": "automatic base update" if automatic else "owner update", "target": target,
+                             "action": action, "automatic": automatic, "round": state.get("round", 0)})
         gitops.recover_task_merge(repo, row["branch"])
-        previous_patch = gitops.task_patch_id(wt, row["base"])
-        files = gitops.update_task(wt, row["base"])
-        store.update(task_id, rebase_pending=0, merge_conflicts=json.dumps(files))
-        trail.safe_add(f"task:{task_id}", "orchestrator" if automatic else "owner", "rebase",
-                       "Update from main", data={"action": action, "automatic": automatic, "conflicts": files})
-        if files and action == "resolve" and not automatic:
-            store.update(task_id, status="resolving conflicts", auto_resolve_attempts=1)
-            try:
-                if _resolve_once(state, files):
-                    files = gitops.unresolved_markers(wt)
-            except Exception as exc:
-                trail.safe_add(f"task:{task_id}", "orchestrator", "error",
-                               "Conflict attempt stopped; needs owner", str(exc))
-        if files:
-            store.update(task_id, status="merge_failed", rebase_state="needs conflict resolution",
-                         note="Needs owner: " + ", ".join(files), merge_conflicts=json.dumps(files))
-            state["merge_unresolved"] = files
-            return state
-        integrated = gitops.merge_pending(wt)
-        if integrated:
-            gitops.git("-c", "rerere.enabled=true", "rerere", cwd=wt)
-            gitops.commit_all(wt, f"nexo({task_id}): integrate {row['base']}")
-        if integrated or previous_patch != gitops.task_patch_id(wt, row["base"]):
-            # Conflict resolutions change the reviewed patch; invalidate that verdict.
-            state.update(review="", verdict=None)
-            store.update(task_id, verdict=None)
-    state.update(checks(state))
+        previous_patch = gitops.task_patch_id(wt, target)
+        files = gitops.update_task(wt, target)
+    # Only the short Git integration uses the repository lock. A scoped agent
+    # or a check suite must not hold up unrelated owner merges.
+    with store.connect() as conn:
+        conn.execute("UPDATE tasks SET rebase_pending=0 WHERE id=? AND (rebase_target IS NULL OR rebase_target=? OR rebase_target=?)",
+                     (task_id, row["rebase_target"], target))
+    store.update(task_id, merge_conflicts=json.dumps(files))
+    trail.safe_add(f"task:{task_id}", "orchestrator" if automatic else "owner", "rebase",
+                   "Update from main", data={"action": action, "automatic": automatic, "conflicts": files, "target": target})
+    if files and action == "resolve" and not automatic:
+        store.update(task_id, status="resolving conflicts", auto_resolve_attempts=1)
+        try:
+            if _resolve_once(state, files):
+                files = gitops.unresolved_markers(wt)
+        except Exception as exc:
+            trail.safe_add(f"task:{task_id}", "orchestrator", "error",
+                           "Conflict attempt stopped; needs owner", str(exc))
+    if files:
+        store.update(task_id, status="merge_failed", rebase_state="needs conflict resolution",
+                     note="Needs owner: " + ", ".join(files), merge_conflicts=json.dumps(files))
+        state["merge_unresolved"] = files
+        return state
+    integrated = gitops.merge_pending(wt)
+    if integrated:
+        gitops.git("-c", "rerere.enabled=true", "rerere", cwd=wt)
+        gitops.commit_all(wt, f"nexo({task_id}): integrate {row['base']}")
+    if (integrated or previous_patch != gitops.task_patch_id(wt, target)
+            or (state.get("reviewed_patch") and state["reviewed_patch"] != previous_patch)):
+        # Conflict resolutions change the reviewed patch; invalidate that verdict.
+        state.update(review="", verdict=None)
+        store.update(task_id, verdict=None)
+    state.update(checks(state, target=target))
     state["diff_stat"] = gitops.diff_stat(wt, row["base"])
     store.update(task_id, merge_conflicts="[]", rebase_state="rebased", finished_at=None,
                  note=None if state.get("check_ok") is not False else "Checks failed after update")
+    trail.safe_add(_subject(state), "orchestrator", "rebase", "Update finished",
+                   data={"target": target, "identity": state.get("validation_identity"), "ok": state.get("check_ok")})
     return state
 
 
+@operations.exclusive
 def recover(task_id: str, action: str, *, automatic: bool = False) -> None:
     """Update from base without spending tokens unless the owner requests resolve."""
+    row = store.get(task_id)
+    if not row or action not in ("rebase", "resolve"):
+        raise ValueError("Invalid recovery action")
+    if row["status"] not in ("awaiting_approval", "merge_failed", "failed", "error", "rebase…", "resolve…"):
+        raise ValueError("Task is not available for recovery")
+    if automatic and not row["rebase_pending"]:
+        return
     saver = _saver()
     try:
         graph = build(saver)
         thread = _thread(task_id)
         state = dict(graph.get_state(thread).values)
-        row = store.get(task_id)
-        if not row or action not in ("rebase", "resolve"):
-            raise ValueError("Invalid recovery action")
-        if row["status"] not in ("awaiting_approval", "merge_failed", "failed", "error", "rebase…", "resolve…"):
-            raise ValueError("Task is not available for recovery")
+        store.update(task_id, status="rebase…" if action == "rebase" else "resolve…")
         state.update({k: row[k] for k in ("repo", "base", "branch", "worktree", "agent", "reviewer", "task")})
         state.update(task_id=task_id, round=state.get("round", row["rounds"] or 0),
                      opts={**store.options(row), "auto_merge": False, "auto_fix": False},
@@ -1373,6 +1489,7 @@ def recover(task_id: str, action: str, *, automatic: bool = False) -> None:
         saver.conn.close()
 
 
+@operations.exclusive
 def resume(task_id: str, action: str, feedback: str = "") -> None:
     """Resume a task paused at approval with approve, reject or revise."""
     saver = _saver()

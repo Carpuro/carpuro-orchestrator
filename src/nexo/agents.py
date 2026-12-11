@@ -12,7 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from .proc import HIDDEN
+from .proc import finish_tree, spawn, terminate_tree
+from . import operations
 
 # A builder returns (argv, stdin_text). Prompts go through stdin when the CLI
 # is a .cmd shim on Windows, because batch files mangle multi-line arguments.
@@ -383,6 +384,7 @@ def run(
     timeout: int = 1800,
     opts: dict | None = None,
     access=None,
+    on_event=None,
 ) -> RunResult:
     """Run the agent as worker or reviewer, streaming its output into a log file.
 
@@ -391,6 +393,9 @@ def run(
     """
     builder = agent.worker if role == "worker" else agent.reviewer
     argv, stdin_text = builder(prompt, cwd, opts or {})
+    process_path = log_path.with_suffix(".process.json")
+    proc = None
+    exited = False
     try:
         argv = resolve(argv)
         env = None
@@ -399,38 +404,53 @@ def run(
             argv = argv[:at] + list(access.args) + argv[at:]
             env = {**os.environ, **access.env} if access.env else None
         timed_out = False
-        with open(log_path, "w", encoding="utf-8", errors="replace") as log:
+        with tempfile.TemporaryFile(mode="w+", encoding="utf-8", newline="\n") as stdin, open(log_path, "w", encoding="utf-8", errors="replace") as log:
+            # Feeding a large prompt through a pipe synchronously can block
+            # before wait(timeout) is reached if a CLI stops reading stdin.
+            if stdin_text is not None:
+                stdin.write(stdin_text)
+                stdin.seek(0)
             log.write(f"$ {' '.join(argv[:4])} ...\n")
             if access is not None and (access.summary.get("mcp") or access.summary.get("env")):
                 log.write(f"[nexo] MCP: {', '.join(access.summary['mcp']) or 'none'} · "
                           f"env: {', '.join(access.summary['env']) or 'none'}\n")
             log.write("\n")
             log.flush()
-            proc = subprocess.Popen(
+            operations.receipt(process_path, state="spawning", role=role)
+            proc = spawn(
                 argv,
                 cwd=cwd,
                 env=env,
-                **HIDDEN,
-                stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+                stdin=stdin if stdin_text is not None else subprocess.DEVNULL,
                 stdout=log,
                 stderr=subprocess.STDOUT,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
             )
-            if stdin_text is not None:
-                proc.stdin.write(stdin_text)
-                proc.stdin.close()
+            try:
+                identity = operations.process_identity(proc.pid)
+            except OSError:
+                identity = None
+            operations.receipt(process_path, state="running", role=role, pid=proc.pid, identity=identity)
+            if on_event:
+                on_event("started", {"pid": proc.pid, "identity": identity})
             try:
                 exit_code = proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
+                terminate_tree(proc)
                 timed_out, exit_code = True, -1
                 log.write(f"\n[nexo] timed out after {timeout}s\n")
+            finish_tree(proc)
+            operations.receipt(process_path, state="exited", role=role, pid=proc.pid,
+                               identity=identity, exit_code=exit_code, timed_out=timed_out)
+            exited = True
+            log.write(f"\n[nexo] process {proc.pid} exited {exit_code}\n")
+            log.flush()
+            if on_event:
+                on_event("exited", {"pid": proc.pid, "exit": exit_code, "timed_out": timed_out})
         full = log_path.read_text(encoding="utf-8", errors="replace")
         if access is not None:
-            access.cleanup()
             if access.redact:
                 for value in sorted(access.redact, key=len, reverse=True):
                     full = full.replace(value, "••••")
@@ -438,7 +458,20 @@ def run(
         output = full.split("\n\n", 1)[-1]
         return RunResult(exit_code, output, log_path, timed_out)
     finally:
-        _cleanup_agy_prompt_dirs(argv)
+        try:
+            if not exited:
+                if proc is not None:
+                    if proc.poll() is None:
+                        terminate_tree(proc)
+                    proc.wait(timeout=15)
+                    finish_tree(proc)
+                operations.receipt(process_path, state="exited", role=role, error="Agent launch or supervision failed")
+        finally:
+            try:
+                if access is not None:
+                    access.cleanup()
+            finally:
+                _cleanup_agy_prompt_dirs(argv)
 
 
 def readiness() -> list[tuple[str, str | None]]:

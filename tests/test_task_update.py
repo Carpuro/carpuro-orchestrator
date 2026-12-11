@@ -31,6 +31,7 @@ def forbid_agents(monkeypatch):
 
 @pytest.mark.parametrize("status", ["awaiting_approval", "merge_failed", "error", "failed"])
 def test_clean_update_rebases_keeps_review_and_runs_checks(repo, monkeypatch, status):
+    save(repo, ".gitignore", "count\n")
     command = f'"{sys.executable}" -c "from pathlib import Path; p=Path(\'count\'); p.write_text(str(int(p.read_text())+1) if p.exists() else \'1\')"'
     task_id = task(repo, options={"check_cmd": command})
     row = store.get(task_id)
@@ -96,6 +97,7 @@ def test_automatic_conflict_does_not_call_agent(repo, monkeypatch):
     task_id, wt = conflict(repo, "task replacement\n", "main replacement\n")
     forbid_agents(monkeypatch)
     queueing.after_merge(str(repo))
+    queueing.rebase_pending(repo=str(repo))
     row = store.get(task_id)
     assert row["status"] == "merge_failed"
     assert json.loads(row["merge_conflicts"]) == ["README.md"]
@@ -108,6 +110,8 @@ def test_auto_update_after_another_task_merges(repo, monkeypatch):
     forbid_agents(monkeypatch)
     graph.resume(first, "approve")
     assert store.get(first)["status"] == "merged"
+    assert store.get(second)["rebase_pending"] == 1
+    queueing.rebase_pending(repo=str(repo))
     row = store.get(second)
     assert row["status"] == "awaiting_approval"
     assert (Path(row["worktree"]) / "first.txt").exists()
@@ -123,9 +127,9 @@ def test_pending_update_runs_at_live_gate(repo, monkeypatch, kind):
     original_run, original_checks = agents.run, graph.checks
     calls = []
 
-    def checks(state):
+    def checks(state, **kwargs):
         calls.append("checks")
-        return original_checks(state)
+        return original_checks(state, **kwargs)
 
     def run(agent, role, prompt, cwd, log_path, **kwargs):
         result = original_run(agent, role, prompt, cwd, log_path, **kwargs)
@@ -165,11 +169,12 @@ def test_recovery_holds_shared_repo_lock(repo, monkeypatch):
 
     def locked_update(*args):
         def probe():
-            lock = gitops._repo_lock(repo)
-            acquired = lock.acquire(blocking=False)
-            observed.append(acquired)
-            if acquired:
-                lock.release()
+            from nexo import operations
+            try:
+                with gitops._repo_lock(repo, blocking=False):
+                    observed.append(True)
+            except operations.Busy:
+                observed.append(False)
         thread = threading.Thread(target=probe)
         thread.start()
         thread.join(timeout=2)
@@ -257,6 +262,7 @@ def test_auto_union_after_merge_uses_zero_tokens(repo, monkeypatch):
     task_id, wt = conflict(repo, "demo\ntask addition\n", "demo\nmain addition\n")
     forbid_agents(monkeypatch)
     queueing.after_merge(str(repo))
+    queueing.rebase_pending(repo=str(repo))
     assert store.get(task_id)["status"] == "awaiting_approval"
     assert "main addition" in (wt / "README.md").read_text()
     assert not gitops.merge_pending(wt)

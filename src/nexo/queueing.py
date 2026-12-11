@@ -6,7 +6,7 @@ import re
 import threading
 from pathlib import Path
 
-from . import coord, gitops, projects, store, trail, usage, work
+from . import coord, gitops, operations, projects, store, trail, usage, work
 
 BUSY = {"queued", "preparing", "working", "committing", "checking", "reviewing",
         "auto-resolving", "merging", "awaiting_approval"}
@@ -97,21 +97,33 @@ def plan(row, rows, *, active_ids=(), predictions=None) -> dict:
 
 
 def after_merge(repo: str, task_id: str = "") -> None:
-    """Persist maintenance before attempting it; active workers finish first."""
-    with _maintenance:
-        for row in store.all_tasks(-1):
-            if (row["id"] != task_id and row["status"] not in CLOSED | {"ready", "backlog"}
-                    and projects.repo_key(row["repo"]) == projects.repo_key(repo)):
-                store.update(row["id"], rebase_pending=1)
+    """Coalesce requests only. A completed merge never runs another task's suite."""
+    with gitops._repo_lock(Path(repo)):
+        _mark_updates(repo, task_id)
+
+
+def _mark_updates(repo: str, task_id: str) -> None:
+    for row in store.all_tasks(-1):
+        if (row["id"] == task_id or row["status"] in CLOSED | {"ready", "backlog"}
+                or projects.repo_key(row["repo"]) != projects.repo_key(repo)):
+            continue
         try:
-            rebase_pending(repo=repo)
+            target = gitops.git("rev-parse", row["base"], cwd=Path(repo)).strip()
+            with store.connect() as conn:
+                changed = conn.execute(
+                    "UPDATE tasks SET rebase_pending=1, rebase_target=?, updated_at=? "
+                    "WHERE id=? AND (rebase_target IS NULL OR rebase_target != ?)",
+                    (target, store._now(), row["id"], target)).rowcount
+            if changed:
+                trail.safe_add(f"task:{row['id']}", "orchestrator", "rebase",
+                               "Update deferred until task is idle",
+                               data={"reason": "base advanced after merge", "target": target, "merged_task": task_id})
         except (gitops.GitError, OSError) as exc:
-            # The merge already succeeded. Keep the persisted request for retry.
-            trail.safe_add(f"task:{task_id}" if task_id else str(repo), "orchestrator", "rebase",
-                           "Rebase maintenance deferred", str(exc))
+            store.update(row["id"], rebase_pending=1)
+            trail.safe_add(f"task:{row['id']}", "orchestrator", "rebase", "Update deferred", str(exc))
 
 
-def rebase_pending(*, repo: str | None = None, task_id: str | None = None, idle: bool = False) -> None:
+def rebase_pending(*, repo: str | None = None, task_id: str | None = None, idle: bool = False, schedule=None) -> None:
     """Rebase only idle worktrees. Never stash or rewrite a live worker's edits."""
     with _maintenance:
         for row in store.all_tasks(-1):
@@ -133,8 +145,20 @@ def rebase_pending(*, repo: str | None = None, task_id: str | None = None, idle:
                 continue
             from . import graph
             try:
-                store.update(row["id"], status="rebase…")
-                graph.recover(row["id"], "rebase", automatic=True)
+                if schedule:
+                    schedule(row["id"], _recover_pending, row["id"])
+                else:
+                    graph.recover(row["id"], "rebase", automatic=True)
+            except operations.Busy:
+                continue
             except (gitops.GitError, OSError, ValueError) as exc:
                 trail.safe_add(f"task:{row['id']}", "orchestrator", "rebase",
                                "Update needs owner", str(exc))
+
+
+def _recover_pending(task_id):
+    from . import graph
+    try:
+        graph.recover(task_id, "rebase", automatic=True)
+    except operations.Busy:
+        pass  # persisted request remains for the next tick

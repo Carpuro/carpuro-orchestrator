@@ -15,19 +15,26 @@ def test_review_changes_auto_fix_and_owner_decision(repo):
     events = trail.events(task_id)
     assert [(e["actor"], e["kind"], e["round"]) for e in events] == [
         ("owner", "created", 0),
-        ("worker", "started", 1), ("worker", "finished", 1),
-        ("checks", "check", 1), ("reviewer", "verdict", 1),
+        ("worker", "started", 1), ("worker", "process_started", 1),
+        ("worker", "process_exited", 1), ("worker", "finished", 1),
+        ("checks", "check_started", 1), ("checks", "check", 1), ("reviewer", "verdict", 1),
         ("orchestrator", "auto_fix", 1),
-        ("worker", "started", 2), ("worker", "finished", 2),
-        ("checks", "check", 2), ("reviewer", "verdict", 2),
+        ("worker", "started", 2), ("worker", "process_started", 2),
+        ("worker", "process_exited", 2), ("worker", "finished", 2),
+        ("checks", "check_started", 2), ("checks", "check", 2), ("reviewer", "verdict", 2),
         ("owner", "decision", 2), ("orchestrator", "merge", 2),
     ]
     reviews = [e for e in events if e["actor"] == "reviewer"]
     assert [e["data"]["verdict"] for e in reviews] == ["CHANGES", "APPROVE"]
     assert "Please revise hello.txt" in reviews[0]["body"]
     assert "Ready to ship" == events[-2]["body"]
-    assert "hello.txt" in events[2]["body"] and "1 insertion" in events[2]["body"]
-    assert "1 deletion" in events[7]["body"]
+    finished = [e for e in events if e["actor"] == "worker" and e["kind"] == "finished"]
+    assert len(finished) == 2
+    assert "hello.txt" in finished[0]["body"] and "1 insertion" in finished[0]["body"]
+    assert "1 deletion" in finished[1]["body"]
+    checks = [e for e in events if e["kind"] == "check"]
+    starts = [e for e in events if e["kind"] == "check_started"]
+    assert [e["data"]["identity"] for e in checks] == [e["data"]["identity"] for e in starts]
 
 
 def test_full_review_and_recommendations_are_preserved(repo):
@@ -61,6 +68,21 @@ def test_backfill_from_logs_is_ordered_and_idempotent(repo):
     assert "Full comments 1" in results[0][3]["body"]
     assert all(e["data"]["backfilled"] for e in results[0])
     assert trail.events(task_id) == results[0]
+
+
+def test_backfill_counts_immutable_check_runs_without_latest_alias_duplicate(repo):
+    task_id = graph.create("old task", repo, "fake", None)
+    with store.connect() as conn:
+        conn.execute("DELETE FROM task_events WHERE task_id=?", (task_id,))
+    logs = config.logs_dir(task_id)
+    for name, body in (("check-1.log", "latest"),
+                       ("check-1-012345abcdef-01234567.log", "first run"),
+                       ("check-1-abcdef012345-76543210.log", "latest")):
+        (logs / name).write_text(body)
+    checks = [e for e in trail.events(task_id) if e["actor"] == "checks"]
+    assert len(checks) == 2
+    assert sorted(e["body"] for e in checks) == ["first run", "latest"]
+    assert all(e["data"]["backfilled"] for e in checks)
 
 
 def test_backfill_without_logs_uses_available_fields(repo):

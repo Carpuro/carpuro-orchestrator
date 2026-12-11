@@ -44,6 +44,15 @@ if role == "worker":
         target = named[0] if named else "hello.txt"
         Path(target).write_text("revised\n" if revised else "hello\n", encoding="utf-8")
     print("worker done")
+    if os.environ.get("NEXO_FAKE_RELEASE"):
+        import time
+        print("Implementation summary complete; process is still running", flush=True)
+        Path(os.environ["NEXO_FAKE_READY"]).write_text(str(os.getpid()))
+        deadline = time.monotonic() + 40
+        while not Path(os.environ["NEXO_FAKE_RELEASE"]).exists():
+            if time.monotonic() > deadline:
+                sys.exit(2)
+            time.sleep(.02)
 else:
     is_followup = "Changes since the last review round" in prompt
     if "FINDINGS_P2_P3_ONLY" in prompt:
