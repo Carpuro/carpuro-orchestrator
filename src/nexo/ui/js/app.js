@@ -74,4 +74,7 @@ api("/api/models").then(m => models = m).catch(() => {});
 api("/api/scoreboard").then(b => board = b).catch(() => {});
 refresh();
 setInterval(refresh, 3000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+setInterval(() => { if (!document.hidden) loadUsage().catch(() => {}); }, 60000);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) { refresh(); loadUsage().catch(() => {}); }
+});

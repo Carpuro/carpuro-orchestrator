@@ -959,7 +959,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, _queue_project(project))
             if path == "/api/usage-policy":
                 return self._json(200, usage.save_policy(body.get("reserve_percent", 20), body.get("conserve_percent", 70),
-                                                         body.get("fallback", True)))
+                                                         body.get("fallback", True), body.get("live_usage", False)))
             summary = WORK_REVIEW.match(path)
             if summary and summary.group(2) == "summary":
                 return self._json(200, review.summarize(summary.group(1)))

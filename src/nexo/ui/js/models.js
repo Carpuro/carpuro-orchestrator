@@ -119,10 +119,13 @@ function usagePolicyBox() {
   reserve.addEventListener("input", () => { conserve.max = 100 - Number(reserve.value); conserve.dispatchEvent(new Event("input")); });
   const fallback = el("input"); fallback.type = "checkbox"; fallback.checked = pol.fallback;
   const label = el("label", "cb"); label.append(fallback, "Switch agent when usage limit is reached"); fields.append(label);
+  const live = el("input"); live.type = "checkbox"; live.checked = !!pol.live_usage;
+  const liveLabel = el("label", "cb"); liveLabel.append(live, "Live Claude/Codex usage"); fields.append(liveLabel);
+  liveLabel.title = "Every 5 minutes, query each provider using the CLI's locally stored session. Credentials stay in memory and are sent only to that provider. Falls back to local files on errors.";
   const save = el("button", "btn primary sm", "Save usage policy");
   save.onclick = async () => {
     try {
-      usageData.policy = await post("/api/usage-policy", { reserve_percent: Number(reserve.value), conserve_percent: Number(conserve.value), fallback: fallback.checked });
+      usageData.policy = await post("/api/usage-policy", { reserve_percent: Number(reserve.value), conserve_percent: Number(conserve.value), fallback: fallback.checked, live_usage: live.checked });
       await loadUsage(true); renderAgents(); toast("Usage policy saved");
     } catch (e) { toast(e.message); }
   };

@@ -16,6 +16,11 @@ Nexo's Claude tasks draw from the same plan as their own Claude Code sessions.
 from __future__ import annotations
 
 import json
+import os
+import math
+from copy import deepcopy
+from threading import RLock
+from urllib.request import Request, HTTPRedirectHandler, build_opener
 import re
 import shutil
 import subprocess
@@ -25,7 +30,7 @@ from pathlib import Path
 
 from . import config
 
-DEFAULT_POLICY = {"reserve_percent": 20, "conserve_percent": 70, "fallback": True}
+DEFAULT_POLICY = {"reserve_percent": 20, "conserve_percent": 70, "fallback": True, "live_usage": False}
 LIMIT_ERROR = re.compile(
     r"(usage limit|rate[ _-]?limit|limit reached|quota (exceeded|exhausted)|too many requests|\b429\b|"
     r"out of (credits|usage)|hit your limit|reached your .*limit)", re.IGNORECASE)
@@ -49,19 +54,43 @@ def policy() -> dict:
     return {**DEFAULT_POLICY, **saved}
 
 
-def save_policy(reserve_percent: int, conserve_percent: int, fallback: bool) -> dict:
+def save_policy(reserve_percent: int, conserve_percent: int, fallback: bool, live_usage: bool = False) -> dict:
     reserve, conserve = int(reserve_percent), int(conserve_percent)
     if not 0 <= reserve <= 90 or not 10 <= conserve <= 100 - reserve:
         raise ValueError("Reserve 0–90%, and 'conserve from' must be below the reserve line")
-    data = {"reserve_percent": reserve, "conserve_percent": conserve, "fallback": bool(fallback)}
+    data = {"reserve_percent": reserve, "conserve_percent": conserve, "fallback": bool(fallback),
+            "live_usage": bool(live_usage)}
     (config.home() / "usage_policy.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
     return data
 
 
 # ------------------------------------------------------------------ readers
 
+_reader_cache: dict = {}
+_reader_lock = RLock()
+
+
+def _signature(path: Path):
+    try:
+        stat = path.stat()
+        return str(path), stat.st_mtime_ns, stat.st_size
+    except OSError:
+        return str(path), None, None
+
+
+def _cached_read(key, signature, read):
+    with _reader_lock:
+        if key not in _reader_cache or _reader_cache[key][0] != signature:
+            _reader_cache[key] = (signature, read())
+        return deepcopy(_reader_cache[key][1])
+
+
 def read_claude(home: Path | None = None) -> dict | None:
     path = (home or Path.home()) / ".claude.json"
+    return _cached_read(("claude", str(path)), _signature(path), lambda: _read_claude(path))
+
+
+def _read_claude(path: Path) -> dict | None:
     try:
         cached = json.loads(path.read_text(encoding="utf-8")).get("cachedUsageUtilization") or {}
     except (OSError, ValueError):
@@ -76,12 +105,20 @@ def read_claude(home: Path | None = None) -> dict | None:
         return None
     fetched = cached.get("fetchedAtMs")
     return {"source": "Claude Code usage cache", "windows": windows,
-            "as_of": _iso(datetime.fromtimestamp(fetched / 1000, timezone.utc)) if fetched else None}
+            "as_of": _iso(datetime.fromtimestamp(fetched / 1000 if fetched else path.stat().st_mtime, timezone.utc))}
 
 
 def read_codex(home: Path | None = None) -> dict | None:
     root = (home or Path.home()) / ".codex" / "sessions"
-    files = sorted(root.rglob("rollout-*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)[:5] if root.exists() else []
+    try:
+        files = sorted(root.rglob("rollout-*.jsonl"), key=lambda p: p.stat().st_mtime_ns, reverse=True)[:5]
+        signature = tuple(_signature(p) for p in files)
+    except OSError:
+        return None
+    return _cached_read(("codex", str(root)), signature, lambda: _read_codex(files))
+
+
+def _read_codex(files: list[Path]) -> dict | None:
     for f in files:
         try:
             # Session transcripts grow large; only recent rate-limit events are
@@ -158,8 +195,9 @@ def parse_agy_usage(text: str) -> list[dict]:
 
 def read_antigravity() -> dict | None:
     now = time.monotonic()
-    if _agy_cache["data"] is not None and now - _agy_cache["at"] < AGY_TTL_SECONDS:
+    if _agy_cache["at"] and now - _agy_cache["at"] < AGY_TTL_SECONDS:
         return _agy_cache["data"]
+    _agy_cache["at"] = now  # Also throttle failed attempts.
     exe = shutil.which("agy")
     if not exe:
         return None
@@ -177,6 +215,80 @@ def read_antigravity() -> dict | None:
 
 
 READERS = {"claude": read_claude, "codex": read_codex, "antigravity": read_antigravity}
+
+
+class _NoUsageRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # Never forward a CLI session credential to another host.
+        return None
+
+
+def _usage_request(url: str, headers: dict) -> dict:
+    with build_opener(_NoUsageRedirect()).open(Request(url, headers=headers), timeout=8) as response:
+        return json.load(response)
+
+
+_live_cache: dict = {}
+_live_lock = RLock()
+
+
+def read_live(agent: str) -> dict | None:
+    """Opt-in account query. Credentials and responses stay in memory; errors are silent."""
+    if agent not in ("claude", "codex") or not policy().get("live_usage", False):
+        return None
+    home = Path.home()
+    key = (agent, str(home), os.environ.get("CLAUDE_CONFIG_DIR"), os.environ.get("CODEX_HOME"))
+    with _live_lock:
+        now = time.monotonic()
+        cached = _live_cache.get(key)
+        if cached and now - cached[0] < 300:
+            return deepcopy(cached[1])
+        result = None
+        try:
+            if agent == "claude":
+                root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")
+                auth = json.loads((root / ".credentials.json").read_text(encoding="utf-8"))
+                token = auth["claudeAiOauth"]["accessToken"]
+                if not token:
+                    raise ValueError("Missing session")
+                data = _usage_request("https://api.anthropic.com/api/oauth/usage", {
+                    "Authorization": f"Bearer {token}", "anthropic-beta": "oauth-2025-04-20"})
+                windows = [{"name": name, "used": float(data[k]["utilization"]),
+                            "resets_at": data[k].get("resets_at")}
+                           for k, name in (("five_hour", "5-hour"), ("seven_day", "weekly"))
+                           if isinstance(data.get(k), dict) and data[k].get("utilization") is not None]
+            else:
+                root = Path(os.environ.get("CODEX_HOME") or home / ".codex")
+                auth = json.loads((root / "auth.json").read_text(encoding="utf-8"))["tokens"]
+                token = auth["access_token"]
+                if not token:
+                    raise ValueError("Missing session")
+                headers = {"Authorization": f"Bearer {token}"}
+                if auth.get("account_id"):
+                    headers["ChatGPT-Account-Id"] = auth["account_id"]
+                data = _usage_request("https://chatgpt.com/backend-api/wham/usage", headers)
+                limits = data.get("rate_limit") or {}
+                windows = []
+                for k, name in (("primary_window", "5-hour"), ("secondary_window", "weekly")):
+                    w = limits.get(k)
+                    if isinstance(w, dict) and w.get("used_percent") is not None:
+                        reset = w.get("reset_at")
+                        windows.append({"name": name, "used": float(w["used_percent"]),
+                                        "resets_at": _iso(datetime.fromtimestamp(reset, timezone.utc)) if reset else None})
+            if windows:
+                for window in windows:
+                    if not math.isfinite(window["used"]):
+                        raise ValueError("Invalid utilization")
+                    if window.get("resets_at"):
+                        reset_time = datetime.fromisoformat(window["resets_at"])
+                        if reset_time.tzinfo is None:
+                            raise ValueError("Invalid reset time")
+                result = {"source": f"{agent.title()} account usage", "windows": windows, "as_of": _iso(_now())}
+        except Exception:
+            # Exception text may contain credential/request details; never log or expose it.
+            pass
+        _live_cache[key] = (now, result)
+        return deepcopy(result)
 
 
 # ------------------------------------------------------------------ limit errors
@@ -232,7 +344,7 @@ def antigravity_pool(model: str | None) -> str | None:
 def status(agent: str, model: str | None = None) -> dict:
     """Usage for one agent, restricted to the model's pool on Antigravity."""
     reader = READERS.get(agent)
-    data = reader() if reader else None
+    data = read_live(agent) or (reader() if reader else None)
     now = _now()
     pool = antigravity_pool(model) if agent == "antigravity" else None
     windows = []
@@ -242,7 +354,7 @@ def status(agent: str, model: str | None = None) -> dict:
         reset = w.get("resets_at")
         try:
             expired = reset and datetime.fromisoformat(reset) <= now
-        except ValueError:
+        except (ValueError, TypeError):
             expired = False
         windows.append({**w, "used": 0.0 if expired else round(w["used"], 1), "expired": bool(expired)})
     limited = _load_limited().get(agent)
