@@ -1,3 +1,68 @@
+let activityState = null;
+const activityIcons = {read:"\u{1F50D}", edit:"\u270E", command:"\u2328", test:"\u2713", message:"\u2022", error:"\u26A0"};
+function paintActivity(state) {
+  const feed = state.feed;
+  const top = feed.scrollTop;
+  feed.replaceChildren();
+  if (!state.events.length) feed.append(el("p", "muted", "Waiting for worker activity…"));
+  for (const event of state.events) {
+    const row = el(event.kind === "message" ? "details" : "div", "activity-event activity-" + event.kind);
+    const heading = event.kind === "message" ? el("summary") : row;
+    const time = el("time", "muted", new Date(event.t).toLocaleTimeString()); time.dateTime = event.t;
+    heading.append(el("span", "activity-icon", activityIcons[event.kind] || "•"), time,
+      el("span", "activity-text", event.kind === "message" ? event.text.split("\n")[0].slice(0, 140) : event.text));
+    if (event.kind === "message") {
+      row.open = !!event.expanded;
+      row.ontoggle = () => { event.expanded = row.open; };
+      row.append(heading, el("pre", "activity-body", event.text));
+    }
+    feed.append(row);
+  }
+  feed.scrollTop = state.follow ? feed.scrollHeight : top;
+  state.files.replaceChildren(el("b", null, "Live file changes"));
+  if (!state.changes.length) state.files.append(el("span", "muted", "Working tree clean"));
+  for (const file of state.changes) state.files.append(el("div", "mono", `${file.status} ${file.path}`));
+  state.note.textContent = state.error || (state.more ? "Loading earlier activity…" : "");
+}
+
+async function pollActivity() {
+  const state = activityState;
+  if (!state || state.busy || selected !== state.id || tab !== "activity" || view !== "tasks" || document.hidden) return;
+  if (state.finished && !detail?.running && !state.more) return;
+  state.busy = true;
+  try {
+    const data = await api(`/api/tasks/${state.id}/activity?after=${state.offset}${state.source ? "&source=" + encodeURIComponent(state.source) : ""}`);
+    if (activityState !== state || selected !== state.id) return;
+    if (data.reset) { state.events = []; state.follow = true; }
+    state.offset = data.offset; state.source = data.source; state.more = data.has_more;
+    for (const event of data.events) {
+      const previous = state.events.at(-1);
+      if (event.kind === "message" && previous?.kind === "message") previous.text += "\n" + event.text;
+      else state.events.push({...event});
+    }
+    state.changes = data.files; state.loaded = true; state.finished = !data.running; state.error = "";
+    paintActivity(state);
+  } catch (e) { state.error = "Activity unavailable: " + e.message; state.note.textContent = state.error; }
+  finally { state.busy = false; }
+}
+
+function activityView(d) {
+  if (activityState?.id !== d.id) {
+    const root = el("div", "task-activity"), feed = el("div", "activity-feed"), files = el("div", "activity-files"), note = el("p", "muted");
+    feed.setAttribute("role", "log"); feed.setAttribute("aria-label", "Worker activity"); feed.tabIndex = 0;
+    activityState = {id:d.id, root, feed, files, note, events:[], changes:[], offset:0, source:null, follow:true};
+    const state = activityState;
+    feed.onscroll = () => { state.follow = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 40; };
+    root.append(files, feed, note); paintActivity(state);
+  }
+  const state = activityState, top = state.top ?? state.feed.scrollTop;
+  // Detail refreshes reattach this same node; preserve the reader's position.
+  queueMicrotask(() => { state.feed.scrollTop = state.follow ? state.feed.scrollHeight : top; });
+  if (!state.loaded) pollActivity();
+  return state.root;
+}
+setInterval(pollActivity, 2000);
+
 function diffView(text) {
   const pre = el("pre", "code");
   if (!text) { pre.append(el("span", "l-file", "No diff yet.")); return pre; }
@@ -164,10 +229,11 @@ function taskDetailHeader(d) {
 }
 
 function renderDetail() {
+  if (typeof activityState !== "undefined" && activityState?.feed.isConnected) activityState.top = activityState.feed.scrollTop;
   const box = detailTarget(); box.replaceChildren();
   const d = detail;
   if (!d) { box.append(el("div", "empty", "Select a task, or start a new one.")); return; }
-  if (tab == null) tab = ["awaiting_approval", "merged", "rejected", "no_changes", "failed", "error", "merge_failed"].includes(d.status) ? "trail" : "logs";
+  if (tab == null) tab = d.running ? "activity" : ["awaiting_approval", "merged", "rejected", "no_changes", "failed", "error", "merge_failed"].includes(d.status) ? "trail" : "activity";
   const o = d.options || {};
 
   box.append(taskDetailHeader(d));
@@ -215,7 +281,7 @@ function renderDetail() {
   if (d.followups?.length) box.append(followupsBox(d));
 
   const tabs = el("div", "tabs");
-  for (const [key, name] of [["spec", "Spec"], ["trail", "Trail"], ["diff", "Diff"], ["review", `Review${reviews.length ? "" : " (none)"}`],
+  for (const [key, name] of [["activity", "Activity"], ["spec", "Spec"], ["trail", "Trail"], ["diff", "Diff"], ["review", `Review${reviews.length ? "" : " (none)"}`],
                              ["checks", `Checks${checks.length ? ` (${checks.length})` : " (none)"}`], ["logs", `Logs (${d.logs.length})`]]) {
     const b = el("button", "tab" + (tab === key ? " on" : ""), name);
     b.onclick = () => { tab = key; openLog = null; renderDetail(); };
@@ -223,7 +289,9 @@ function renderDetail() {
   }
   box.append(tabs);
 
-  if (tab === "spec") {
+  if (tab === "activity") {
+    box.append(activityView(d));
+  } else if (tab === "spec") {
     box.append(el("div", "tasktext task-spec", (d.task || "").trim()));
   } else if (tab === "trail") {
     box.append(trailView(d.trail || []));
