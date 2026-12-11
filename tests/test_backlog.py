@@ -267,9 +267,10 @@ def test_quota_skips_candidate_without_blocking_others(backlog_env, fake_runner,
     for task_id in (a, b):
         store.update(task_id, status="ready")
     monkeypatch.setattr(server.usage, "status", lambda name: {"level": level if name == "codex" else "ok"})
-    assert server._row(store.get(a))["queue_waiting"] == "waiting: Codex quota"
-    assert server._queue_tick() == [b]
-    assert store.get(a)["status"] == "ready"
+    waiting = "waiting: Codex quota" if role == "worker" else ""
+    assert server._row(store.get(a))["queue_waiting"] == waiting
+    assert server._queue_tick() == ([b] if role == "worker" else [a, b])
+    assert store.get(a)["status"] == ("ready" if role == "worker" else "queued")
 
 
 @pytest.mark.parametrize("role", ["worker", "reviewer"])
@@ -291,12 +292,23 @@ def test_queue_uses_each_model_pool(backlog_env, fake_runner, monkeypatch, role)
                                backlog=True, priority=len(ids))
         store.update(task_id, status="ready")
         ids.append(task_id)
-    reason = "waiting: Antigravity Claude/GPT pool in reserve until 20:18"
+    reason = "waiting: Antigravity Claude/GPT pool in reserve until 20:18" if role == "worker" else ""
     assert server._row(store.get(ids[0]))["queue_waiting"] == reason
     assert server._queue_project(backlog_env)["queue_next"]["queue_waiting"] == reason
     assert server._row(store.get(ids[1]))["queue_waiting"] == ""
-    assert server._queue_tick() == [ids[1]]
-    assert store.get(ids[0])["status"] == "ready"
+    assert server._queue_tick() == ([ids[1]] if role == "worker" else ids)
+    assert store.get(ids[0])["status"] == ("ready" if role == "worker" else "queued")
+
+
+def test_queue_checks_only_worker_availability(backlog_env, fake_runner, monkeypatch):
+    task_id = graph.create("Task", backlog_env["repos"][0], "fake", "codex", backlog=True)
+    store.update(task_id, status="ready")
+
+    def ensure_available(names):
+        assert names == ["fake"]
+
+    monkeypatch.setattr(server, "_ensure_available", ensure_available)
+    assert server._queue_tick() == [task_id]
 
 
 def test_manifest_claims_touched_and_unknown(backlog_env, monkeypatch):
@@ -324,38 +336,39 @@ def test_parallel_setting_validation_and_persistence(backlog_env):
             store.max_parallel(backlog_env["id"], bad)
 
 
-def test_unknown_files_run_alone_with_conserve_quota(backlog_env, fake_runner, monkeypatch):
+def test_unknown_files_run_together_with_conserve_quota(backlog_env, fake_runner, monkeypatch):
     ids = [item(backlog_env, title) for title in ("Unknown A", "Unknown B")]
     monkeypatch.setattr(server.usage, "status", lambda name: {"level": "conserve"})
     for task_id in ids:
         store.update(task_id, status="ready")
         assert server._row(store.get(task_id))["files_unknown"]
-    assert server._queue_tick() == ids[:1]
+    assert server._queue_tick() == ids
     assert server._queue_tick() == []
-    store.update(ids[0], status="merged")
-    server._active.remove(ids[0])
-    assert server._queue_tick() == ids[1:]
+    assert server._row(store.get(ids[1]))["queue_waiting"] == ""
 
 
-def test_overlapping_tasks_wait_until_finished(backlog_env, fake_runner):
+def test_overlapping_tasks_start_together(backlog_env, fake_runner):
+    store.max_parallel(backlog_env["id"], 3)
     ids = [graph.create("CONTEXT MANIFEST: src/nexo/server.py\nDO\nFix it",
                         backlog_env["repos"][0], "fake", None, title=f"Task {i}", backlog=True, priority=i)
-           for i in range(2)]
-    for task_id in ids:
+           for i in range(3)]
+    store.update(ids[0], status="working")
+    for task_id in ids[1:]:
         store.update(task_id, status="ready")
-    assert server._queue_tick() == ids[:1]
-    project = server._queue_project(backlog_env)
-    assert project["queue_running"] == 1
-    assert project["queue_next"]["queue_waiting"] == "waiting: shares server.py with Task 0"
-    assert server._row(store.get(ids[1]))["queue_waiting"] == project["queue_next"]["queue_waiting"]
-    assert server._queue_tick() == []
-    store.update(ids[0], status="merged")
-    server._active.remove(ids[0])
+    assert server._row(store.get(ids[1]))["queue_waiting"] == ""
     assert server._queue_tick() == ids[1:]
+    project = server._queue_project(backlog_env)
+    assert project["queue_running"] == 3
+    assert project["queue_next"] is None
+    plan = server._row(store.get(ids[1]))
+    assert plan["queue_waiting"] == ""
+    assert {hit["id"] for hit in plan["may_conflict"]} == {ids[0], ids[2]}
+    assert all(hit["files"] == ["src/nexo/server.py"] for hit in plan["may_conflict"])
+    assert server._queue_tick() == []
 
 
 @pytest.mark.parametrize("unknown_first", [False, True])
-def test_missing_manifest_blocks_even_with_claims(backlog_env, fake_runner, monkeypatch, unknown_first):
+def test_missing_manifest_is_informational_even_with_claims(backlog_env, fake_runner, monkeypatch, unknown_first):
     ids = []
     for i, unknown in enumerate((unknown_first, not unknown_first)):
         text = "No manifest" if unknown else "CONTEXT MANIFEST: src/known.py\nDO\nFix it"
@@ -363,13 +376,15 @@ def test_missing_manifest_blocks_even_with_claims(backlog_env, fake_runner, monk
         store.update(task_id, status="ready")
         ids.append(task_id)
     monkeypatch.setattr(coord, "active_claims", lambda repo: [{"work_id": ids[int(not unknown_first)], "path": "src/other.py"}])
-    assert server._queue_tick() == ids[:1]
+    assert server._queue_tick() == ids
     assert server._queue_tick() == []
-    assert "files unknown" in server._row(store.get(ids[1]))["queue_waiting"]
+    plan = server._row(store.get(ids[1]))
+    assert plan["queue_waiting"] == ""
+    assert plan["may_conflict"][0]["files_unknown"]
 
 
 @pytest.mark.parametrize("source", ["claim", "touched"])
-def test_running_actual_files_block_candidate(backlog_env, fake_runner, monkeypatch, source):
+def test_running_actual_files_only_flag_candidate(backlog_env, fake_runner, monkeypatch, source):
     ids = [graph.create(f"CONTEXT MANIFEST: src/file{i}.py\nDO\nFix it",
                         backlog_env["repos"][0], "fake", None, backlog=True, priority=i)
            for i in range(2)]
@@ -379,8 +394,10 @@ def test_running_actual_files_block_candidate(backlog_env, fake_runner, monkeypa
         monkeypatch.setattr(coord, "active_claims", lambda repo: [{"work_id": f"task:{ids[0]}", "path": "src/file1.py"}])
     else:
         monkeypatch.setattr(queueing.work, "touched", lambda row: ["src/file1.py"])
-    assert server._queue_tick() == []
-    assert "shares file1.py" in server._row(store.get(ids[1]))["queue_waiting"]
+    plan = server._row(store.get(ids[1]))
+    assert plan["queue_waiting"] == ""
+    assert plan["may_conflict"][0]["files"] == ["src/file1.py"]
+    assert server._queue_tick() == ids[1:]
 
 
 def test_existing_queue_database_migrates(backlog_env):

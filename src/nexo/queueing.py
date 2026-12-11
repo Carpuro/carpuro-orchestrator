@@ -19,7 +19,8 @@ def title(row) -> str:
 
 
 def quota_wait(row) -> str:
-    for name, model in ((row["agent"], row["model"]), (row["reviewer"], row["reviewer_model"])):
+    # Review availability is resolved by review(), after the worker finishes.
+    for name, model in ((row["agent"], row["model"]),):
         if not name:
             continue
         st = usage.status(name, model=model) if model else usage.status(name)
@@ -80,13 +81,7 @@ def plan(row, rows, *, active_ids=()) -> dict:
             overlaps.append({"id": other["id"], "title": title(other), "files": shared,
                              "files_unknown": bool(unknown or other_unknown)})
     waiting = quota_wait(row) if row["status"] == "ready" else ""
-    if row["status"] == "ready" and not waiting and overlaps:
-        hit = overlaps[0]
-        if hit["files_unknown"]:
-            waiting = f"waiting: files unknown; run alone with {hit['title']}"
-        else:
-            names = ", ".join(Path(f).name for f in hit["files"])
-            waiting = f"waiting: shares {names} with {hit['title']}"
+    # Isolated worktrees can run together; overlaps only inform merge planning.
     return {"predicted_files": files, "files_unknown": unknown, "may_conflict": overlaps,
             "queue_waiting": waiting}
 
