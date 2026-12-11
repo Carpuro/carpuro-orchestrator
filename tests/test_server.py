@@ -219,3 +219,31 @@ def test_usage_api_and_policy(base_url):
     assert call(base_url + "/api/usage")[1]["policy"]["fallback"] is False
     assert call(base_url + "/api/usage-policy", "POST",
                 {"reserve_percent": 50, "conserve_percent": 70})[0] == 400
+
+
+def test_task_list_observes_each_worktree_once_per_request(base_url, monkeypatch):
+    from collections import Counter
+    from nexo import queueing
+
+    ids = [f"{n:08x}" for n in range(1, 8)]
+    for n, task_id in enumerate(ids):
+        store.create(id=task_id, task="CONTEXT MANIFEST: src/example.py", repo="/repo", agent="fake",
+                     base="main", branch="test", worktree="/unused/worktree")
+        store.update(task_id, status="awaiting_approval" if n < 2 else "backlog")
+    calls = Counter()
+    current_file = "src/first.py"
+
+    def predicted(row):
+        calls[row["id"]] += 1
+        return [current_file]
+
+    monkeypatch.setattr(queueing, "predicted", predicted)
+    for endpoint in ("/api/tasks?since=1970-01-01T00:00:00Z", "/api/tasks"):
+        calls.clear()
+        status, payload = call(base_url + endpoint)
+        rows = payload["tasks"] if isinstance(payload, dict) else payload
+        assert status == 200 and len(rows) == len(ids)
+        assert calls == Counter({task_id: 1 for task_id in ids})
+        assert all(row["predicted_files"] == [current_file] for row in rows)
+        assert all(hit["files"] == [current_file] for row in rows for hit in row["may_conflict"])
+        current_file = "src/second.py"  # A later request observes new edits, not cached files.

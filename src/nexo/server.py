@@ -146,10 +146,11 @@ def _plan_job(objective_id: str, job_id: str) -> dict | None:
                 "count": job["count"], "planner": job["planner"]}
 
 
-def _row(row) -> dict:
+def _row(row, *, rows=None, predictions=None) -> dict:
     data = dict(row)
     if row["status"] not in queueing.CLOSED:
-        data.update(queueing.plan(row, store.all_tasks(-1), active_ids=_active))
+        data.update(queueing.plan(row, store.all_tasks(-1) if rows is None else rows,
+                                 active_ids=_active, predictions=predictions))
     with _active_lock:
         data["running"] = row["id"] in _active
     if row["status"] in ATTENTION_STATUSES and not data["running"]:
@@ -164,6 +165,12 @@ def _row(row) -> dict:
 
 
 ATTENTION_STATUSES = ("failed", "error", "merge_failed", "no_changes", "interrupted")
+
+
+def _task_rows(rows) -> list[dict]:
+    all_rows = store.all_tasks(-1)
+    predictions = {}
+    return [_row(row, rows=all_rows, predictions=predictions) for row in rows]
 
 
 def pending_approve_path() -> Path:
@@ -628,8 +635,8 @@ class Handler(BaseHTTPRequestHandler):
                 # Capture before reading so concurrent changes are seen next poll.
                 server_time = datetime.now(timezone.utc).isoformat()
                 rows = store.tasks_since(since.astimezone(timezone.utc).isoformat())
-                return self._json(200, {"tasks": [_row(r) for r in rows], "server_time": server_time})
-            return self._json(200, [_row(r) for r in store.all_tasks(200, include_pending=True)])
+                return self._json(200, {"tasks": _task_rows(rows), "server_time": server_time})
+            return self._json(200, _task_rows(store.all_tasks(200, include_pending=True)))
         if path == "/api/projects":
             return self._json(200, [_queue_project(p) for p in projects.all_projects(
                 include_archived="archived" in parse_qs(urlsplit(self.path).query))])

@@ -482,10 +482,19 @@ let listMode = prefGet("nexo.listMode", "current");
 let collapsedProjects = new Set(JSON.parse(prefGet("nexo.collapsedProjects", "[]")));
 let historyWork = [];
 let projectData = [], objectiveData = [];
+let projectLoadError = null;
 const sameRepo = (a, b) => String(a).replaceAll("\\", "/").replace(/\/$/, "").toLowerCase() === String(b).replaceAll("\\", "/").replace(/\/$/, "").toLowerCase();
 
 async function loadObjectiveData() {
-  [projectData, objectiveData] = await Promise.all([api("/api/projects?archived=1"), api("/api/objectives")]);
+  try {
+    [projectData, objectiveData] = await Promise.all([api("/api/projects?archived=1"), api("/api/objectives")]);
+    projectLoadError = null;
+  } catch (e) {
+    projectLoadError = e;
+    console.error("Could not load projects", e);
+    renderLevels();
+    throw e;
+  }
 }
 
 let projectCheckPrefill = null;
@@ -1370,6 +1379,19 @@ function renderLevels() {
   tab("history", "History", listMode === "history" ? historyWork.length + closedTasks.length : null);
   box.append(bar);
 
+  if (typeof projectLoadError !== "undefined" && projectLoadError) {
+    const error = el("div", "err"); error.setAttribute("role", "status");
+    const retry = el("button", "btn sm", "Retry");
+    retry.onclick = async () => {
+      retry.disabled = true;
+      try { await loadObjectiveData(); renderLevels(); }
+      catch (e) { /* loadObjectiveData reports the error inline and in the console. */ }
+      finally { retry.disabled = false; }
+    };
+    error.append(`Could not load projects: ${projectLoadError.message} · `, retry);
+    box.append(error);
+  }
+
   if (listMode === "history") {
     const archived = el("div", "level-project");
     archived.append(el("h3", "level-sub", "Archived projects"));
@@ -1434,7 +1456,8 @@ function renderLevels() {
   }
   projectData.filter(p => !p.archived).forEach(p => { if (!groups.has(p.id)) groups.set(p.id, []); });
   if (!groups.size && !runningTotal && !needsYouTotal) {
-    box.append(el("div", "empty", listMode === "history" ? "Nothing closed yet." : "Nothing in progress. Start a new task, or look in History."));
+    if (!(typeof projectLoadError !== "undefined" && projectLoadError))
+      box.append(el("div", "empty", listMode === "history" ? "Nothing closed yet." : "Nothing in progress. Start a new task, or look in History."));
     if (typeof renderLiveStrip === "function") renderLiveStrip();
     return;
   }

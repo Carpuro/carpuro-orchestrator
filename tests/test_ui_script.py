@@ -1385,3 +1385,80 @@ const startAgentPointer=(e,row,box,id,options)=>{pointerOptions=options};
 '''
     proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
     assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_project_navigation_with_ready_backlog_and_load_failures():
+    from nexo.proc import HIDDEN
+
+    interface = PAGE.with_name("interface.js").read_text(encoding="utf-8")
+    tasks_js = _js("tasks.js").split("/* ---------------- composer", 1)[0]
+    script = r'''
+const assert = require('node:assert/strict');
+function node(tag) {return {tag,children:[],dataset:{},style:{setProperty(){}},
+ classList:{add(){},remove(){},toggle(){}},append(...xs){this.children.push(...xs)},
+ replaceChildren(...xs){this.children=xs},setAttribute(k,v){this[k]=v},
+ querySelector(){return null},querySelectorAll(){return []}};}
+const roots={};
+const document={hidden:false,activeElement:null,createElement:node,getElementById:id=>roots[id]??=node('div')};
+const localStorage={getItem(){return null}}, TOKEN='test';
+const project={id:'p',name:'Nexo Development',repos:['/repo'],archived:false,queue_enabled:true};
+const objectives=[1,2,3,4].map(n=>({id:'o'+n,project_id:'p',title:'O'+n+' Objective',status:'active',
+ progress:{done:0,total:1,ratio:0,criteria_met:0,criteria_total:1}}));
+const backlog=objectives.map((o,n)=>({id:'t'+n,repo:'/repo',agent:'codex',objective_id:o.id,
+ title:'Ready task '+n,status:'ready',running:false,priority:n,depends_on:'[]'}));
+let failProjects=false, failObjectives=false, failTasks=false, requests=[], errors=[];
+console.error=(...args)=>errors.push(args);
+async function fetch(url) {
+ requests.push(url);
+ if(url.startsWith('/api/tasks') && failTasks) {const e=Error('deadline');e.name='AbortError';throw e;}
+ const key=url.split('/api/')[1].split('?')[0];
+ const failure=(key==='projects' && failProjects)||(key==='objectives' && failObjectives);
+ const data=failure?{error:'Temporary load failure'}:
+  key==='projects'?[project]:key==='objectives'?objectives:
+  key==='tasks'?{tasks:backlog,server_time:'2026-12-10T23:01:00Z'}:
+  key==='workers'?{workers:[],summary:{total:3,ready:3}}:key==='coord'?{claims:[],messages:[]}:null;
+ return {ok:!failure,json:async()=>data};
+}
+const loadAgents=async()=>{};
+function walk(n){return n && typeof n==='object'?[n,...n.children.flatMap(walk)]:[];}
+function texts(n){return typeof n==='object'?[n.textContent||'',...n.children.map(texts)].join(' '):String(n);}
+''' + _js("core.js") + interface + tasks_js + r'''
+(async()=>{
+ await refresh();
+ assert.equal(tasks.filter(isRunningTask).length,0);
+ const root=roots.workBoard;
+ assert.match(texts(root),/Nexo Development/);
+ for(const o of objectives) assert.match(texts(root),new RegExp(o.title));
+ for(const t of backlog) assert.match(texts(root),new RegExp(t.title));
+ assert.equal(walk(root).filter(n=>n.className==='backlog-row').length,4);
+ assert.doesNotMatch(texts(root),/Nothing in progress/);
+ // Reproduce the original startup: task polling exceeds api()'s deadline.
+ projectData=[]; objectiveData=[]; tasks=[]; failTasks=true; requests=[];
+ await refresh();
+ assert.match(texts(root),/Nexo Development/);
+ assert.equal(objectiveData.length,4);
+ assert.ok(requests.includes('/api/projects?archived=1'));
+ assert.ok(errors.some(args=>args[0]==='Could not refresh tasks'));
+ // Initial project failure is persistent, escaped text, with a working inline Retry.
+ failTasks=false; failProjects=true; projectData=[]; objectiveData=[];
+ await refresh();
+ assert.match(texts(root),/Could not load projects: Temporary load failure \u00b7/);
+ assert.doesNotMatch(texts(root),/Nothing in progress/);
+ assert.ok(errors.some(args=>args[0]==='Could not load projects' && args[1] instanceof Error));
+ failProjects=false;
+ await walk(root).find(n=>n.textContent==='Retry').onclick();
+ assert.match(texts(root),/Nexo Development/);
+ assert.doesNotMatch(texts(root),/Could not load projects/);
+ // Objective failure must preserve the last successful pair of arrays.
+ const previous=projectData; failObjectives=true;
+ await assert.rejects(loadObjectiveData(),/Temporary load failure/);
+ assert.equal(projectData,previous); assert.equal(objectiveData.length,4);
+ assert.match(texts(root),/Could not load projects/);
+ failObjectives=false;
+ await walk(root).find(n=>n.textContent==='Retry').onclick();
+ assert.doesNotMatch(texts(root),/Could not load projects/);
+})().catch(e=>{process.stderr.write(e.stack);process.exitCode=1;});
+'''
+    proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
