@@ -342,7 +342,7 @@ def _backlog_action(task_id: str, action: str, body: dict) -> dict:
 
 
 def _queue_tick(objective_id: str | None = None) -> list[str]:
-    """Fill each repository's slots with tasks whose predicted files do not overlap."""
+    """Fill each repository's slots with tasks whose workers are available."""
     started = []
     with _active_lock:
         if _restart_pending:
@@ -366,9 +366,8 @@ def _queue_tick(objective_id: str | None = None) -> list[str]:
                 continue
             opts = store.options(row)
             try:
-                # Automatic roles are picked at start among available agents.
-                _ensure_available([None if opts.get("auto_worker") else row["agent"],
-                                   None if opts.get("auto_reviewer") else row["reviewer"]])
+                # Reviewer quota and fallback are resolved at review time.
+                _ensure_available([None if opts.get("auto_worker") else row["agent"]])
             except ValueError:
                 continue
             # Commit the reservation before starting the worker; another tick cannot
