@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from nexo import agents, graph, server, store
+from nexo import agents, graph, runtime, server, store
 
 
 def crash_review(monkeypatch):
@@ -96,6 +96,8 @@ def test_queue_approve_can_be_cancelled(repo):
     ("You have hit your usage limit. Resets 5pm", "error", "Quota reached: resume after 5pm or retry with another agent", None),
     ("tool call was denied: permission denied", "failed", "The agent was not allowed to run a tool", None),
     ("Nexo's code changed since this window started: restart to load it", "merge_failed",
+     "Nexo's code changed since this window started", "Restart & merge"),
+    (runtime.STALE_MESSAGE, "merge_failed",
      "Nexo's code changed since this window started", "Restart & merge"),
     ("boom", "error", "The task stopped with an error", None),
     ("", "no_changes", "The worker made no changes", None),

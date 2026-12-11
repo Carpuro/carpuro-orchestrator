@@ -78,6 +78,13 @@ def cmd_decide(args, action: str) -> None:
     _summary(_require(row["id"]))
 
 
+def cmd_merge(args) -> None:
+    """Approve using the graph loaded from disk by this fresh CLI process."""
+    cmd_decide(args, "approve")
+    if _require(args.id)["status"] != "merged":
+        sys.exit(1)
+
+
 def cmd_agents(args) -> None:
     from . import availability
 
@@ -232,6 +239,10 @@ def main(argv: list[str] | None = None) -> None:
         sp = sub.add_parser(action, help=f"{action} a task awaiting approval")
         sp.add_argument("id")
         sp.set_defaults(func=lambda a, act=action: cmd_decide(a, act))
+
+    merge = sub.add_parser("merge", help="approve and merge a task using code on disk")
+    merge.add_argument("id")
+    merge.set_defaults(func=cmd_merge)
 
     rev = sub.add_parser("revise", help="send feedback and run the worker again")
     rev.add_argument("id")

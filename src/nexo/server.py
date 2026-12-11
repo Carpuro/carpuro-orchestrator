@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import secrets
 import shutil
@@ -205,6 +206,33 @@ def run_pending_approve(skip_task_ids=()) -> str | None:
         trail.safe_add(f"task:{task_id}", "orchestrator", "error", "Approve after restart was not performed", str(exc))
         return None
     return task_id
+
+
+def _merge_on_disk(task_id: str) -> None:
+    """Run approval with fresh imports while the app keeps its running tasks."""
+    source = Path(__file__).resolve().parent.parent
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(source) + os.pathsep + env.get("PYTHONPATH", "")
+    # pythonw has no console streams; use its console sibling with HIDDEN.
+    executable = Path(sys.executable)
+    if executable.name.lower() == "pythonw.exe":
+        executable = executable.with_name("python.exe")
+    try:
+        result = subprocess.run(
+            [str(executable), "-m", "nexo.cli", "merge", task_id],
+            cwd=source.parent, env=env, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=120, **HIDDEN,
+        )
+        if result.returncode == 0:
+            return
+        note = (result.stderr or result.stdout or "Merge subprocess failed").strip()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        note = f"Merge subprocess failed: {exc}"
+    row = store.get(task_id)
+    # The graph owns normal merge failures, including their conflict details.
+    if row["status"] not in ("merged", "merge_failed"):
+        store.update(task_id, status="merge_failed", note=note)
+        trail.safe_add(f"task:{task_id}", "orchestrator", "merge", "Merge failed", note)
 
 
 def _in_background(task_id: str, fn, *args) -> None:
@@ -1029,6 +1057,11 @@ class Handler(BaseHTTPRequestHandler):
                 action = match.group(2)
                 if match.group(1) in _active:
                     raise ValueError("Task is already running")
+                if action == "approve" and runtime.health()["stale"]:
+                    # Validate the waiting state here; fresh code checks merge blockers.
+                    row = graph.check_decision(match.group(1), "queue_approve")
+                    _in_background(row["id"], _merge_on_disk, row["id"])
+                    return self._json(202, {"id": row["id"], "action": action})
                 row = graph.check_decision(match.group(1), action)
                 feedback = (body.get("feedback") or "").strip()
                 if action == "queue_approve":

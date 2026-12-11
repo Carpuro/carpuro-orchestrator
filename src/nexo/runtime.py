@@ -8,7 +8,7 @@ from pathlib import Path
 from .proc import HIDDEN
 
 SOURCE = Path(__file__).resolve().parent
-STALE_MESSAGE = "Nexo's code changed since this window started: restart to load it"
+STALE_MESSAGE = "Nexo's code changed: restart when idle to load the new UI"
 
 
 def fingerprint(source: Path = SOURCE) -> dict:
@@ -40,6 +40,6 @@ def health() -> dict:
     return {"running_code": RUNNING, "disk_code": disk, "stale": RUNNING != disk}
 
 
-def require_current() -> None:
-    if health()["stale"]:
-        raise ValueError(STALE_MESSAGE)
+def require_current() -> str | None:
+    """Return an advisory banner; source changes never block task operations."""
+    return STALE_MESSAGE if health()["stale"] else None
