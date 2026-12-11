@@ -2,6 +2,7 @@ import json
 import sqlite3
 import shutil
 import subprocess
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
@@ -34,6 +35,37 @@ def test_seed_from_tasks_and_work_is_idempotent(tmp_path):
     assert projects.all_projects() == first
     assert projects.for_repo(str(tmp_path / "one"))["check_cmd"] == "pytest -q"
     assert projects.for_repo(str(tmp_path / "two"))["roles"] == {}
+
+
+def test_project_discovery_includes_later_tasks_and_work(tmp_path):
+    assert projects.all_projects() == []
+    task(tmp_path / "one")
+    first = projects.all_projects()
+    work_item(tmp_path / "two")
+    assert len(projects.all_projects()) == 2
+    assert projects.get(first[0]["id"]) == first[0]
+
+
+def test_concurrent_project_discovery_rechecks_under_write_lock(tmp_path, monkeypatch):
+    task(tmp_path / "one")
+    work_item(tmp_path / "two")
+    candidates = projects._seed_candidates
+    barrier = threading.Barrier(4)
+    local = threading.local()
+
+    def synchronized_candidates(conn):
+        result = candidates(conn)
+        if not getattr(local, "checked", False):
+            local.checked = True
+            # All callers discover the same missing repos before anyone seeds.
+            barrier.wait(timeout=5)
+        return result
+
+    monkeypatch.setattr(projects, "_seed_candidates", synchronized_candidates)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda _: projects.all_projects(), range(4)))
+    assert len(results[0]) == 2
+    assert all(result == results[0] for result in results)
 
 
 @pytest.mark.parametrize("state", ["backlog", "ready", "queued", "working", "awaiting_approval"])
