@@ -199,27 +199,29 @@ function windowLabel(name) {
 }
 function usageBars(name) {
   const st = usageData && usageData.agents ? usageData.agents[name] : null;
-  const box = el("div", "usage " + (st ? st.level : "unknown"));
+  const stale = !!(st && st.as_of && Date.now() - Date.parse(st.as_of) > 30 * 60000);
+  const box = el("div", "usage " + (st ? st.level : "unknown") + (stale ? " stale" : ""));
   const windows = st && Array.isArray(st.windows) ? st.windows : [];
   const parsed = windows.map(w => ({ w, ...windowLabel(w.name) }));
-  const primary = parsed.filter(p => p.pool !== "Claude/GPT");
-  const secondary = parsed.filter(p => p.pool === "Claude/GPT");
-  const extraText = secondary.length
-    ? "Claude/GPT · " + secondary.map(p => `${p.span} ${typeof p.w.used === "number" ? `${p.w.used}%` : "—"}`).join(" · ")
-    : "";
+  const pooled = parsed.some(p => p.pool);
+  if (pooled) box.className = box.className + " pooled";
   if (st) {
-    box.title = `${st.source || "No usage source"} · updated ${fmtTime(st.as_of)}` + (extraText ? ` · ${extraText}` : "");
+    box.title = `${st.source || "No usage source"} · updated ${fmtTime(st.as_of)}`;
   }
   const reserveAt = usageData && usageData.policy ? 100 - usageData.policy.reserve_percent : 80;
   for (const span of ["5-hour", "Weekly"]) {
-    const p = primary.find(x => x.span === span);
+    const entries = parsed.filter(x => x.span === span);
+    const p = entries[0];
     const w = p ? p.w : null;
     const hasVal = !!(w && typeof w.used === "number");
     const line = el("div", "usage-row");
     const lbl = el("span", "usage-label", span);
-    if (p && p.pool) lbl.append(el("span", "usage-pool", p.pool));
-    line.append(lbl, el("span", "usage-value" + (hasVal ? "" : " muted"), hasVal ? `${w.used}%` : "—"));
-    if (w) line.title = w.expired ? "Cached window expired; awaiting fresh usage data" : `Resets ${fmtTime(w.resets_at)}`;
+    const value = pooled ? ["Gemini", "Claude/GPT"].map(pool => {
+      const entry = entries.find(x => x.pool === pool);
+      return `${pool} ${entry && typeof entry.w.used === "number" ? entry.w.used + "%" : "—"}`;
+    }).join(" · ") : hasVal ? `${w.used}%` : "—";
+    line.append(lbl, el("span", "usage-value" + (hasVal ? "" : " muted"), value));
+    line.title = entries.map(x => `${x.pool} ${x.w.expired ? "reset (0%)" : "resets " + fmtTime(x.w.resets_at)}`).join(" · ");
     const bar = el("div", "progress"), fill = el("i");
     if (hasVal) {
       fill.style.background = w.used >= 100 ? "var(--bad)" : w.used >= reserveAt ? "var(--warn)" : "var(--accent)";
@@ -227,7 +229,15 @@ function usageBars(name) {
     } else {
       fill.style.width = "0%";
     }
-    bar.append(fill);
+    if (pooled) {
+      for (const pool of ["Gemini", "Claude/GPT"]) {
+        const entry = entries.find(x => x.pool === pool), segment = el("i");
+        const used = entry && typeof entry.w.used === "number" ? entry.w.used : 0;
+        segment.style.width = `${Math.max(0, Math.min(100, used)) / 2}%`;
+        segment.style.background = used >= reserveAt ? "var(--warn)" : "var(--accent)";
+        bar.append(segment);
+      }
+    } else bar.append(fill);
     box.append(line, bar);
   }
   let noteText = "", noteCls = "usage-note";
@@ -237,24 +247,28 @@ function usageBars(name) {
     noteText = `Limit reached · retry ${fmtTime(st.limited && st.limited.until)}`;
     noteCls = "usage-note danger";
   } else if (["reserve", "conserve"].includes(st.level)) {
-    noteText = st.used >= 100 ? "Window fully used" : st.level === "reserve" ? "Personal reserve reached" : "Conserving usage";
+    const top = [...parsed].sort((a, b) => b.w.used - a.w.used)[0];
+    noteText = pooled && top ? `${top.pool} pool ${st.level === "reserve" ? "in reserve" : "conserving"}${top.w.resets_at ? " until " + new Date(top.w.resets_at).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}) : ""}`
+      : st.used >= 100 ? "Window fully used" : st.level === "reserve" ? "Personal reserve reached" : "Conserving usage";
     noteCls = "usage-note " + (st.used >= 100 ? "danger" : "warning");
   } else if (!windows.length) {
     noteText = `not reported · ${st.runs_today || 0} runs today`;
-  } else if (extraText) {
-    noteText = extraText;
   }
   const note = el("div", noteCls, noteText);
   if (noteText) note.title = noteText;
   box.append(note);
+  const age = st && st.as_of ? Math.max(0, Math.floor((Date.now() - Date.parse(st.as_of)) / 60000)) : null;
+  box.append(el("div", "usage-age", age == null ? "No reading yet" : `updated ${age}m ago${stale ? " · " + new Date(st.as_of).toLocaleString() : ""}`));
   return box;
 }
 
 let usagePending = null;
 async function loadUsage(force = false) {
-  if (!force && Date.now() - usageLoaded < 30000) return;
+  if (document.hidden || (!force && Date.now() - usageLoaded < 60000)) return;
   if (usagePending) return usagePending;
-  usagePending = api("/api/usage").then(data => { usageData = data; usageLoaded = Date.now(); }).finally(() => usagePending = null);
+  usagePending = api("/api/usage", { timeout: 30000 }).then(data => {
+    usageData = data; usageLoaded = Date.now(); renderAgents();
+  }).finally(() => usagePending = null);
   return usagePending;
 }
 const yesNo = (v) => v === true ? "✓ yes" : v === false ? "✗ no" : "unknown";
@@ -301,11 +315,11 @@ const AG_TABS = [["overview", "Overview"], ["activity", "Activity"], ["models", 
 async function openAgentDialog() {
   renderAgentDialog();
   if (!$("agentDlg").open) $("agentDlg").showModal();
+  loadUsage(true).catch(() => {});
   try {
     const [r, b] = await Promise.all([api("/api/roles"), board ? Promise.resolve(board) : api("/api/scoreboard").catch(() => null)]);
     rolesCfg = r; if (b) board = b;
     if (!Object.keys(models).length) models = await api("/api/models").catch(() => models);
-    loadUsage().catch(() => {});
     if (openAgent && $("agentDlg").open) renderAgentDialog();
   } catch (e) {}
 }
@@ -323,7 +337,7 @@ function agOverview(name, a) {
   row("Live test", a.verified_at ? `${a.verified ? "✓ passed" : "✗ failed"} · ${fmtTime(a.verified_at)}` : "not run yet");
   if (a.verify_detail) row("Test output", a.verify_detail);
   root.append(agSection("Status", facts));
-  const wins = el("div");
+  const wins = el("div", st && st.as_of && Date.now() - Date.parse(st.as_of) > 30 * 60000 ? "usage stale" : "usage");
   const reserveAt = usageData && usageData.policy ? 100 - usageData.policy.reserve_percent : 80;
   const list = st && Array.isArray(st.windows) ? st.windows : [];
   const pools = [...new Set(list.map(w => windowLabel(w.name).pool))];
@@ -337,7 +351,7 @@ function agOverview(name, a) {
       fill.style.width = has ? `${Math.max(0, Math.min(100, w.used))}%` : "0%";
       fill.style.background = has && w.used >= 100 ? "var(--bad)" : has && w.used >= reserveAt ? "var(--warn)" : "var(--accent)";
       bar.append(fill);
-      const cd = w.expired ? "cached window expired; awaiting fresh data" : resetCountdown(w.resets_at);
+      const cd = w.expired ? "reset (0%)" : resetCountdown(w.resets_at);
       box.append(line, bar, el("small", null, cd || "reset time not reported"));
       wins.append(box);
     }
@@ -345,7 +359,7 @@ function agOverview(name, a) {
   if (!list.length) wins.append(el("div", "small", st ? `Usage not reported · ${st.runs_today || 0} runs today` : "Usage unavailable"));
   if (st && st.level === "limited") wins.append(el("div", "hint", `Limit reached · retry ${fmtTime(st.limited && st.limited.until)}`));
   root.append(agSection("Subscription usage", wins));
-  if (st && st.as_of) root.append(el("p", "small", `Updated ${ago(st.as_of) || "just now"}${st.source ? ` · ${st.source}` : ""}`));
+  if (st && st.as_of) root.append(el("p", "small", `Updated ${fmtTime(st.as_of)}${st.source ? ` · ${st.source}` : ""}`));
   return root;
 }
 
@@ -489,7 +503,7 @@ async function loadAgents() {
   const list = await api("/api/agents");
   agentInfo = Object.fromEntries(list.map(a => [a.name, a]));
   renderAgents();
-  loadUsage().then(renderAgents).catch(() => {});
+  loadUsage().catch(() => {});
 }
 
 $("agClose").onclick = () => { $("agentDlg").close(); openAgent = null; };

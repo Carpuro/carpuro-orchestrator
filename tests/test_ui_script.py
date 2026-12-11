@@ -39,6 +39,7 @@ function renderDetail(){renders++; box.scrollTop=0; parent.scrollTop=0;
   textarea={...textarea,value:''}; code={...code,scrollTop:0,scrollLeft:0}; more={...more,open:false};}
 function renderLevels(){listRenders++;}
 async function loadAgents(){} async function loadObjectiveData(){} function renderObjectivePage(){}
+async function loadUsage(){}
 function toast(msg){throw Error(msg);}
 async function api(url){requests.push(url); if(url.startsWith('/api/tasks?'))return {
   tasks:[{id:'a',status:'merged',updated_at:'new'}],server_time:'2026-01-01T00:00:03.500Z'};
@@ -718,7 +719,7 @@ assert.deepEqual(windowLabel('Daily'), {span: 'Daily', pool: ''});
 
 const known = usageBars('codex');
 assert.equal(known.cls, 'usage reserve');
-assert.equal(known.children.length, 5);
+assert.equal(known.children.length, 6);
 assert.equal(known.children[0].children[0].text, '5-hour');
 assert.equal(known.children[0].children[1].text, '110%');
 assert.equal(known.children[1].children[0].style.width, '100%');
@@ -728,15 +729,15 @@ assert.equal(known.children[3].children[0].style.width, '0%');
 assert.equal(known.children[4].text, 'Personal reserve reached');
 
 const agy = usageBars('agy');
-assert.equal(agy.children.length, 5);
+assert.equal(agy.children.length, 6);
 assert.equal(agy.children[0].children[0].text, '5-hour');
-assert.equal(agy.children[0].children[0].children[0].text, 'Gemini');
+assert.equal(agy.children[0].children[1].text, 'Gemini 20% · Claude/GPT —');
 assert.equal(agy.children[2].children[0].text, 'Weekly');
-assert.equal(agy.children[2].children[0].children[0].text, 'Gemini');
-assert.equal(agy.children[4].text, 'Claude/GPT · Weekly 25%');
+assert.equal(agy.children[2].children[1].text, 'Gemini 45% · Claude/GPT 25%');
+assert.equal(agy.children[4].text, '');
 
 const kimi = usageBars('kimi');
-assert.equal(kimi.children.length, 5);
+assert.equal(kimi.children.length, 6);
 assert.equal(kimi.children[0].children[1].text, '—');
 assert.equal(kimi.children[1].children[0].style.width, '0%');
 assert.equal(kimi.children[2].children[1].text, '—');
@@ -744,16 +745,79 @@ assert.equal(kimi.children[3].children[0].style.width, '0%');
 assert.equal(kimi.children[4].text, 'not reported · 3 runs today');
 
 const claude = usageBars('claude');
-assert.equal(claude.children.length, 5);
+assert.equal(claude.children.length, 6);
 assert.match(claude.children[4].text, /Limit reached/);
 
 const missing = usageBars('missing');
-assert.equal(missing.children.length, 5);
+assert.equal(missing.children.length, 6);
 assert.equal(missing.children[0].children[1].text, '—');
 assert.equal(missing.children[4].text, 'Usage unavailable');
 '''
     proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8")
     assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_usage_refresh_updates_cards_and_dialog_from_one_snapshot():
+    agents_js = _js("agents.js")
+    functions = "function windowLabel" + agents_js.split("function windowLabel", 1)[1].split("// Counts, success rate", 1)[0]
+    overview = "function agOverview" + agents_js.split("function agOverview", 1)[1].split("function agActivity", 1)[0]
+    opening = "async function openAgentDialog" + agents_js.split("async function openAgentDialog", 1)[1].split("function agStat", 1)[0]
+    script = r'''
+const assert = require('node:assert/strict');
+function el(tag, cls, text) {
+  return {tag, cls, text, className:cls, style:{}, children:[], append(...kids){this.children.push(...kids);}};
+}
+const textOf = node => [node.text || '', ...(node.children || []).map(textOf)].join(' ');
+const fmtTime = x => x || 'never';
+const ago = x => '31m ago';
+const document = {hidden:false};
+const dialog = {open:false, showModal(){this.open=true;}};
+const $ = id => dialog;
+const STATE_TEXT = {ready:'Ready'};
+const agentState = () => 'ready';
+const agSection = (title, ...kids) => {const n=el('section', '', title); n.append(...kids); return n;};
+let usageData=null, usageLoaded=0, calls=0, renders=0, card, detail;
+let rolesCfg={}, models={loaded:true}, board={}, openAgent='antigravity';
+const snapshot = {agents:{antigravity:{level:'reserve', used:82, as_of:new Date(Date.now()-31*60000).toISOString(), windows:[
+  {name:'Gemini 5-hour', used:4}, {name:'Claude/GPT 5-hour', used:82},
+  {name:'Gemini weekly', used:26}, {name:'Claude/GPT weekly', used:33}
+]}}};
+const api = async path => {if(path==='/api/usage'){calls++; return snapshot;} return {};};
+function renderAgentDialog(){detail=agOverview(openAgent, {});}
+function renderAgents(){renders++; card=usageBars(openAgent); if(dialog.open) renderAgentDialog();}
+''' + functions + overview + opening + r'''
+(async () => {
+  await openAgentDialog();
+  if(usagePending) await usagePending;
+  assert.equal(calls, 1);
+  assert.strictEqual(usageData, snapshot);
+  assert.match(textOf(card), /Gemini 4% · Claude\/GPT 82%/);
+  assert.match(textOf(card), /Gemini 26% · Claude\/GPT 33%/);
+  assert.match(textOf(card), /Claude\/GPT pool in reserve/);
+  assert.match(textOf(card), /updated 31m ago/);
+  assert.match(card.cls, /stale/);
+  assert.match(textOf(detail), /82%/);
+  assert.match(textOf(detail), /4%/);
+  snapshot.agents.antigravity.windows[1].used=84;
+  await loadUsage(true);
+  assert.match(textOf(card), /84%/);
+  assert.match(textOf(detail), /84%/);
+  await loadUsage();
+  assert.equal(calls, 2);
+  document.hidden=true;
+  await loadUsage(true);
+  assert.equal(calls, 2);
+  document.hidden=false; usageLoaded=Date.now()-61000;
+  await Promise.all([loadUsage(), loadUsage()]);
+  assert.equal(calls, 3);
+  assert.equal(renders, 3);
+})().catch(e => {console.error(e); process.exitCode=1;});
+'''
+    proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8")
+    assert proc.returncode == 0, proc.stderr
+    assert 'setInterval(() => { if (!document.hidden) loadUsage().catch(() => {}); }, 60000)' in _js("app.js")
+    assert 'if (usageChanged) loadUsage(true)' in _js("tasks.js")
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
