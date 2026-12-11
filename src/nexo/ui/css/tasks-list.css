@@ -1,4 +1,23 @@
 /* ---------- active work board (agent worktrees) ---------- */
+.backlog-row { display: flex; align-items: center; gap: var(--space-2); min-width: 0; padding: var(--space-1) var(--space-2); color: var(--ink); background: var(--panel); border: 1px solid transparent; border-radius: var(--radius-1); }
+.backlog-row:hover { background: var(--panel-2); }
+.backlog-row.sel { box-shadow: inset 3px 0 0 var(--accent); }
+.backlog-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.backlog-title { flex: 1; min-width: 35px; padding: var(--space-1) 0; border: 0; background: transparent; color: inherit; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.backlog-grip { display: grid; grid-template-columns: repeat(2, 3px); gap: 2px; flex: none; width: 8px; opacity: 0; cursor: grab; touch-action: none; }
+.backlog-grip i { width: 3px; height: 3px; border-radius: 50%; background: var(--ink-3); }
+.backlog-row[data-reorder]:hover .backlog-grip, .backlog-row[data-reorder]:focus-within .backlog-grip { opacity: 1; }
+.backlog-row[data-reorder] .backlog-title { touch-action: none; }
+.backlog-estimate { flex: none; color: var(--ink-3); font-size: 11px; white-space: nowrap; }
+.backlog-actions { margin-left: auto; display: flex; align-items: center; justify-content: flex-end; gap: var(--space-1); min-width: 0; max-width: 45%; flex-shrink: 0; }
+.backlog-state { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--ink-2); }
+.backlog-state.running { color: var(--accent); }
+.backlog-state.blocked { color: var(--warn); }
+.backlog-elapsed { font-variant-numeric: tabular-nums; }
+.backlog-row.placeholder { border: 1px dashed var(--accent); background: var(--accent-bg); }
+.backlog-row.placeholder > * { opacity: .3; }
+.backlog-row.agent-clone { box-shadow: var(--shadow-raised); }
+@media (hover: none) { .backlog-row[data-reorder] .backlog-grip { opacity: 1; } }
 #workBoard:empty { display: none; }
 #workBoard { border-bottom: 1px solid var(--line); padding-bottom: 6px; }
 .work-row { display: flex; align-items: center; gap: var(--space-2); width: 100%; text-align: left; border: 0; background: transparent;
