@@ -13,7 +13,6 @@
 .split-start { display: inline-flex; align-items: stretch; max-width: 100%; }
 .split-start-main { border-top-right-radius: 0; border-bottom-right-radius: 0; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .split-start-toggle { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 1px solid color-mix(in srgb, currentColor 22%, transparent); padding-left: 6px; padding-right: 6px; flex: none; }
-.objective-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); margin-top: var(--space-1); }
 .start-popover { position: fixed; z-index: 900; overflow: auto; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius-2); box-shadow: var(--shadow-raised); padding: var(--space-2); display: flex; flex-direction: column; gap: var(--space-2); font-size: 12.5px; }
 .start-pop-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
 .start-pop-note { font-size: 11.5px; color: var(--warn); background: var(--warn-bg); padding: var(--space-1) var(--space-2); border-radius: var(--radius-1); }

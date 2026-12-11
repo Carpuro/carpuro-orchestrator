@@ -147,7 +147,7 @@ function samePair(a, b) {
   return a.agent === b.agent && (a.model || "") === (b.model || "");
 }
 
-function pickDefaultReviewer(task, worker, reviewerCandidates) {
+function pickDefaultReviewer(task, worker, reviewerCandidates, ctx) {
   const candidates = reviewerCandidates || [];
   if (!worker) return null;
   if (task && !task.reviewer) return null;
@@ -155,12 +155,34 @@ function pickDefaultReviewer(task, worker, reviewerCandidates) {
   if (taskRev && !samePair(taskRev, worker)) {
     const match = candidates.find(c => samePair(c, taskRev));
     if (match && match.status === "available") return match;
+    if (!match && ctx) {
+      const u = candidateUsage(taskRev.agent, taskRev.model, ctx);
+      if (u.status === "available") {
+        const display = (ctx.names && ctx.names[taskRev.agent]) || taskRev.agent;
+        return {
+          ...taskRev, ...u,
+          key: `${taskRev.agent}:${taskRev.model || "default"}`,
+          label: taskRev.model ? `${display} · ${taskRev.model}` : display,
+          shortLabel: taskRev.model ? `${display} · ${taskRev.model}` : display,
+        };
+      }
+    }
   }
   const avail = candidates.filter(c => c.status === "available" && !samePair(c, worker));
   if (avail.length) return rankCandidates(avail, worker.agent)[0];
   const res = candidates.filter(c => c.status === "reserve" && !samePair(c, worker));
   if (res.length) return rankCandidates(res, worker.agent)[0];
   return null;
+}
+
+function reviewerOverrides(task, reviewer) {
+  if (!task || !task.reviewer) return {};
+  const taskRev = { agent: task.reviewer, model: task.reviewer_model || "" };
+  if (samePair(reviewer, taskRev)) return {};
+  return {
+    reviewer: reviewer ? reviewer.agent : "",
+    reviewer_model: reviewer ? (reviewer.model || "") : "",
+  };
 }
 
 function suggestStart(task, ctx) {
@@ -182,7 +204,12 @@ function suggestStart(task, ctx) {
   }
   if (!defCand || defCand.status === "available") {
     const worker = defCand || rankCandidates(workers.filter(w => w.status === "available"))[0] || null;
-    const reviewer = pickDefaultReviewer(task, worker, reviewers);
+    const reviewer = pickDefaultReviewer(task, worker, reviewers, c);
+    const overrides = reviewerOverrides(task, reviewer);
+    const baseTip = worker ? `Start now with ${worker.label}` : "Start now";
+    const tooltip = "reviewer" in overrides
+      ? `${baseTip} (${reviewer ? `reviewer: ${reviewer.label}` : "no reviewer"})`
+      : baseTip;
     return {
       canRunDefault: true,
       defaultCandidate: defCand || null,
@@ -190,21 +217,17 @@ function suggestStart(task, ctx) {
       reviewer,
       reason: "",
       buttonLabel: "Start",
-      tooltip: worker ? `Start now with ${worker.label}` : "Start now",
+      tooltip,
       disabled: false,
-      overrides: {},
+      overrides,
     };
   }
   const reason = `${defCand.label}: ${defCand.reason}`;
   const available = rankCandidates(workers.filter(w => w.status === "available"));
   if (available.length) {
     const best = available[0];
-    const reviewer = pickDefaultReviewer(task, best, reviewers);
-    const overrides = { agent: best.agent, model: best.model || "" };
-    if (task && task.reviewer) {
-      overrides.reviewer = reviewer ? reviewer.agent : "";
-      overrides.reviewer_model = reviewer ? (reviewer.model || "") : "";
-    }
+    const reviewer = pickDefaultReviewer(task, best, reviewers, c);
+    const overrides = { agent: best.agent, model: best.model || "", ...reviewerOverrides(task, reviewer) };
     return {
       canRunDefault: false,
       defaultCandidate: defCand,
@@ -218,7 +241,8 @@ function suggestStart(task, ctx) {
     };
   }
   if (defCand.status === "reserve") {
-    const reviewer = pickDefaultReviewer(task, defCand, reviewers);
+    const reviewer = pickDefaultReviewer(task, defCand, reviewers, c);
+    const overrides = reviewerOverrides(task, reviewer);
     return {
       canRunDefault: false,
       defaultCandidate: defCand,
@@ -228,18 +252,14 @@ function suggestStart(task, ctx) {
       buttonLabel: "Start (reserve)",
       tooltip: `${reason} — no other agents available; click to start anyway`,
       disabled: false,
-      overrides: {},
+      overrides,
     };
   }
   const reserve = rankCandidates(workers.filter(w => w.status === "reserve"));
   if (reserve.length) {
     const best = reserve[0];
-    const reviewer = pickDefaultReviewer(task, best, reviewers);
-    const overrides = { agent: best.agent, model: best.model || "" };
-    if (task && task.reviewer) {
-      overrides.reviewer = reviewer ? reviewer.agent : "";
-      overrides.reviewer_model = reviewer ? (reviewer.model || "") : "";
-    }
+    const reviewer = pickDefaultReviewer(task, best, reviewers, c);
+    const overrides = { agent: best.agent, model: best.model || "", ...reviewerOverrides(task, reviewer) };
     return {
       canRunDefault: false,
       defaultCandidate: defCand,
@@ -266,6 +286,7 @@ function suggestStart(task, ctx) {
 }
 
 let activeStartMenu = null;
+let activeStartConfirm = null;
 function closeStartMenu() {
   if (!activeStartMenu) return;
   const { node, cleanup } = activeStartMenu;
@@ -283,13 +304,18 @@ function confirmParallelLimit(message) {
     const cancel = el("button", "btn", "Cancel"); cancel.type = "button";
     const accept = el("button", "btn primary", "Start anyway"); accept.type = "button";
     let ok = false;
-    accept.onclick = () => { ok = true; dialog.close(); };
-    cancel.onclick = () => dialog.close();
-    dialog.onclose = () => { dialog.remove(); resolve(ok); };
+    accept.onclick = e => { if (e && e.stopPropagation) e.stopPropagation(); ok = true; dialog.close(); };
+    cancel.onclick = e => { if (e && e.stopPropagation) e.stopPropagation(); dialog.close(); };
+    dialog.onclose = () => {
+      if (activeStartConfirm === dialog) activeStartConfirm = null;
+      dialog.remove();
+      resolve(ok);
+    };
     row.append(cancel, accept);
     box.append(row);
     dialog.append(box);
     document.body.append(dialog);
+    activeStartConfirm = dialog;
     dialog.showModal();
   });
 }
@@ -442,10 +468,10 @@ function openStartMenu(task, anchor, opts = {}) {
       };
       if (chosenEffort) payload.effort = chosenEffort;
       try {
-        await startTaskNow(task, payload, opts);
+        if (!(await startTaskNow(task, payload, opts))) go.disabled = !chosenWorker;
       } catch (e) {
         err.textContent = e.message;
-        go.disabled = false;
+        go.disabled = !chosenWorker;
       }
     };
     foot.append(err, go);
@@ -470,9 +496,14 @@ function openStartMenu(task, anchor, opts = {}) {
     pop.style.left = left + "px";
   }
   const onDocClick = e => {
+    if (activeStartConfirm) return;
+    if (e && e.target && typeof e.target.closest === "function" && e.target.closest(".start-confirm-dlg")) return;
     if (!pop.contains(e.target) && (!anchor || !anchor.contains(e.target))) closeStartMenu();
   };
-  const onKey = e => { if (e.key === "Escape") closeStartMenu(); };
+  const onKey = e => {
+    if (activeStartConfirm) return;
+    if (e.key === "Escape") closeStartMenu();
+  };
   setTimeout(() => {
     document.addEventListener("click", onDocClick);
     document.addEventListener("keydown", onKey);
@@ -501,7 +532,7 @@ function startSplitButton(task, opts = {}) {
     if (e && e.stopPropagation) e.stopPropagation();
     main.disabled = true;
     try {
-      await startTaskNow(task, suggestion.overrides, opts);
+      if (!(await startTaskNow(task, suggestion.overrides, opts))) main.disabled = suggestion.disabled;
     } catch (err) {
       if (typeof toast === "function") toast(err.message);
       main.disabled = suggestion.disabled;

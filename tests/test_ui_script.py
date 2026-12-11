@@ -1542,26 +1542,46 @@ def test_start_split_button_suggestions_menu_and_force_confirm():
     script = r'''
 const assert = require('node:assert/strict');
 function makeNode(tag, cls = '', text = '') {
-  return {
+  const node = {
     tagName: tag.toUpperCase(), cls, className: cls, textContent: text || '',
-    children: [], dataset: {}, style: {}, disabled: false, open: false,
-    append(...xs) { this.children.push(...xs); },
-    replaceChildren(...xs) { this.children = xs; },
+    children: [], parentNode: null, dataset: {}, style: {}, disabled: false, open: false,
+    append(...xs) {
+      for (const x of xs) {
+        this.children.push(x);
+        if (x && typeof x === 'object') x.parentNode = this;
+      }
+    },
+    replaceChildren(...xs) {
+      this.children = [];
+      this.append(...xs);
+    },
     setAttribute(k, v) { this[k] = v; },
     contains(t) { return t === this || this.children.some(c => c && c.contains && c.contains(t)); },
+    closest(sel) {
+      const want = sel.startsWith('.') ? sel.slice(1) : sel;
+      let cur = this;
+      while (cur) {
+        if (cur.cls && String(cur.cls).split(/\s+/).includes(want)) return cur;
+        cur = cur.parentNode;
+      }
+      return null;
+    },
     remove() { this.removed = true; },
-    showModal() { this.open = true; if (lastDialog) lastDialog = this; else lastDialog = this; },
+    showModal() { this.open = true; lastDialog = this; },
     close() { this.open = false; if (this.onclose) this.onclose(); },
     getBoundingClientRect() { return { left: 100, right: 200, top: 100, bottom: 130 }; },
   };
+  return node;
 }
 function el(tag, cls, text) { return makeNode(tag, cls, text); }
 function Option(text, value) { return { text, value }; }
 function walk(n) { return n && typeof n === 'object' ? [n, ...(n.children || []).flatMap(walk)] : []; }
 let lastDialog = null, bodyChildren = [], posts = [], refreshed = 0;
+const docListeners = { click: [], keydown: [] };
 const document = {
   body: { append(...xs) { bodyChildren.push(...xs); } },
-  addEventListener() {}, removeEventListener() {},
+  addEventListener(type, fn) { (docListeners[type] || (docListeners[type] = [])).push(fn); },
+  removeEventListener(type, fn) { if (docListeners[type]) docListeners[type] = docListeners[type].filter(f => f !== fn); },
 };
 const window = { innerWidth: 1200, innerHeight: 800 };
 const NAMES = { claude: 'Claude Code', codex: 'Codex', kimi: 'Kimi', antigravity: 'Antigravity' };
@@ -1670,7 +1690,55 @@ function toast(m) { throw new Error('unexpected toast: ' + m); }
   assert.match(walk(claudeOpt).map(n => n.textContent).join(' '), /⚠ 85%/);
   assert.equal(kimiOpt.disabled, true); // signed_out is disabled
   assert.match(walk(kimiOpt).map(n => n.textContent).join(' '), /Signed out/);
+
+  // 5. Cancelling parallel-limit dialog from menu keeps popover open and restores go.disabled.
+  await new Promise(r => setTimeout(r, 10)); // let openStartMenu register document listeners
+  const goBtn = walk(pop).find(n => n.cls && n.cls.includes('primary'));
+  failParallelOnce = true;
+  const goPromise = goBtn.onclick();
+  await new Promise(r => setImmediate(r));
+  assert.ok(lastDialog && lastDialog.open);
+  assert.equal(goBtn.disabled, true);
+  const cancelDlgBtn = walk(lastDialog).find(n => n.textContent === 'Cancel');
+  // Simulate click bubbling to document while dialog is open & when clicking Cancel.
+  for (const fn of [...docListeners.click]) fn({ target: cancelDlgBtn });
+  assert.ok(activeStartMenu && !pop.removed);
+  cancelDlgBtn.onclick({ stopPropagation() {} });
+  await goPromise;
+  assert.equal(goBtn.disabled, false);
+  assert.ok(activeStartMenu && !pop.removed);
   closeStartMenu();
+
+  // 6. Cancelling parallel-limit dialog on split button main click restores main.disabled.
+  const split2 = startSplitButton(task);
+  const [mainBtn2] = split2.children;
+  failParallelOnce = true;
+  const mainCancelPromise = mainBtn2.onclick({ stopPropagation() {} });
+  await new Promise(r => setImmediate(r));
+  assert.equal(mainBtn2.disabled, true);
+  walk(lastDialog).find(n => n.textContent === 'Cancel').onclick({ stopPropagation() {} });
+  await mainCancelPromise;
+  assert.equal(mainBtn2.disabled, false);
+
+  // 7. Available worker with unavailable or same-as-worker reviewer overrides reviewer.
+  const availWithBadRev = suggestStart({
+    id: 't2', agent: 'codex', model: 'gpt-5.3-codex', reviewer: 'kimi', reviewer_model: '', status: 'ready',
+  });
+  assert.equal(availWithBadRev.canRunDefault, true);
+  assert.equal(availWithBadRev.overrides.reviewer, 'antigravity');
+  assert.equal(availWithBadRev.overrides.reviewer_model, 'claude-sonnet-4');
+
+  const availWithSameRev = suggestStart({
+    id: 't3', agent: 'codex', model: 'gpt-5.3-codex', reviewer: 'codex', reviewer_model: 'gpt-5.3-codex', status: 'ready',
+  });
+  assert.equal(availWithSameRev.canRunDefault, true);
+  assert.equal(availWithSameRev.overrides.reviewer, 'antigravity');
+  assert.equal(availWithSameRev.overrides.reviewer_model, 'claude-sonnet-4');
+
+  const availWithGoodRev = suggestStart({
+    id: 't4', agent: 'codex', model: 'gpt-5.3-codex', reviewer: 'antigravity', reviewer_model: 'claude-sonnet-4', status: 'ready',
+  });
+  assert.deepEqual(availWithGoodRev.overrides, {});
 })().catch(e => { console.error(e); process.exitCode = 1; });
 '''
     proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
