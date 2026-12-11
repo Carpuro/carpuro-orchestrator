@@ -59,6 +59,11 @@ unless he asks.
 
 ## Code rules
 
+- Before UI work, read `design/README.md` and `design/layout-rules.md`; the editable baseline is `design/nexo.pen`.
+- Preserve the established project/objective hierarchy and task tab order. Place new features in their existing region.
+- For structural layout changes, update a clearly named proposal in the design first and review it with Carlos. An explicit request to implement an agreed design supplies authorization; routine features within existing regions do not need extra approval.
+- Record the matching design screen in UI handoffs and keep review previews current after intentional layout changes.
+
 - English for code, comments, commits and docs.
 - Tests use the fake agent and never touch the real home folder (`conftest.py` patches it);
   do not spend tokens in tests.

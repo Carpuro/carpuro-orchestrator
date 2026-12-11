@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nexo design baseline</title><style>
+*{box-sizing:border-box}body{margin:0;background:#17191f;color:#eceef3;font:14px/1.5 'Segoe UI',sans-serif}
+header{padding:16px 24px;border-bottom:1px solid #343640;display:flex;flex-wrap:wrap;gap:16px;align-items:center}
+h1{font-size:18px;margin:0}label{margin-left:auto}select,button{font:inherit;padding:7px 10px;background:#252832;color:#eceef3;border:1px solid #505465;border-radius:6px}
+a{color:#b7caff}p{margin:0;padding:12px 24px;font-size:12px;color:#bfc2ce}figure{margin:12px auto 30px;max-width:1440px;padding:0 12px}img{display:block;width:100%;height:auto;border:1px solid #343640;border-radius:8px}[hidden]{display:none!important}
+</style></head><body><header><h1>Nexo · Current layout baseline</h1><a href="README.md">Setup &amp; workflow</a><a href="nexo.pen">Editable .pen source</a><label>Screen <select id="screen-picker"><option value="screen-0">Tasks · Diff · Light</option><option value="screen-1">Tasks · Diff · Dark</option><option value="screen-2">Tasks · Trail</option><option value="screen-3">Tasks · Narrow desktop</option><option value="screen-4">Objective · Board</option><option value="screen-5">Objective · Selected task</option><option value="screen-6">Components · Existing application language</option></select></label><button id="zoom" type="button" aria-pressed="false">Actual size</button></header><p>Source-based draft · c30a887 · sample content · owner review pending. Offline SVG preview; Pencil rendering remains unverified.</p><figure id="screen-0" ><img src="previews/tasks-diff-light.svg" alt="Tasks · Diff · Light" width="1440" height="1055"></figure>
+<figure id="screen-1" hidden><img src="previews/tasks-diff-dark.svg" alt="Tasks · Diff · Dark" width="1440" height="1055"></figure>
+<figure id="screen-2" hidden><img src="previews/tasks-trail.svg" alt="Tasks · Trail" width="1440" height="1055"></figure>
+<figure id="screen-3" hidden><img src="previews/tasks-narrow-desktop.svg" alt="Tasks · Narrow desktop" width="1100" height="1055"></figure>
+<figure id="screen-4" hidden><img src="previews/objective-board.svg" alt="Objective · Board" width="1440" height="1055"></figure>
+<figure id="screen-5" hidden><img src="previews/objective-selected-task.svg" alt="Objective · Selected task" width="1440" height="1055"></figure>
+<figure id="screen-6" hidden><img src="previews/components-existing-application-language.svg" alt="Components · Existing application language" width="1440" height="1055"></figure>
+<script>
+const picker=document.getElementById('screen-picker'),zoom=document.getElementById('zoom');
+picker.addEventListener('change',()=>{document.querySelectorAll('figure').forEach(f=>f.hidden=f.id!==picker.value);});
+zoom.addEventListener('click',()=>{const actual=zoom.getAttribute('aria-pressed')!=='true';zoom.setAttribute('aria-pressed',String(actual));zoom.textContent=actual?'Fit to window':'Actual size';document.querySelectorAll('figure').forEach(f=>{f.style.maxWidth=actual?'none':'1440px';f.querySelector('img').style.width=actual?f.querySelector('img').getAttribute('width')+'px':'100%';});});
+</script></body></html>
