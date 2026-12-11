@@ -240,6 +240,9 @@ function renderDetail() {
   const reviews = d.logs.filter(l => l.name.startsWith("review-"));
   const checks = d.logs.filter(l => l.name.startsWith("check-"));
   const workspaceActions = el("div", "actions");
+  if (["backlog", "ready"].includes(d.status) && !d.running && typeof startSplitButton === "function") {
+    workspaceActions.append(startSplitButton(d, { primary: true }));
+  }
   const source = el("button", "btn sm", "Open repository in Workspace");
   source.onclick = () => openWorkspaceTarget({ repo: d.repo }); workspaceActions.append(source);
   if (!["merged", "rejected", "no_changes"].includes(d.status)) {

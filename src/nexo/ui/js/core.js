@@ -32,7 +32,7 @@ async function api(path, opts = {}) {
   try {
     const res = await fetch(path, { ...request, signal: controller.signal, headers: { "X-Nexo-Token": TOKEN, "Content-Type": "application/json", ...(opts.headers || {}) } });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || res.statusText);
+    if (!res.ok) { const err = new Error(data.error || res.statusText); err.status = res.status; err.data = data; throw err; }
     return data;
   } catch (e) {
     if (e.name === "AbortError") throw new Error(opts.method === "POST"

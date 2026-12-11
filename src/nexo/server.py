@@ -358,6 +358,147 @@ def _queue_project(project):
     return data
 
 
+class ParallelLimitError(ValueError):
+    def __init__(self, running: int, limit: int):
+        self.running = running
+        self.limit = limit
+        super().__init__(f"{running} running · start anyway?")
+
+
+def _agent_label(name: str | None, model: str | None = None) -> str:
+    if not name:
+        return "none"
+    display = agents.DISPLAY_NAMES.get(name, name)
+    return f"{display} ({model})" if model else display
+
+
+def _start_task(task_id: str, body: dict | None = None) -> dict:
+    """Start a backlog or ready task immediately, with optional agent/model/reviewer overrides."""
+    body = body or {}
+    with _active_lock:
+        if _restart_pending:
+            raise ValueError("Nexo is restarting")
+        row = store.get(task_id)
+        if not row:
+            raise ValueError("Task not found")
+        if row["id"] in _active or row["status"] not in ("ready", "backlog"):
+            raise ValueError("Only idle backlog or ready tasks can be started")
+
+        project = projects.for_repo(row["repo"])
+        limit = store.max_parallel(project["id"]) if project else 2
+        repos = ({projects.repo_key(r) for r in project["repos"]} if project
+                 else {projects.repo_key(row["repo"])})
+        rows = store.all_tasks(-1)
+        running = sum((r["status"] in queueing.BUSY or r["id"] in _active)
+                      and projects.repo_key(r["repo"]) in repos for r in rows)
+        force = bool(body.get("force"))
+        if running >= limit and not force:
+            raise ParallelLimitError(running, limit)
+
+        opts = store.options(row)
+        agent = row["agent"]
+        model = row["model"]
+        reviewer = row["reviewer"]
+        reviewer_model = row["reviewer_model"]
+
+        if body.get("agent"):
+            agent = str(body["agent"]).strip()
+            agents.get(agent)
+            if "model" in body:
+                model = (str(body["model"]).strip() or None) if body["model"] is not None else None
+            elif agent != row["agent"]:
+                model = None
+            opts.pop("auto_worker", None)
+            if agent != row["agent"] and "effort" not in body:
+                efforts = getattr(agents.get(agent), "efforts", ())
+                if opts.get("effort") not in efforts:
+                    opts.pop("effort", None)
+        elif "model" in body:
+            model = (str(body["model"]).strip() or None) if body["model"] is not None else None
+            opts.pop("auto_worker", None)
+
+        if "effort" in body:
+            effort = str(body["effort"]).strip() if body["effort"] is not None else ""
+            if effort:
+                opts["effort"] = effort
+            else:
+                opts.pop("effort", None)
+
+        if "reviewer" in body:
+            raw_rev = body["reviewer"]
+            reviewer = (str(raw_rev).strip() or None) if raw_rev is not None else None
+            if reviewer:
+                agents.get(reviewer)
+                if "reviewer_model" in body:
+                    reviewer_model = (str(body["reviewer_model"]).strip() or None) if body["reviewer_model"] is not None else None
+                elif reviewer != row["reviewer"]:
+                    reviewer_model = None
+            else:
+                reviewer_model = None
+            opts.pop("auto_reviewer", None)
+        elif "reviewer_model" in body:
+            if reviewer:
+                reviewer_model = (str(body["reviewer_model"]).strip() or None) if body["reviewer_model"] is not None else None
+            opts.pop("auto_reviewer", None)
+
+        to_check = []
+        if not opts.get("auto_worker"):
+            to_check.append(agent)
+        if reviewer and not opts.get("auto_reviewer"):
+            to_check.append(reviewer)
+        _ensure_available(to_check)
+
+        prev_status = row["status"]
+        with store.connect() as conn:
+            claimed = conn.execute(
+                "UPDATE tasks SET status='queued', updated_at=? WHERE id=? AND status IN ('backlog', 'ready')",
+                (store._now(), row["id"]),
+            ).rowcount
+        if not claimed:
+            raise ValueError("Only idle backlog or ready tasks can be started")
+
+        try:
+            store.update(
+                row["id"],
+                agent=agent,
+                model=model,
+                reviewer=reviewer,
+                reviewer_model=reviewer_model,
+                options=json.dumps(opts),
+            )
+            worker_desc = _agent_label(agent, model)
+            rev_desc = f", reviewed by {_agent_label(reviewer, reviewer_model)}" if reviewer else ", no reviewer"
+            trail.safe_add(
+                f"task:{row['id']}",
+                "owner",
+                "started",
+                f"Started by owner with {worker_desc}{rev_desc}",
+                "",
+                {
+                    "agent": agent,
+                    "model": model,
+                    "effort": opts.get("effort"),
+                    "reviewer": reviewer,
+                    "reviewer_model": reviewer_model,
+                    "force": force,
+                },
+                agent,
+            )
+            _in_background(row["id"], graph.execute, row["id"])
+        except Exception:
+            store.update(
+                row["id"],
+                status=prev_status,
+                agent=row["agent"],
+                model=row["model"],
+                reviewer=row["reviewer"],
+                reviewer_model=row["reviewer_model"],
+                options=row["options"],
+            )
+            raise
+        return _row(store.get(row["id"]))
+
+
 def _backlog_action(task_id: str, action: str, body: dict) -> dict:
     with _active_lock:
         row = store.get(task_id)
@@ -1027,6 +1168,9 @@ class Handler(BaseHTTPRequestHandler):
             backlog_action = re.fullmatch(r"/api/tasks/([0-9a-f]{4,32})/(ready|unready|priority)", path)
             if backlog_action:
                 return self._json(200, _backlog_action(backlog_action.group(1), backlog_action.group(2), body))
+            start_action = re.fullmatch(r"/api/tasks/([0-9a-f]{4,32})/start", path)
+            if start_action:
+                return self._json(202, _start_task(start_action.group(1), body))
             followup_action = re.fullmatch(r"/api/tasks/([0-9a-f]{4,32})/followups/([0-9a-f]{4,32})/(backlog|dismiss)", path)
             if followup_action:
                 tid, fid, action = followup_action.groups()
@@ -1179,6 +1323,9 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     _in_background(row["id"], graph.resume, row["id"], action, feedback)
                 return self._json(202, {"id": row["id"], "action": action})
+        except ParallelLimitError as exc:
+            return self._json(409, {"error": str(exc), "code": "parallel_limit",
+                                    "running": exc.running, "limit": exc.limit})
         except (ValueError, gitops.GitError, OSError, EOFError) as exc:
             return self._error(400, str(exc))
         return self._error(404, "Not found")

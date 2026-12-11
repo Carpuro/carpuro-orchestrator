@@ -1532,3 +1532,146 @@ function texts(n){return typeof n==='object'?[n.textContent||'',...n.children.ma
 '''
     proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_start_split_button_suggestions_menu_and_force_confirm():
+    from nexo.proc import HIDDEN
+
+    start_js = _js("start.js")
+    script = r'''
+const assert = require('node:assert/strict');
+function makeNode(tag, cls = '', text = '') {
+  return {
+    tagName: tag.toUpperCase(), cls, className: cls, textContent: text || '',
+    children: [], dataset: {}, style: {}, disabled: false, open: false,
+    append(...xs) { this.children.push(...xs); },
+    replaceChildren(...xs) { this.children = xs; },
+    setAttribute(k, v) { this[k] = v; },
+    contains(t) { return t === this || this.children.some(c => c && c.contains && c.contains(t)); },
+    remove() { this.removed = true; },
+    showModal() { this.open = true; if (lastDialog) lastDialog = this; else lastDialog = this; },
+    close() { this.open = false; if (this.onclose) this.onclose(); },
+    getBoundingClientRect() { return { left: 100, right: 200, top: 100, bottom: 130 }; },
+  };
+}
+function el(tag, cls, text) { return makeNode(tag, cls, text); }
+function Option(text, value) { return { text, value }; }
+function walk(n) { return n && typeof n === 'object' ? [n, ...(n.children || []).flatMap(walk)] : []; }
+let lastDialog = null, bodyChildren = [], posts = [], refreshed = 0;
+const document = {
+  body: { append(...xs) { bodyChildren.push(...xs); } },
+  addEventListener() {}, removeEventListener() {},
+};
+const window = { innerWidth: 1200, innerHeight: 800 };
+const NAMES = { claude: 'Claude Code', codex: 'Codex', kimi: 'Kimi', antigravity: 'Antigravity' };
+const AGENTS = ['claude', 'codex', 'kimi', 'antigravity'];
+const agentInfo = {
+  claude: { name: 'claude', state: 'ready', installed: true, signed_in: true },
+  codex: { name: 'codex', state: 'ready', installed: true, signed_in: true },
+  kimi: { name: 'kimi', state: 'signed_out', installed: true, signed_in: false },
+  antigravity: { name: 'antigravity', state: 'ready', installed: true, signed_in: true },
+};
+const models = {
+  claude: { models: ['sonnet', 'opus'], efforts: ['low', 'high'] },
+  codex: { models: ['gpt-5.3-codex'], efforts: ['medium', 'high'] },
+  kimi: { models: [], efforts: [] },
+  antigravity: { models: ['gemini-3-pro', 'claude-sonnet-4'], efforts: [] },
+};
+const usageData = {
+  policy: { reserve_percent: 20, conserve_percent: 70 },
+  agents: {
+    claude: { level: 'reserve', used: 85, windows: [{ name: '5-hour', used: 85, resets_at: '2026-12-11T18:30:00Z', expired: false }] },
+    codex: { level: 'ok', used: 30, windows: [{ name: '5-hour', used: 30, resets_at: '2026-12-11T18:00:00Z', expired: false }] },
+    kimi: { level: 'unknown', used: null, windows: [] },
+    antigravity: {
+      level: 'reserve', used: 88,
+      windows: [
+        { name: 'Gemini 5-hour', used: 88, resets_at: '2026-12-11T19:00:00Z', expired: false },
+        { name: 'Claude/GPT 5-hour', used: 25, resets_at: '2026-12-11T19:00:00Z', expired: false },
+      ],
+    },
+  },
+};
+const board = {
+  worker: [
+    { candidate: 'claude:sonnet', agent: 'claude', model: 'sonnet', score: 96, n: 5, recommended: true },
+    { candidate: 'codex:gpt-5.3-codex', agent: 'codex', model: 'gpt-5.3-codex', score: 91, n: 4, recommended: false },
+    { candidate: 'antigravity:claude-sonnet-4', agent: 'antigravity', model: 'claude-sonnet-4', score: 78, n: 4, recommended: false },
+  ],
+  reviewer: [
+    { candidate: 'codex:gpt-5.3-codex', agent: 'codex', model: 'gpt-5.3-codex', score: 94, n: 4, recommended: true },
+    { candidate: 'antigravity:claude-sonnet-4', agent: 'antigravity', model: 'claude-sonnet-4', score: 89, n: 4, recommended: false },
+  ],
+};
+let failParallelOnce = false;
+async function post(url, body) {
+  posts.push({ url, body });
+  if (failParallelOnce) {
+    failParallelOnce = false;
+    const err = new Error('2 running · start anyway?');
+    err.status = 409;
+    err.data = { code: 'parallel_limit', running: 2, limit: 2 };
+    throw err;
+  }
+  return { id: 't1', status: 'queued' };
+}
+async function loadObjectiveData() {}
+async function refresh() { refreshed++; }
+function toast(m) { throw new Error('unexpected toast: ' + m); }
+''' + start_js + r'''
+(async () => {
+  // 1. Default in reserve -> suggestion picks best available by scoreboard (codex:gpt-5.3-codex, score 91)
+  const task = { id: 't1', agent: 'claude', model: 'sonnet', reviewer: 'codex', reviewer_model: 'gpt-5.3-codex', status: 'ready' };
+  const sug = suggestStart(task);
+  assert.equal(sug.canRunDefault, false);
+  assert.equal(sug.worker.agent, 'codex');
+  assert.equal(sug.worker.model, 'gpt-5.3-codex');
+  assert.match(sug.buttonLabel, /^Start with Codex/);
+  assert.match(sug.tooltip, /In reserve \(85%/);
+  // Reviewer must differ from the chosen worker agent+model by default!
+  assert.notEqual(`${sug.reviewer.agent}:${sug.reviewer.model}`, `${sug.worker.agent}:${sug.worker.model}`);
+  assert.equal(sug.reviewer.agent, 'antigravity');
+  assert.equal(sug.reviewer.model, 'claude-sonnet-4');
+
+  // 2. Per-pool Antigravity quota: Gemini pool is in reserve, Claude/GPT pool is available.
+  assert.equal(candidateUsage('antigravity', 'gemini-3-pro').status, 'reserve');
+  assert.equal(candidateUsage('antigravity', 'claude-sonnet-4').status, 'available');
+  assert.equal(candidateUsage('kimi', '').status, 'unavailable');
+  assert.equal(candidateUsage('kimi', '').reason, 'Signed out');
+
+  // 3. Split button main click handles 409 parallel_limit with in-app dialog and force: true.
+  const split = startSplitButton(task);
+  const [mainBtn, toggleBtn] = split.children;
+  assert.match(mainBtn.textContent, /Start with Codex/);
+  assert.match(mainBtn.title, /In reserve/);
+  failParallelOnce = true;
+  const clickPromise = mainBtn.onclick({ stopPropagation() {} });
+  await new Promise(r => setImmediate(r));
+  assert.ok(lastDialog && lastDialog.open);
+  assert.match(walk(lastDialog).map(n => n.textContent).join(' '), /2 running · start anyway\?/);
+  const acceptBtn = walk(lastDialog).find(n => n.textContent === 'Start anyway');
+  acceptBtn.onclick();
+  await clickPromise;
+  assert.equal(posts.length, 2);
+  assert.equal(posts[0].url, '/api/tasks/t1/start');
+  assert.equal(posts[0].body.agent, 'codex');
+  assert.equal(posts[0].body.reviewer, 'antigravity');
+  assert.equal(posts[1].body.force, true);
+  assert.equal(refreshed, 1);
+
+  // 4. Dropdown menu shows reserve (selectable) and unavailable (disabled + reason).
+  toggleBtn.onclick({ stopPropagation() {} });
+  const pop = bodyChildren.at(-1);
+  const opts = walk(pop).filter(n => n.cls && n.cls.includes('start-opt'));
+  const claudeOpt = opts.find(n => n.dataset.agent === 'claude' && n.dataset.model === 'sonnet');
+  const kimiOpt = opts.find(n => n.dataset.agent === 'kimi');
+  assert.equal(claudeOpt.disabled, false); // reserve is selectable
+  assert.match(walk(claudeOpt).map(n => n.textContent).join(' '), /⚠ 85%/);
+  assert.equal(kimiOpt.disabled, true); // signed_out is disabled
+  assert.match(walk(kimiOpt).map(n => n.textContent).join(' '), /Signed out/);
+  closeStartMenu();
+})().catch(e => { console.error(e); process.exitCode = 1; });
+'''
+    proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
