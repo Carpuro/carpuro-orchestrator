@@ -3,7 +3,7 @@ import json
 
 from . import config
 
-DEFAULTS = {"idle_minutes": 15,
+DEFAULTS = {"auto_restart": True, "idle_minutes": 15,
             "stalled_minutes": 60, "orphaned_minutes": 1440}
 
 
@@ -17,6 +17,8 @@ def load() -> dict:
 
 def save(data: dict) -> dict:
     result = {**load(), **{k: v for k, v in data.items() if k in DEFAULTS}}
+    if type(result["auto_restart"]) is not bool:
+        raise ValueError("Auto restart must be a boolean")
     for key in ("idle_minutes", "stalled_minutes", "orphaned_minutes"):
         result[key] = int(result[key])
     if not 1 <= result["idle_minutes"] < result["stalled_minutes"] < result["orphaned_minutes"]:

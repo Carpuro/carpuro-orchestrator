@@ -517,6 +517,12 @@ async function refresh(){} async function loadWorkBoard(){} function renderDetai
   assert.match(bar.children[0].textContent,/code changed/);
   assert.equal(bar.children[1].textContent,'Restart Nexo');
   await bar.children[1].onclick(); assert.equal(posts.at(-1).url,'/api/restart');
+  assert.deepEqual(posts.at(-1).body,{when:'idle'});
+  health.draining=true; health.running=2; health.terminals=1; await checkForUpdate();
+  assert.match(bar.children[0].textContent,/Restarting when idle · 2 running · 1 terminal/);
+  assert.equal(bar.children[1].textContent,'Cancel');
+  await bar.children[1].onclick(); assert.deepEqual(posts.at(-1).body,{when:'cancel'});
+  health.draining=false;
   health.stale=false; await checkForUpdate(); assert.equal(document.body.children.length,0);
   const failed=taskRecoveryBox({id:'deadbeef',status:'failed'});
   const row=failed.children[1]; assert.equal(row.children[0].textContent,'Retry');
