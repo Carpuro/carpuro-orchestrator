@@ -13,6 +13,7 @@ resumed later from the CLI or the dashboard.
 from __future__ import annotations
 
 import json
+import ast
 import hashlib
 import logging
 import os
@@ -391,15 +392,15 @@ def after_commit(state: TaskState) -> Literal["checks", "finish_empty", "gate"]:
     return "checks" if state["changed"] else "finish_empty"
 
 
-def checks(state: TaskState, *, target=None) -> TaskState:
+def checks(state: TaskState, *, target=None, command=None) -> TaskState:
     """Run the optional check command (tests, lint, build) in the worktree."""
-    cmd = _opt(state, "check_cmd")
+    cmd = command if command is not None else _opt(state, "check_cmd")
     operations.assert_no_agent(state["task_id"])
     if not cmd:
         trail.safe_add(_subject(state), "checks", "check", "Checks skipped: no command configured",
                        data={"round": state["round"]})
         return {"check_ok": None, "check_output": ""}
-    identity = _validation_identity(state, target=target)
+    identity = _validation_identity(state, target=target, command=cmd)
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     with store.connect() as conn:
         cached = conn.execute("SELECT result FROM validations WHERE task_id=? AND identity=?",
@@ -428,7 +429,7 @@ def checks(state: TaskState, *, target=None) -> TaskState:
         ok, output = False, f"[nexo] check could not start: {exc}\n"
     # Base may advance independently, but the worktree being tested must stay
     # immutable. Retain results for the captured base, never relabel them.
-    after = _validation_identity(state, target=identity["target"])
+    after = _validation_identity(state, target=identity["target"], command=cmd)
     stable = identity == after
     if not stable:
         ok = False
@@ -451,7 +452,7 @@ def checks(state: TaskState, *, target=None) -> TaskState:
     return result
 
 
-def _validation_identity(state, *, target=None):
+def _validation_identity(state, *, target=None, command=None):
     wt = Path(state["worktree"])
     dirty = gitops.git("diff", "--binary", "HEAD", cwd=wt)
     untracked = hashlib.sha256()
@@ -465,7 +466,8 @@ def _validation_identity(state, *, target=None):
             "head": gitops.git("rev-parse", "HEAD", cwd=wt).strip(),
             "tree": gitops.git("rev-parse", "HEAD^{tree}", cwd=wt).strip(),
             "target": target or gitops.git("rev-parse", state["base"], cwd=wt).strip(),
-            "base": state["base"], "command": _opt(state, "check_cmd"), "timeout": _timeout(state),
+            "base": state["base"], "command": command if command is not None else _opt(state, "check_cmd"),
+            "configured_command": _opt(state, "check_cmd"), "timeout": _timeout(state),
             "options": {"PYTHONDONTWRITEBYTECODE": "1"},
             "untracked": untracked.hexdigest(),
             "dirty": hashlib.sha256(dirty.encode()).hexdigest() if dirty else ""}
@@ -524,6 +526,7 @@ def review(state: TaskState) -> TaskState:
                  if state.get("auto_resolving") else "reviewing"))
     wt = Path(state["worktree"])
     current_head = gitops.git("rev-parse", "HEAD", cwd=wt).strip()
+    reviewed_patch = gitops.task_patch_id(wt, state["base"])
     is_followup = state.get("round", 1) >= 2 and bool(state.get("last_review_head") or state.get("round_base"))
     if is_followup:
         delta_base = state.get("last_review_head") or state.get("round_base")
@@ -637,7 +640,7 @@ def review(state: TaskState) -> TaskState:
                    "model": model or "default", "findings": findings}, reviewer)
     return {"review": output, "verdict": verdict, "reviewer": reviewer,
             "reviewer_model": model, "opts": opts, "last_review_head": current_head,
-            "reviewed_patch": gitops.task_patch_id(wt, state["base"]),
+            "reviewed_patch": reviewed_patch,
             "findings": findings, "blocking_findings": blocking_findings,
             "previous_findings": active_findings}
 
@@ -812,6 +815,18 @@ def _archive_diff(state: TaskState) -> None:
 
 def merge(state: TaskState) -> TaskState:
     repo = Path(state["repo"])
+    # Update checks may cover only affected tests. Validate their receipt before
+    # running the configured full suite once for this merge candidate.
+    tested = state.get("validation_identity") or {}
+    current = {**state, "opts": store.options(store.get(state["task_id"]))}
+    if tested.get("command") != _opt(current, "check_cmd") and _opt(current, "check_cmd"):
+        if tested != _validation_identity(current, command=tested.get("command")):
+            _finish(state, "merge_failed", note="Tested state changed. Use Update from main to validate before merging.")
+            return {"decision": {}}
+        state.update(checks(current))
+        if state.get("check_ok") is False:
+            _finish(state, "merge_failed", note="Full checks failed before merge.")
+            return {"decision": {}}
     from . import work as registry
     superseded = json.loads(store.get(state["task_id"])["superseded_work"] or "[]")
     for item in registry._rows("SELECT * FROM work WHERE status IN ('active', 'submitted', 'paused') AND repo = ?", (str(repo),)):
@@ -1401,6 +1416,78 @@ def _resolve_once(state: TaskState, files: list[str]) -> bool:
     return True
 
 
+def _affected_tests(worktree: Path, files: set[str]) -> list[str] | None:
+    """Conservative Python import closure; None means the full suite is needed."""
+    def imports(path):
+        found = set()
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))):
+            if isinstance(node, ast.Import):
+                found.update(a.name for a in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                module = node.module or ""
+                if node.level:
+                    module = "nexo" + ("." + module if module else "")
+                found.add(module)
+                found.update(module + "." + a.name for a in node.names)
+        return found
+
+    selected, modules = set(), set()
+    try:
+        tests = list((worktree / "tests").rglob("test_*.py"))
+        for name in files:
+            path = Path(name)
+            if name.startswith("src/nexo/") and path.suffix == ".py" and path.stem != "__init__":
+                modules.add(".".join(path.with_suffix("").parts[1:]))
+            elif name.startswith("tests/") and path.name.startswith("test_") and path.suffix == ".py" and (worktree / path).is_file():
+                selected.add(name)
+            else:
+                return None
+        # Include tests of modules which depend on the changed modules too.
+        changed_modules = set(modules)
+        sources = {".".join(p.relative_to(worktree / "src").with_suffix("").parts): imports(p)
+                   for p in (worktree / "src/nexo").rglob("*.py")}
+        while True:
+            expanded = modules | {name for name, deps in sources.items() if deps & modules}
+            if expanded == modules:
+                break
+            modules = expanded
+        # Shared fixtures (including autouse fixtures and hooks) can affect tests
+        # without those tests importing the changed module. Their consumers are
+        # not tracked here, so keep the full suite if a conftest depends on any
+        # affected module, directly or through the source import closure.
+        conftests = list((worktree / "tests").rglob("conftest.py"))
+        if (worktree / "conftest.py").is_file():
+            conftests.append(worktree / "conftest.py")
+        if any(imports(path) & modules for path in conftests):
+            return None
+        mapped = set()
+        for test in tests:
+            deps = imports(test)
+            matches = {m for m in modules if m in deps or test.match(f"test_{m.rsplit('.', 1)[-1]}*.py")}
+            if matches:
+                mapped.update(matches)
+                selected.add(test.relative_to(worktree).as_posix())
+        if not changed_modules <= mapped or not selected:
+            return None
+        return sorted(selected)
+    except (OSError, SyntaxError, UnicodeError):
+        return None
+
+
+def _update_check_command(state, files):
+    command = _opt(state, "check_cmd")
+    if not command or files is None:
+        return command
+    # Only narrow a plain whole-suite pytest invocation. Preserve wrappers,
+    # environment setup and flags verbatim; compound/custom commands stay full.
+    if not re.search(r"(?:\bpytest|\bpytest\.exe|\b-m\s+pytest)(?:\s+(?:-[qvx]+|--disable-warnings|--tb=short))*\s*$", command):
+        return command
+    selected = _affected_tests(Path(state["worktree"]), files)
+    if selected is None or any(not re.fullmatch(r"[\w./-]+", p) for p in selected):
+        return command
+    return command.rstrip() + " " + " ".join('"' + p + '"' for p in selected)
+
+
 def _update_from_main(state: TaskState, action: str, *, automatic: bool = False) -> TaskState:
     """Update a branch for either a live gate or an owner recovery checkpoint."""
     task_id = state["task_id"]
@@ -1416,6 +1503,10 @@ def _update_from_main(state: TaskState, action: str, *, automatic: bool = False)
                              "action": action, "automatic": automatic, "round": state.get("round", 0)})
         gitops.recover_task_merge(repo, row["branch"])
         previous_patch = gitops.task_patch_id(wt, target)
+        previous_base = gitops.git("merge-base", "HEAD", target, cwd=wt).strip()
+        changed_files = set(gitops.git("diff", "--name-only", "-z", previous_base, target, cwd=wt).split("\0"))
+        changed_files.update(gitops.git("diff", "--name-only", "-z", f"{target}...HEAD", cwd=wt).split("\0"))
+        changed_files.discard("")
         files = gitops.update_task(wt, target)
     # Only the short Git integration uses the repository lock. A scoped agent
     # or a check suite must not hold up unrelated owner merges.
@@ -1442,12 +1533,33 @@ def _update_from_main(state: TaskState, action: str, *, automatic: bool = False)
     if integrated:
         gitops.git("-c", "rerere.enabled=true", "rerere", cwd=wt)
         gitops.commit_all(wt, f"nexo({task_id}): integrate {row['base']}")
-    if (integrated or previous_patch != gitops.task_patch_id(wt, target)
-            or (state.get("reviewed_patch") and state["reviewed_patch"] != previous_patch)):
+    current_patch = gitops.task_patch_id(wt, target)
+    reviewed_patch = state.get("reviewed_patch")
+    if reviewed_patch != current_patch and state.get("last_review_head"):
+        # Migrate receipts written before context-free patch IDs. Verify the
+        # saved hash against the historical reviewed commit before normalizing.
+        try:
+            head = state["last_review_head"]
+            if reviewed_patch == gitops.task_patch_id(wt, target, head=head, context=None):
+                reviewed_patch = gitops.task_patch_id(wt, target, head=head)
+                state["reviewed_patch"] = reviewed_patch
+        except gitops.GitError:
+            pass  # Missing history cannot establish a valid review receipt.
+    if reviewed_patch is None:
+        # Old checkpoints have no review receipt; the pre-update patch alone
+        # cannot prove what the reviewer saw.
+        reviewed_patch = previous_patch if not state.get("reviewer") else None
+    if reviewed_patch != current_patch:
         # Conflict resolutions change the reviewed patch; invalidate that verdict.
-        state.update(review="", verdict=None)
+        state.update(review="", verdict=None, findings=[], blocking_findings=[], previous_findings=[])
         store.update(task_id, verdict=None)
-    state.update(checks(state, target=target))
+        trail.safe_add(_subject(state), "orchestrator", "review_invalidated",
+                       "Review needed again (change modified by conflict resolution)")
+    elif state.get("verdict") is not None:
+        trail.safe_add(_subject(state), "orchestrator", "review_kept", "Review kept (same change)")
+    changed_files.update(gitops.git("diff", "--name-only", "-z", f"{target}...HEAD", cwd=wt).split("\0"))
+    changed_files.discard("")
+    state.update(checks(state, target=target, command=_update_check_command(state, changed_files)))
     state["diff_stat"] = gitops.diff_stat(wt, row["base"])
     store.update(task_id, merge_conflicts="[]", rebase_state="rebased", finished_at=None,
                  note=None if state.get("check_ok") is not False else "Checks failed after update")
