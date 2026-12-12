@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from nexo import agents, gitops, graph, mergeflow, queueing, server, settings, store
+from nexo import agents, gitops, graph, mergeflow, queueing, server, settings, store, trail
 from nexo.proc import HIDDEN
 
 
@@ -27,6 +27,114 @@ def forbid_agents(monkeypatch):
     def fail(*args, **kwargs):
         pytest.fail("Update must not call an agent")
     monkeypatch.setattr(agents, "run", fail)
+
+
+def checkpoint(task_id):
+    saver = graph._saver()
+    try:
+        return dict(graph.build(saver).get_state(graph._thread(task_id)).values)
+    finally:
+        saver.conn.close()
+
+
+@pytest.mark.parametrize("legacy_receipt", [False, True])
+@pytest.mark.parametrize("integration", ["rebase", "merge"])
+def test_neighboring_main_change_keeps_review_receipt_and_findings(repo, monkeypatch, legacy_receipt, integration):
+    save(repo, "README.md", "first\n" + "middle\n" * 20 + "last\n")
+    calls = []
+    original = agents.run
+    def counted(*args, **kwargs):
+        calls.append(args[1])
+        return original(*args, **kwargs)
+    monkeypatch.setattr(agents, "run", counted)
+    tid = task(repo)
+    state = checkpoint(tid)
+    wt = Path(state["worktree"])
+    save(wt, "README.md", "task first\n" + "middle\n" * 20 + "last\n")
+    state.update(graph.review(state))
+    if legacy_receipt:
+        state["reviewed_patch"] = gitops.task_patch_id(wt, "main", context=None)
+    state["findings"] = [{"severity": "P3", "text": "Keep this finding", "status": "open"}]
+    before = {k: state[k] for k in ("review", "verdict", "findings")}
+    save(repo, "README.md", "first\nmiddle\nmain neighbor\n" + "middle\n" * 18 + "last\n")
+    if integration == "merge":
+        monkeypatch.setattr(gitops, "update_task", gitops.prepare_task_merge)
+    reviewed_calls = calls.count("reviewer")
+    result = graph._update_from_main(state, "rebase")
+    assert {k: result[k] for k in before} == before
+    assert result["reviewed_patch"] == gitops.task_patch_id(wt, "main")
+    assert len(gitops.git("rev-list", "--parents", "-n", "1", "HEAD", cwd=wt).split()) == (3 if integration == "merge" else 2)
+    assert calls.count("reviewer") == reviewed_calls
+    assert any(e["summary"] == "Review kept (same change)" for e in trail.events(f"task:{tid}"))
+
+
+def test_resolved_replacement_invalidates_reviewed_patch(repo, monkeypatch):
+    tid, wt = conflict(repo, "task replacement\n", "main replacement\n")
+    state = checkpoint(tid)
+    state.update(graph.review(state))
+    def resolve(*args, **kwargs):
+        assert args[1] == "worker"
+        (args[3] / "README.md").write_text("resolved replacement\n")
+        return SimpleNamespace(exit_code=0)
+    monkeypatch.setattr(agents, "run", resolve)
+    result = graph._update_from_main(state, "resolve")
+    assert result["verdict"] is None and result["review"] == ""
+    assert result["findings"] == []
+    assert any(e["summary"] == "Review needed again (change modified by conflict resolution)"
+               for e in trail.events(f"task:{tid}"))
+
+
+def test_affected_tests_include_names_imports_and_dependents(tmp_path):
+    files = {
+        "src/nexo/alpha.py": "VALUE = 1\n",
+        "src/nexo/beta.py": "from . import alpha\n",
+        "src/nexo/entry.py": "from . import beta\n",
+        "tests/test_alpha_extra.py": "",
+        "tests/test_importer.py": "from nexo.alpha import VALUE\n",
+        "tests/test_dependent.py": "from nexo import beta\n",
+        "tests/test_unrelated.py": "",
+        "tests/test_owned.py": "",
+    }
+    for name, content in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+    changed = {"src/nexo/alpha.py", "tests/test_owned.py"}
+    expected = ["tests/test_alpha_extra.py", "tests/test_dependent.py", "tests/test_importer.py", "tests/test_owned.py"]
+    assert graph._affected_tests(tmp_path, changed) == expected
+    state = {"worktree": str(tmp_path), "opts": {"check_cmd": "python -m pytest -q"}}
+    assert graph._update_check_command(state, changed) == 'python -m pytest -q ' + " ".join(f'"{p}"' for p in expected)
+    for unknown in ("pyproject.toml", "tests/conftest.py", "src/nexo/missing.py", "src/nexo/__init__.py"):
+        assert graph._affected_tests(tmp_path, {unknown}) is None
+    state["opts"]["check_cmd"] = "python -m pytest -q && custom-check"
+    assert graph._update_check_command(state, changed) == state["opts"]["check_cmd"]
+
+
+@pytest.mark.parametrize("fail_full", [False, True])
+def test_update_selects_main_and_task_tests_then_full_suite_at_merge(repo, monkeypatch, fail_full):
+    for name, content in {"src/nexo/alpha.py": "VALUE = 1\n", "tests/test_alpha.py": "",
+                          "tests/test_owned.py": ""}.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        save(repo, name, content)
+    tid = graph.start("Create FILE=tests/test_owned.py", repo, "fake", "fake")
+    # The fake worker writes a task-owned test file; replace its text with Python.
+    wt = Path(store.get(tid)["worktree"])
+    save(wt, "tests/test_owned.py", "# task test\n")
+    command = "python -m pytest -q"
+    store.update(tid, options=json.dumps({"check_cmd": command}))
+    save(repo, "src/nexo/alpha.py", "VALUE = 2\n")
+    calls = []
+    def check(command, **kwargs):
+        calls.append(command)
+        return SimpleNamespace(returncode=int(fail_full and len(calls) == 2), stdout="result", stderr="")
+    monkeypatch.setattr(graph, "run_check", check)
+    graph.recover(tid, "rebase")
+    assert calls == ['python -m pytest -q "tests/test_alpha.py" "tests/test_owned.py"']
+    graph.resume(tid, "approve")
+    assert calls == ['python -m pytest -q "tests/test_alpha.py" "tests/test_owned.py"', command]
+    assert store.get(tid)["status"] == ("merge_failed" if fail_full else "merged")
+    if fail_full:
+        assert (repo / "tests/test_owned.py").read_text() == ""
 
 
 @pytest.mark.parametrize("status", ["awaiting_approval", "merge_failed", "error", "failed"])

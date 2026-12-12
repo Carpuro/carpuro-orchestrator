@@ -248,8 +248,12 @@ def diff(worktree: Path, base: str) -> str:
     return git("diff", f"{base}...HEAD", cwd=worktree)
 
 
-def task_patch_id(worktree: Path, base: str) -> str:
-    proc = subprocess.run(["git", "patch-id", "--stable"], input=diff(worktree, base),
+def task_patch_id(worktree: Path, base: str, *, head: str = "HEAD", context: int | None = 0) -> str:
+    # Context belongs to the base, not to the task's change. Main can modify
+    # neighboring lines during a clean integration without changing this patch.
+    flags = [] if context is None else [f"--unified={context}"]
+    patch = git("diff", *flags, f"{base}...{head}", cwd=worktree)
+    proc = subprocess.run(["git", "patch-id", "--stable"], input=patch,
                           cwd=worktree, capture_output=True, text=True, encoding="utf-8", **HIDDEN)
     if proc.returncode:
         raise GitError(proc.stderr)
