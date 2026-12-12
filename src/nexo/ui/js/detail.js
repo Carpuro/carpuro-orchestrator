@@ -459,7 +459,7 @@ function decisionBox(d) {
           go.disabled = true;
           try {
             await post(`/api/tasks/${d.id}/queue_approve`, {});
-            try { await post("/api/restart", {}); go.textContent = "Restarting Nexo…"; }
+            try { await post("/api/restart", { when: "idle" }); go.textContent = "Restarting when idle…"; }
             catch (err) { await post(`/api/tasks/${d.id}/queue_approve`, {cancel: true}); throw err; }
           } catch (err) { toast(err.message); go.disabled = false; }
         };
