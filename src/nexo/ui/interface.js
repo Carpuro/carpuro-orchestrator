@@ -887,6 +887,7 @@ function renderObjectivePage() {
       card.onkeydown = e => { if (e.key === "Enter") card.onclick(); };
       if (item.kind === "task" && pendingTask(item)) {
         card.onpointerdown = e => startObjectiveDrag(e, card, board, item);
+        if (typeof startSplitButton === "function") card.append(startSplitButton(item));
         const ready = el("button", "btn sm", name === "Ready" ? "Move to Backlog" : "Mark Ready");
         ready.onclick = async e => { e.stopPropagation(); try { await post(`/api/tasks/${item.id}/${name === "Ready" ? "unready" : "ready"}`, {}); await refresh(); } catch (err) { toast(err.message); } };
         card.append(ready);
@@ -1108,7 +1109,12 @@ function backlogRow(t, pending) {
   title.onclick = () => { if (!suppressAgentClick) select(t.id); };
   row.append(grip, logo(t.agent, "sm"), title, el("span", "backlog-estimate", estimate.text));
   const controls = el("span", "backlog-actions");
-  if (["start", "review", "open"].includes(action.kind)) {
+  const focusAfterStart = () => {
+    const replacement = $("workBoard").querySelector?.(`[data-id="${t.id}"]`); replacement?.focus();
+  };
+  if (action.kind === "start" && typeof startSplitButton === "function") {
+    controls.append(startSplitButton(task, { onStarted: focusAfterStart }));
+  } else if (["start", "review", "open"].includes(action.kind)) {
     const button = el("button", "btn sm" + (action.kind === "review" ? " primary" : ""), (action.kind === "start" ? "▶ " : "") + action.label);
     button.onclick = () => action.action === "open" ? select(t.id) : act(action.action);
     if (action.kind === "start") button.title = "Queue this task; it starts when a slot is free";
@@ -1124,6 +1130,9 @@ function backlogRow(t, pending) {
       state.append(" ", timer);
     }
     controls.append(state);
+    if (["queued", "blocked"].includes(action.kind) && typeof startSplitButton === "function") {
+      controls.append(startSplitButton(task, { onStarted: focusAfterStart }));
+    }
     if (action.action === "unready") {
       const remove = el("button", "btn sm backlog-unqueue", "×"); remove.setAttribute("aria-label", "Unqueue task");
       remove.onclick = () => act("unready"); controls.append(remove);
