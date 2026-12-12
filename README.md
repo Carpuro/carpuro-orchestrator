@@ -1,9 +1,63 @@
 # Nexo
 
-Nexo is a local orchestrator that runs coding agents (Claude Code, Codex, Kimi) on real
-repos. Each task gets its own git worktree and branch, a second agent reviews the
-diff, and nothing is merged without human approval. The workflow is a LangGraph
-graph checkpointed to SQLite, so a task paused for approval survives restarts.
+Nexo is a local orchestrator that runs coding agents (Claude Code, Codex, Antigravity, Kimi
+and custom CLIs) on real repos. Each task gets its own git worktree and branch, a different
+model reviews the diff, and nothing is merged without human approval. The workflow is a
+LangGraph graph checkpointed to SQLite, so a task paused for approval survives restarts.
+
+## What Nexo does today
+
+- **Projects → objectives → tasks → workers.** Objectives have measurable criteria; a criterion is
+  ticked automatically when its task merges. The Objective page has a board, planning and a live queue.
+- **Backlog + parallel queue.** Ready tasks start on their own (priority, dependencies, a per-project
+  parallel limit). Every task runs in its own worktree, so overlapping files never block a start;
+  overlap only plans merges, and open branches are rebased with git after each merge.
+- **Many agents, cross-review.** Workers and reviewers come from local CLIs and subscriptions you
+  already pay for; the reviewer is a different model than the worker. **Smart routing** picks the best
+  affordable worker/reviewer per task (quality per task kind, quota per pool, cost) and explains why;
+  **Start with…** overrides it.
+- **Review policy.** Findings carry severities: only P0/P1 send work back; P2/P3 become follow-up
+  suggestions you can turn into backlog items. Re-reviews check the previous findings.
+- **Recovery without spending tokens.** Needs attention, resume from the failed step, auto-resume after
+  a restart, Update from main, conflict handling that tries git first (rerere, union of added lines) and
+  allows at most one cheap agent attempt, reviewer fallback when a reviewer hits its quota.
+- **Live visibility.** Task trail (advisor, orchestrator, worker, checks, reviewer, owner), running strip
+  and tab badges, live usage per agent (both Antigravity pools), live timers, expandable steps.
+- **Desktop app and advisor chat.** Native window with a single-instance startup guard, plus a
+  right-docked chat with a model picker.
+- **Local-first.** SQLite and LangGraph checkpoints in `~/.nexo`, tokens only in Windows Credential
+  Manager, no cloud service of its own.
+
+## Roadmap
+
+Progress as of 2026-12-12 (live in the dashboard; version history in [docs/roadmap.md](docs/roadmap.md)).
+
+| Objective | Progress | Remaining |
+| --- | --- | --- |
+| **O1 · Nothing gets lost or stuck** | 8/9 | One week of measurement: 0 orphaned tasks and 0 conflict loops |
+| **O2 · Precise with tokens** | 2/9 | Keep reviews when a rebase leaves the change identical; merge train; session continuation for fix rounds; token guard (budget, no-progress pause, reserve); repo map + automatic context manifest; workers run only affected tests; no MCP/secrets by default; Models & roles cost/value page; measure < 10% of a 5-hour window per task |
+| **O3 · See everything live** | 6/8 | Live progress in task detail (activity feed, steering, cost per run); chat 2/3 (selection as context + Nexo tools) and 3/3 (action cards with confirmation) |
+| **O4 · Plan like Jira** | 1/5 | Three-pane layout; timeline and "plan this objective"; continue / follow-up with context and send back with comments; GitHub Issues, then Jira |
+
+Next up: O2 first (it makes every later task cheaper), then O3, then O4. Also planned: workers that
+survive app restarts, and a stable app copy separate from the development repo ("Update Nexo").
+
+## How Nexo is different
+
+| | Single-agent CLIs (Claude Code, Codex, Antigravity used directly) | Cloud coding agents (e.g. Devin, Codex cloud, IDE background agents) | Local worktree managers (e.g. Conductor, Vibe Kanban, Claude Squad) | **Nexo** |
+| --- | --- | --- | --- | --- |
+| Owned, local-first | Local, one tool | Vendor cloud | Local | **Yes: your repo, your machine, your code** |
+| Mixes providers per task (worker vs reviewer) | No | Typically one vendor | Typically pick one agent per session | **Yes, automatically** |
+| Routes by quota and cost across subscriptions | No | No | Typically no | **Yes, per pool, with an explanation** |
+| Objectives, backlog, dependency-aware queue | No | Varies | Typically a task list | **Yes** |
+| Automatic cross-model review with severity policy | No | Typically self-review | Typically manual | **Yes** |
+| Recovery from restarts and conflicts without tokens | No | Managed by vendor | Typically manual | **Yes** |
+| Human approval before merge | Manual | Pull requests | Manual | **Always** |
+
+Comparisons describe typical setups as of late 2026 and vary by tool and version.
+
+Design principles: an advisor plans, agents implement, the owner approves. Spend tokens only on
+progress. Every task is isolated in its own worktree. Nothing merges without the owner.
 
 ```mermaid
 flowchart LR
@@ -262,6 +316,7 @@ will not start a task on a signed-out agent.
 | claude | `claude -p --permission-mode acceptEdits` | `--permission-mode plan` | File edits only; shell commands are denied |
 | codex | `codex exec --sandbox workspace-write` | `--sandbox read-only` | Prompt via stdin (`.cmd` shim on Windows) |
 | kimi | `kimi -p` | `kimi -p` | Prompt mode accepts no permission flags; review is read-only by instruction only |
+| antigravity | `agy --mode accept-edits` (+ `--sandbox` and a session allow-rule for commands when allowed) | `agy --mode plan --sandbox` | Long prompts go through a temp file; usage from `agy usage` (Gemini and Claude/GPT pools) |
 
 ## Tests
 
