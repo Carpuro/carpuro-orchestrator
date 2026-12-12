@@ -35,10 +35,28 @@ def add(task_id):
         return dict(store.get(task_id))
 
 
-def _check(wt, rows, train_id):
+def _check_commands(rows):
     # Different task commands are distinct required checks; shared commands run once.
-    commands = list(dict.fromkeys(store.options(r).get("check_cmd") for r in rows))
-    for command in filter(None, commands):
+    commands = list(dict.fromkeys(command for row in rows
+                                 if isinstance(command := store.options(row).get("check_cmd"), str)
+                                 and command.strip()))
+    if not commands:
+        raise ValueError("Configure a full batch check command (check_cmd) before running the merge train")
+    return commands
+
+
+def _reset_integration(wt, head):
+    # Only used on the train's disposable integration worktree. Task worktrees
+    # and the owner's checkout must never have their generated files removed.
+    gitops.git("reset", "--hard", head, cwd=wt)
+    gitops.git("clean", "-ffd", "-x", cwd=wt)
+
+
+def _check(wt, rows, train_id, *, commands=None):
+    commands = _check_commands(rows) if commands is None else commands
+    if not commands:
+        raise ValueError("A full batch check command is required")
+    for command in commands:
         before = gitops.git("rev-parse", "HEAD", cwd=wt).strip()
         try:
             result = run_check(command, cwd=str(wt), timeout=max(
@@ -51,6 +69,9 @@ def _check(wt, rows, train_id):
             ok, output = False, str(exc)
         ok = ok and before == gitops.git("rev-parse", "HEAD", cwd=wt).strip()
         ok = ok and not gitops.git("status", "--porcelain", "--untracked-files=no", cwd=wt).strip()
+        # Both red and green checks can leave untracked/ignored output. Restore
+        # the candidate before prefix checks or reintegration of later tasks.
+        _reset_integration(wt, before)
         for row in rows:
             log = config.logs_dir(row["id"]) / f"train-{train_id}-{uuid.uuid4().hex[:8]}.log"
             log.write_text(f"$ {command}\n{output}\nPassed: {ok}\n", encoding="utf-8")
@@ -74,7 +95,7 @@ def _integrate(wt, row):
     except gitops.GitError:
         if gitops.merge_pending(wt):
             gitops.abort_merge(wt)
-        gitops.git("reset", "--hard", prior, cwd=wt)
+        _reset_integration(wt, prior)
         raise
 
 
@@ -98,6 +119,9 @@ def run(repo, base="main"):
             stack.enter_context(operations.task(row["id"]))
         if not rows:
             return
+        # Keep the batch's required commands even if their originating task is
+        # ejected, so recovery can never pass without running the full checks.
+        commands = _check_commands(rows)
         train_id = uuid.uuid4().hex[:12]
         branch = f"nexo/train/{train_id}"
         wt = config.home() / f"merge-train-{train_id}"
@@ -124,9 +148,9 @@ def run(repo, base="main"):
             # addition is isolated. Restore later additions and continue.
             while accepted:
                 removed = []
-                while accepted and not _check(wt, [r for r, _ in accepted], train_id):
+                while accepted and not _check(wt, [r for r, _ in accepted], train_id, commands=commands):
                     removed.append(accepted.pop())
-                    gitops.git("reset", "--hard", accepted[-1][1] if accepted else origin, cwd=wt)
+                    _reset_integration(wt, accepted[-1][1] if accepted else origin)
                 if not removed:
                     break
                 culprit, _ = removed.pop()

@@ -50,6 +50,69 @@ def test_three_clean_tasks_one_check(repo, tmp_path, monkeypatch):
     assert not gitops.git("branch", "--list", "nexo/train/*", cwd=repo).strip()
 
 
+@pytest.mark.parametrize("command", [None, "", " \t "])
+def test_missing_batch_check_blocks_before_integration(repo, tmp_path, monkeypatch, command):
+    ids = [task(repo, tmp_path, n, command=command) for n in (1, 2, 3)]
+    original = gitops.git("rev-parse", "main", cwd=repo).strip()
+    calls = checker(monkeypatch)
+    monkeypatch.setattr(gitops, "create_worktree", lambda *a: pytest.fail("Integration started without a check"))
+    with pytest.raises(ValueError, match="full batch check command"):
+        merge_train.run(repo)
+    assert not calls
+    assert gitops.git("rev-parse", "main", cwd=repo).strip() == original
+    for task_id in ids:
+        row = store.get(task_id)
+        assert row["train_state"] == "queued"
+        assert row["check_status"] != "passed"
+
+
+def test_recovery_keeps_batch_check_after_command_task_ejected(repo, tmp_path, monkeypatch):
+    bad = task(repo, tmp_path, 1)
+    good = task(repo, tmp_path, 2, command=None)
+    calls = checker(monkeypatch, "1.txt")
+    merge_train.run(repo)
+    assert len(calls) == 3
+    assert all(command == "full-check" for command, _ in calls)
+    assert store.get(bad)["train_state"] == "ejected"
+    assert store.get(good)["train_state"] == "merged"
+
+
+@pytest.mark.parametrize("bad", [1, 2, 3])
+def test_check_outputs_do_not_block_recovery_or_enter_commits(repo, tmp_path, monkeypatch, bad):
+    (repo / ".gitignore").write_text("ignored-output/\n", encoding="utf-8")
+    gitops.commit_all(repo, "Ignore generated check output")
+    ids = [task(repo, tmp_path, n) for n in (1, 2, 3)]
+    # Cleanup must be confined to the disposable integration worktree.
+    owner_output = repo / "owner-output.txt"
+    owner_output.write_text("keep")
+    task_output = Path(store.get(ids[0])["worktree"]) / "task-output.txt"
+    task_output.write_text("keep")
+    calls = []
+
+    def check(command, cwd, **kwargs):
+        wt = Path(cwd)
+        assert not (wt / "report.json").exists()
+        assert not (wt / "ignored-output").exists()
+        calls.append(command)
+        (wt / "report.json").write_text("generated")
+        (wt / "ignored-output").mkdir()
+        (wt / "ignored-output/cache.txt").write_text("generated")
+        failed = (wt / f"{bad}.txt").exists()
+        return SimpleNamespace(returncode=int(failed), stdout="failure detail" if failed else "green", stderr="")
+
+    checker(monkeypatch)  # Guard against any agent invocation.
+    monkeypatch.setattr(merge_train, "run_check", check)
+    merge_train.run(repo)
+    assert len(calls) > 1
+    for n, task_id in enumerate(ids, 1):
+        assert store.get(task_id)["train_state"] == ("ejected" if n == bad else "merged")
+        assert (repo / f"{n}.txt").exists() == (n != bad)
+    tracked = gitops.git("ls-tree", "-r", "--name-only", "main", cwd=repo).splitlines()
+    assert "report.json" not in tracked
+    assert "ignored-output/cache.txt" not in tracked
+    assert owner_output.read_text() == task_output.read_text() == "keep"
+
+
 @pytest.mark.parametrize("bad", [1, 2, 3])
 def test_failing_task_ejected_rest_continue(repo, tmp_path, monkeypatch, bad):
     ids = [task(repo, tmp_path, n) for n in (1, 2, 3)]
