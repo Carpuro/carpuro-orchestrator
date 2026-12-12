@@ -127,7 +127,7 @@ def rebase_pending(*, repo: str | None = None, task_id: str | None = None, idle:
     """Rebase only idle worktrees. Never stash or rewrite a live worker's edits."""
     with _maintenance:
         for row in store.all_tasks(-1):
-            if (not row["rebase_pending"] or row["status"] in CLOSED
+            if (row["train_state"] in ("queued", "testing") or not row["rebase_pending"] or row["status"] in CLOSED
                     or (task_id and row["id"] != task_id)
                     or (repo and projects.repo_key(row["repo"]) != projects.repo_key(repo))):
                 continue

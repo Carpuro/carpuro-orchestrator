@@ -26,7 +26,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import advisor, agents, availability, bench, config, connections, context, gitops, graph, insights, navigation, operations, planner, roles, store, terminals, trail, usage, work, workspace
-from . import coord, mergeflow, review, queueing
+from . import coord, mergeflow, review, queueing, merge_train
 from . import __version__
 from . import runtime, settings
 from . import activity, chat, projects, objectives
@@ -35,7 +35,7 @@ from .proc import HIDDEN
 TOKEN = secrets.token_urlsafe(24)
 MAX_LOG_CHARS = 40_000
 MAX_DIFF_CHARS = 200_000
-TASK_PATH = re.compile(r"^/api/tasks/([0-9a-f]{4,32})(?:/(approve|reject|revise|rebase|resolve|retry|discard|trail|resume_step|queue_approve))?$")
+TASK_PATH = re.compile(r"^/api/tasks/([0-9a-f]{4,32})(?:/(approve|reject|revise|rebase|resolve|retry|discard|trail|resume_step|queue_approve|train_add|train_run))?$")
 WORK_REVIEW = re.compile(r"^/api/work/([0-9a-f]{8})/(diff|summary)$")
 WORK_FLOW = re.compile(r"^/api/work/([0-9a-f]{8})/(readiness|rebase|ask|retarget)$")
 WORK_PATH = re.compile(r"^/api/work/([0-9a-f]{8})/(merge|abandon|reopen|nudge|reassign|pause|archive|supersede)$")
@@ -1107,11 +1107,24 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, _queue_project(projects.update(project.group(1), body)))
             if path == "/api/objectives":
                 return self._json(201, objectives.save(body))
-            objective_action = re.fullmatch(r"/api/objectives/([0-9a-f]{8})/(plan|run_next)", path)
+            objective_action = re.fullmatch(r"/api/objectives/([0-9a-f]{8})/(plan|run_next|approve_ready)", path)
             if objective_action:
                 obj = objectives.get(objective_action.group(1))
                 if not obj:
                     return self._error(404, "Objective not found")
+                if objective_action.group(2) == "approve_ready":
+                    added, groups = [], {}
+                    for task in store.all_tasks(-1):
+                        if task["objective_id"] == obj["id"] and task["status"] in ("awaiting_approval", "approved", "train_queued"):
+                            try:
+                                row = merge_train.add(task["id"])
+                            except (ValueError, gitops.GitError):
+                                continue
+                            added.append(row["id"])
+                            groups[(row["repo"], row["base"])] = row["id"]
+                    for (repo, base), task_id in groups.items():
+                        _in_background(task_id, merge_train.run, repo, base)
+                    return self._json(202, {"queued": added})
                 if objective_action.group(2) == "run_next":
                     started = _queue_tick(obj["id"])
                     return self._json(200, {"started": started})
@@ -1329,6 +1342,15 @@ class Handler(BaseHTTPRequestHandler):
                 action = match.group(2)
                 if match.group(1) in _active:
                     raise ValueError("Task is already running")
+                if action in ("train_add", "train_run"):
+                    row = store.get(match.group(1))
+                    if row is None:
+                        raise ValueError("Task not found")
+                    if action == "train_add":
+                        merge_train.add(row["id"])
+                    else:
+                        _in_background(row["id"], merge_train.run, row["repo"], row["base"])
+                    return self._json(202, {"id": row["id"], "action": action})
                 if action == "approve" and runtime.health()["stale"]:
                     # Validate the waiting state here; fresh code checks merge blockers.
                     row = graph.check_decision(match.group(1), "queue_approve")

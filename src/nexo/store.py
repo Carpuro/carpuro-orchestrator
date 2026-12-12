@@ -71,6 +71,9 @@ CREATE INDEX IF NOT EXISTS tasks_updated_time ON tasks(julianday(updated_at));
 
 # Columns added after v0.3; existing databases are migrated on connect.
 EXTRA_COLUMNS = {
+    "train_state": "TEXT",
+    "train_id": "TEXT",
+    "train_head": "TEXT",
     "rebase_target": "TEXT",
     "rebase_pending": "INTEGER DEFAULT 0",
     "rebase_state": "TEXT",
@@ -98,6 +101,7 @@ FIELDS = ("status", "verdict", "note", "rounds", "check_status", "worker_seconds
 FIELDS += ("priority", "depends_on", "estimate", "target_date", "acceptance")
 FIELDS += ("rebase_pending", "rebase_state", "rebase_target")
 FIELDS += ("reviewer", "reviewer_model")  # automatic routing picks them when the task starts
+FIELDS += ("train_state", "train_id", "train_head")
 
 
 def _now() -> str:
