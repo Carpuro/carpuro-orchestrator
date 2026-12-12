@@ -74,6 +74,7 @@ def test_antigravity_run_cleans_up_temp_prompt_dir(tmp_path, monkeypatch):
     seen = {}
 
     class FakePopen:
+        pid = 0
         def __init__(self, argv, **kwargs):
             tmpdir = Path(argv[argv.index("--add-dir") + 1])
             seen["tmpdir"] = tmpdir
@@ -85,11 +86,13 @@ def test_antigravity_run_cleans_up_temp_prompt_dir(tmp_path, monkeypatch):
             return 0
 
     monkeypatch.setattr(agents, "resolve", lambda argv: argv)
-    monkeypatch.setattr(agents.subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(agents, "spawn", FakePopen)
+    monkeypatch.setattr(agents, "finish_tree", lambda proc: None)
 
     result = agents.run(agents.get("antigravity"), "reviewer", long_prompt, tmp_path, tmp_path / "run.log")
     assert result.exit_code == 0
-    assert result.output.strip() == "OK"
+    assert result.output.strip().startswith("OK")
+    assert "process 0 exited 0" in result.output
     assert seen["existed"] is True
     assert seen["content"] == long_prompt
     assert not seen["tmpdir"].exists()

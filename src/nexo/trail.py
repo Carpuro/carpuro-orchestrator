@@ -74,7 +74,15 @@ def _backfill(conn, row):
     log_dir = config.home() / "logs" / task_id
     logs = {}
     if log_dir.exists():
-        for path in log_dir.glob("*.log"):
+        paths = list(log_dir.glob("*.log"))
+        # Latest-round aliases point at an immutable run already present here.
+        # Recover each actual run once, without inventing an extra check.
+        immutable_rounds = {m[1] for path in paths
+                            if (m := re.fullmatch(r"check-(\d+)-[0-9a-f]{12}-[0-9a-f]{8}\.log", path.name))}
+        for path in paths:
+            alias = re.fullmatch(r"check-(\d+)\.log", path.name)
+            if alias and alias[1] in immutable_rounds:
+                continue
             match = re.fullmatch(r"(worker|check|review)-(\d+)(?:-[\w-]+)?\.log", path.name)
             if match:
                 try:

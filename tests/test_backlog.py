@@ -440,6 +440,8 @@ def test_merge_automatically_rebases_other_task(backlog_env, tmp_path, monkeypat
     monkeypatch.setattr(graph, "_archive_diff", lambda state: None)
     monkeypatch.setattr(graph.context, "record_outcome", lambda row: None)
     graph.merge({**first, "task_id": first["id"], "round": 1})
+    assert store.get(ids[1])["rebase_pending"]
+    queueing.rebase_pending(repo=str(repo))
     second = store.get(ids[1])
     assert not second["rebase_pending"]
     if conflict:
@@ -467,7 +469,9 @@ def test_running_task_rebase_is_deferred_to_safe_boundary(backlog_env, monkeypat
     monkeypatch.setattr(gitops, "current_branch", lambda path: row["branch"])
     monkeypatch.setattr(gitops, "git", lambda *args, **kwargs: calls.append(args) or "")
     queueing.after_merge(row["repo"])
-    assert store.get(task_id)["rebase_pending"] and not calls
+    assert store.get(task_id)["rebase_pending"]
+    assert all(call[0] == "rev-parse" for call in calls)  # reads only; never rewrite the worker
+    calls.clear()
     store.update(task_id, status="reviewing")
     queueing.rebase_pending(task_id=task_id, idle=True)
     assert not calls  # still inside a running graph node

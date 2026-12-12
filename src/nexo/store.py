@@ -15,6 +15,12 @@ _init_lock = threading.Lock()
 _initialized: set[str] = set()
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS validations (
+    task_id TEXT NOT NULL,
+    identity TEXT NOT NULL,
+    result TEXT NOT NULL,
+    PRIMARY KEY(task_id, identity)
+);
 CREATE TABLE IF NOT EXISTS project_queue (
     project_id TEXT PRIMARY KEY,
     queue_enabled INTEGER NOT NULL DEFAULT 1,
@@ -65,6 +71,7 @@ CREATE INDEX IF NOT EXISTS tasks_updated_time ON tasks(julianday(updated_at));
 
 # Columns added after v0.3; existing databases are migrated on connect.
 EXTRA_COLUMNS = {
+    "rebase_target": "TEXT",
     "rebase_pending": "INTEGER DEFAULT 0",
     "rebase_state": "TEXT",
     "priority": "INTEGER",
@@ -89,7 +96,7 @@ EXTRA_COLUMNS = {
 
 FIELDS = ("status", "verdict", "note", "rounds", "check_status", "worker_seconds", "finished_at", "agent", "model", "options", "merge_conflicts", "auto_resolve_attempts", "superseded_work", "objective_id")
 FIELDS += ("priority", "depends_on", "estimate", "target_date", "acceptance")
-FIELDS += ("rebase_pending", "rebase_state")
+FIELDS += ("rebase_pending", "rebase_state", "rebase_target")
 FIELDS += ("reviewer", "reviewer_model")  # automatic routing picks them when the task starts
 
 

@@ -25,7 +25,7 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import advisor, agents, availability, bench, config, connections, context, gitops, graph, insights, navigation, planner, roles, store, terminals, trail, usage, work, workspace
+from . import advisor, agents, availability, bench, config, connections, context, gitops, graph, insights, navigation, operations, planner, roles, store, terminals, trail, usage, work, workspace
 from . import coord, mergeflow, review, queueing
 from . import __version__
 from . import runtime, settings
@@ -203,7 +203,6 @@ def run_pending_approve(skip_task_ids=()) -> str | None:
         return None
     try:
         row = graph.check_decision(task_id, "approve")
-        store.update(row["id"], status="approve…")
         _in_background(row["id"], graph.resume, row["id"], "approve", "")
     except (ValueError, gitops.GitError, OSError) as exc:
         trail.safe_add(f"task:{task_id}", "orchestrator", "error", "Approve after restart was not performed", str(exc))
@@ -233,7 +232,7 @@ def _merge_on_disk(task_id: str) -> None:
         note = f"Merge subprocess failed: {exc}"
     row = store.get(task_id)
     # The graph owns normal merge failures, including their conflict details.
-    if row["status"] not in ("merged", "merge_failed"):
+    if row and row["status"] not in ("merged", "merge_failed"):
         store.update(task_id, status="merge_failed", note=note)
         trail.safe_add(f"task:{task_id}", "orchestrator", "merge", "Merge failed", note)
 
@@ -245,12 +244,34 @@ def _in_background(task_id: str, fn, *args) -> None:
         if task_id in _active:
             raise ValueError("Task is already running")
         _active.add(task_id)
+    ready = threading.Event()
+    launch_errors = []
     def target():
         try:
-            fn(*args)
-        except Exception:
-            traceback.print_exc()
+            if fn is _merge_on_disk:
+                # The fresh CLI owns the durable claim; never hold it in its
+                # waiting parent, which would deadlock the subprocess.
+                ready.set()
+                fn(*args)
+            else:
+                with operations.task(task_id):
+                    if fn is graph.recover:
+                        store.update(task_id, status=f"{args[1]}…")
+                    elif fn is graph.resume:
+                        store.update(task_id, status=f"{args[1]}…")
+                    elif fn is graph.resume_step:
+                        node = graph.pending_node(task_id)
+                        if node in graph.STEP_STATUS:
+                            store.update(task_id, status=graph.STEP_STATUS[node])
+                    ready.set()
+                    fn(*args)
+        except Exception as exc:
+            if not ready.is_set():
+                launch_errors.append(exc)
+            else:
+                traceback.print_exc()
         finally:
+            ready.set()
             with _active_lock:
                 _active.discard(task_id)
             if _restart_httpd is not None:
@@ -265,6 +286,8 @@ def _in_background(task_id: str, fn, *args) -> None:
         with _active_lock:
             _active.discard(task_id)
         raise
+    if ready.wait(5) and launch_errors:
+        raise launch_errors[0]
 
 
 def _ensure_available(names) -> None:
@@ -619,7 +642,7 @@ def _queue_runner(stop: threading.Event) -> None:
                 with _active_lock:
                     if _restart_drain or _restart_pending:
                         continue
-                queueing.rebase_pending()
+                queueing.rebase_pending(schedule=_in_background)
                 _queue_tick()
         except Exception:
             traceback.print_exc()
@@ -630,20 +653,29 @@ def _recover_orphans() -> set[str]:
     recovered = set()
     for row in store.all_tasks(-1):
         status, task_id = row["status"], row["id"]
-        if (status not in ("queued", "preparing", "committing", "checking", "reviewing", "merging")
+        if (status not in ("queued", "preparing", "committing", "checking", "reviewing", "merging", "rebase…", "resolve…", "resolving conflicts")
                 and not status.startswith(("working", "auto-resolving"))):
             continue
         try:
             with _active_lock:
                 if task_id in _active:
                     continue
-            node = graph.pending_node(task_id)
-            if node is None and status == "queued":
-                # An unstarted queue entry has no checkpoint yet.
-                continue
-            # _active_lock is an RLock, so checking _active and calling _in_background is atomic.
-            with _active_lock:
-                if task_id in _active:
+            with operations.lock(f"task:{task_id}"):
+                try:
+                    operations.assert_no_agent(task_id)
+                except operations.Busy as exc:
+                    # The parent died, but a CLI may still own the edits. Leave
+                    # its process alone and expose why automatic replay stopped.
+                    store.update(task_id, status="interrupted", note=str(exc))
+                    trail.safe_add(f"task:{task_id}", "orchestrator", "note", "Agent state needs inspection", str(exc))
+                    continue
+                if status in ("rebase…", "resolve…", "resolving conflicts"):
+                    note = "Update interrupted. Inspect the retained worktree, then use Update from main or Resolve conflicts."
+                    store.update(task_id, status="merge_failed", note=note)
+                    trail.safe_add(f"task:{task_id}", "orchestrator", "note", "Update interrupted", note)
+                    continue
+                node = graph.pending_node(task_id)
+                if node is None and status == "queued":
                     continue
                 if node is None or node in graph.WORKER_STEPS:
                     note = ("Nexo restarted during the worker round. Resume starts a new round in the same worktree."
@@ -653,8 +685,15 @@ def _recover_orphans() -> set[str]:
                                    {"node": node, "round": row["rounds"] or 0})
                     logging.getLogger(__name__).info("Startup recovery: task %s interrupted (%s)", task_id, node)
                     continue
+            # The execution entrypoint acquires its own claim and rechecks the
+            # receipt. Never retain a claim in the launching thread.
+            with _active_lock:
+                if task_id in _active:
+                    continue
                 _in_background(task_id, graph.resume_step, task_id, True)
                 recovered.add(task_id)
+        except operations.Busy:
+            continue  # another process still owns the lifecycle
         except Exception:
             # A damaged checkpoint must not prevent recovery of the other tasks
             # or stop the queue runner from starting.
@@ -1301,7 +1340,6 @@ class Handler(BaseHTTPRequestHandler):
                     queue_approve(row["id"], cancel=bool(body.get("cancel")))
                     return self._json(200, {"id": row["id"], "action": action})
                 if action == "resume_step":
-                    store.update(row["id"], status=graph.STEP_STATUS[graph.pending_node(row["id"])], note=None, finished_at=None)
                     _in_background(row["id"], graph.resume_step, row["id"])
                     return self._json(202, {"id": row["id"], "action": action})
                 if action == "discard":
@@ -1317,7 +1355,6 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(202, {"id": row["id"], "action": action})
                 if action == "revise" and not feedback:
                     raise ValueError("Revise needs feedback for the worker")
-                store.update(row["id"], status=f"{action}…")
                 if action in ("rebase", "resolve"):
                     _in_background(row["id"], graph.recover, row["id"], action)
                 else:

@@ -316,7 +316,11 @@ def merge(work_id: str) -> dict:
     left = gitops.cleanup_worktree(repo, Path(item["worktree"]), item["branch"])
     _set(item["id"], "merged", f"merged; {left}" if left else None)
     from . import queueing
-    queueing.after_merge(str(repo))
+    try:
+        queueing.after_merge(str(repo))
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception("Post-merge maintenance notification failed for %s", work_id)
     _restack(item)
     _release_claims(item)
     return get(item["id"])

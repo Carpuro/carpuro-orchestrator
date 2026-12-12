@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import subprocess
-import threading
 from pathlib import Path
 
+from . import operations
 from .proc import HIDDEN
 
 
@@ -42,15 +42,12 @@ def current_branch(repo: Path) -> str:
     return git("rev-parse", "--abbrev-ref", "HEAD", cwd=repo).strip()
 
 
-_locks: dict[str, threading.RLock] = {}
-_locks_guard = threading.Lock()
-
-
-def _repo_lock(repo: Path) -> threading.RLock:
+def _repo_lock(repo: Path, *, blocking=True):
     """Serialize operations on a repo's shared .git (parallel tasks in one repo)."""
-    key = str(Path(repo).resolve()).lower()
-    with _locks_guard:
-        return _locks.setdefault(key, threading.RLock())
+    common = Path(git("rev-parse", "--git-common-dir", cwd=repo).strip())
+    if not common.is_absolute():
+        common = repo / common
+    return operations.lock("repo:" + str(common.resolve()).casefold(), blocking=blocking)
 
 
 def create_worktree(repo: Path, worktree: Path, branch: str, base: str) -> None:
@@ -165,6 +162,9 @@ def update_task(worktree: Path, base: str) -> list[str]:
     if not merge_pending(worktree):
         if git("status", "--porcelain", cwd=worktree).strip():
             raise GitError("Commit the task worktree's changes before updating")
+        target = git("rev-parse", base, cwd=worktree).strip()
+        if git("merge-base", target, "HEAD", cwd=worktree).strip() == target:
+            return []
         if not predict_conflicts(worktree, base, "HEAD"):
             try:
                 git("-c", "rerere.enabled=true", "rebase", base, cwd=worktree)
