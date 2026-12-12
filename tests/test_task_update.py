@@ -110,6 +110,43 @@ def test_affected_tests_include_names_imports_and_dependents(tmp_path):
     assert graph._update_check_command(state, changed) == state["opts"]["check_cmd"]
 
 
+@pytest.mark.parametrize("location", ["conftest.py", "tests/conftest.py", "tests/nested/conftest.py"])
+@pytest.mark.parametrize("dependency", ["alpha", "beta"])
+def test_affected_tests_fall_back_for_shared_fixture_dependencies(tmp_path, location, dependency):
+    files = {
+        "src/nexo/alpha.py": "VALUE = 1\n",
+        "src/nexo/beta.py": "from nexo.alpha import VALUE\n",
+        "tests/test_alpha.py": "",
+        "tests/nested/test_consumer.py": "def test_value(shared_value):\n    assert shared_value == 1\n",
+        location: ("import pytest\n\n@pytest.fixture\ndef shared_value():\n"
+                   f"    from nexo.{dependency} import VALUE\n    return VALUE\n"),
+    }
+    for name, content in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    changed = {"src/nexo/alpha.py"}
+    # A matching test filename must not hide consumers of shared fixtures.
+    assert graph._affected_tests(tmp_path, changed) is None
+    command = "python -m pytest -q"
+    state = {"worktree": str(tmp_path), "opts": {"check_cmd": command}}
+    assert graph._update_check_command(state, changed) == command
+
+
+@pytest.mark.parametrize("fixture_source", ["import pytest\n", "def broken(\n"])
+def test_affected_tests_check_conftest_parseability(tmp_path, fixture_source):
+    for name, content in {
+        "src/nexo/alpha.py": "VALUE = 1\n",
+        "tests/test_alpha.py": "",
+        "tests/conftest.py": fixture_source,
+    }.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    expected = ["tests/test_alpha.py"] if fixture_source == "import pytest\n" else None
+    assert graph._affected_tests(tmp_path, {"src/nexo/alpha.py"}) == expected
+
+
 @pytest.mark.parametrize("fail_full", [False, True])
 def test_update_selects_main_and_task_tests_then_full_suite_at_merge(repo, monkeypatch, fail_full):
     for name, content in {"src/nexo/alpha.py": "VALUE = 1\n", "tests/test_alpha.py": "",

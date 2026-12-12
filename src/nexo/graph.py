@@ -1451,6 +1451,15 @@ def _affected_tests(worktree: Path, files: set[str]) -> list[str] | None:
             if expanded == modules:
                 break
             modules = expanded
+        # Shared fixtures (including autouse fixtures and hooks) can affect tests
+        # without those tests importing the changed module. Their consumers are
+        # not tracked here, so keep the full suite if a conftest depends on any
+        # affected module, directly or through the source import closure.
+        conftests = list((worktree / "tests").rglob("conftest.py"))
+        if (worktree / "conftest.py").is_file():
+            conftests.append(worktree / "conftest.py")
+        if any(imports(path) & modules for path in conftests):
+            return None
         mapped = set()
         for test in tests:
             deps = imports(test)
