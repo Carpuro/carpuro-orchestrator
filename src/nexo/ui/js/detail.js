@@ -280,7 +280,21 @@ function renderDetail() {
   if (["awaiting_approval", "merge_failed", "failed", "error"].includes(d.status) && !d.running &&
       (d.readiness?.behind > 0 || d.readiness?.conflicts?.length || d.merge_conflicts?.length) &&
       d.readiness?.checks?.some(c => c.key === "commits" && c.state === "ok")) box.append(mergeRecoveryBox(d));
-  if (d.status === "awaiting_approval" && !d.running) box.append(decisionBox(d));
+  if (d.train_state) {
+    const train = el("div", "note", `Merge train: ${d.train_state}`);
+    train.setAttribute("role", "status");
+    if (["queued", "testing"].includes(d.train_state) && !d.running) {
+      const run = el("button", "btn", "Run merge train");
+      run.onclick = async () => {
+        run.disabled = true;
+        try { await post(`/api/tasks/${d.id}/train_run`, {}); await refresh(); }
+        catch (e) { toast(e.message); run.disabled = false; }
+      };
+      train.append(run);
+    }
+    box.append(train);
+  }
+  if (["awaiting_approval", "approved"].includes(d.status) && !d.running) box.append(decisionBox(d));
   if (d.followups?.length) box.append(followupsBox(d));
 
   const tabs = el("div", "tabs");
@@ -474,6 +488,13 @@ function decisionBox(d) {
   revise.onclick = () => fb.value.trim() ? act("revise") : (fb.focus(), toast("Write feedback for the worker first."));
   reject.onclick = () => act("reject");
   row.append(fb, approve, revise, reject);
+  const train = el("button", "btn", "Add to merge train");
+  train.onclick = async () => {
+    train.disabled = true;
+    try { await post(`/api/tasks/${d.id}/train_add`, {}); await refresh(); }
+    catch (e) { toast(e.message); train.disabled = false; }
+  };
+  row.append(train);
   wrap.append(row, decisionNote);
   return wrap;
 }

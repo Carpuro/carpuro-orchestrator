@@ -770,6 +770,7 @@ function objectiveItems(objective) {
 }
 
 function objectiveColumn(item) {
+  if (["train_queued", "train_testing"].includes(item.status)) return "In review";
   if (["rejected", "discarded", "cancelled", "abandoned", "archived", "superseded", "reassigned"].includes(item.status)) return "Discarded";
   if (["merged", "done", "no_changes"].includes(item.status)) return "Done";
   if (item.status === "backlog") return "Backlog";
@@ -810,6 +811,10 @@ function renderObjectivePage() {
   root.append(progress, el("p", "muted", `${p.done}/${p.total} tasks done · ${p.criteria_met}/${p.criteria_total} criteria met · Target: ${objective.target_date || "not set"}`));
   if (project) root.append(projectQueue(project, renderObjectivePage));
   const actions = el("div", "library-actions");
+  button(actions, "Approve all ready", async () => {
+    const result = await post(`/api/objectives/${objective.id}/approve_ready`, {});
+    toast(`${result.queued.length} tasks added to merge train`); await refresh();
+  });
   const unplanned = objective.criteria.map((c, i) => i).filter(i => !objective.criteria[i].met && !items.some(t => t.kind === "task" && t.criterion_index === i && objectiveColumn(t) !== "Discarded"));
   const plan = indices => startObjectivePlan(objective, indices);
   const planning = objectivePlans.get(objective.id), planningBusy = planning?.state === "running";
