@@ -1973,17 +1973,22 @@ function readinessCard(item) {
 async function checkForUpdate() {
   try {
     const h = await api("/api/health");
+    const state = await api("/api/restart");
     let bar = document.getElementById("updateBanner");
-    if (h.stale || (h.installed && h.installed !== h.version)) {
+    if (state.draining || state.restarting || h.stale || (h.installed && h.installed !== h.version)) {
       if (!bar) {
         bar = el("div", "update-banner"); bar.id = "updateBanner";
         document.body.insertBefore(bar, document.body.firstChild);
       }
-      bar.replaceChildren(el("span", null, "Nexo's code changed since this window started: restart to load it"));
-      const restart = el("button", "btn", "Restart Nexo");
+      const message = state.restarting ? "Restarting Nexo…" : state.draining
+        ? `Restarting when idle · ${state.running} running${state.terminals ? ` · ${state.terminals} terminal(s) open` : ""}`
+        : "Nexo's code changed since this window started: restart to load it";
+      bar.replaceChildren(el("span", null, message));
+      const restart = el("button", "btn", state.draining ? "Cancel" : "Restart Nexo");
+      restart.disabled = !!state.restarting || h.restart_available === false;
       restart.onclick = async () => {
         restart.disabled = true;
-        try { await post("/api/restart", {}); restart.textContent = "Restarting Nexo?"; }
+        try { await post("/api/restart", { when: state.draining ? "cancel" : "idle" }); await checkForUpdate(); }
         catch (e) { toast(e.message); restart.disabled = false; }
       };
       bar.append(restart);
@@ -1992,7 +1997,7 @@ async function checkForUpdate() {
 }
 // Only in a real page: tests load this file in Node, where a timer would keep the process alive.
 if (typeof window !== "undefined" && typeof document !== "undefined" && document.body) {
-  setTimeout(() => { checkForUpdate(); setInterval(checkForUpdate, 30000); }, 4000);
+  setTimeout(() => { checkForUpdate(); setInterval(checkForUpdate, 2000); }, 4000);
 }
 
 
@@ -2003,6 +2008,9 @@ async function openRecoverySettings() {
     form.append(el("h2", null, "Recovery & idle settings"));
     form.append(el("div", "muted", "Updates from main try Git conflict recovery automatically without tokens. Resolve conflicts allows one agent attempt."));
     const inputs = {};
+    const autoRestart = el("input"); autoRestart.type = "checkbox"; autoRestart.checked = settings.auto_restart !== false;
+    const autoLabel = el("label", null, "Restart automatically when Nexo's code changed and nothing is running");
+    autoLabel.append(autoRestart); form.append(autoLabel);
     for (const [key, title] of [["idle_minutes", "Idle after (minutes)"], ["stalled_minutes", "Stalled after (minutes)"], ["orphaned_minutes", "Orphaned after (minutes)"]]) {
       const input = el("input"); input.type = "number"; input.min = "1"; input.value = settings[key];
       const label = el("label", null, title); label.append(input); form.append(label); inputs[key] = input;
@@ -2011,7 +2019,7 @@ async function openRecoverySettings() {
     close.onclick = () => dlg.close();
     save.onclick = async () => {
       try {
-        const values = {};
+        const values = { auto_restart: autoRestart.checked };
         for (const [key, input] of Object.entries(inputs)) values[key] = Number(input.value);
         await post("/api/settings", values); dlg.close(); await loadWorkBoard();
       } catch (e) { error.textContent = e.message; }

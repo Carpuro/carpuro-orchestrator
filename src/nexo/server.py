@@ -87,6 +87,9 @@ def _refresh_in_background() -> None:
 _active: set[str] = set()
 _active_lock = threading.RLock()
 _restart_pending = False
+_restart_drain = False
+_restart_httpd = None
+_restart_cancelled_code = None
 _background_lock = threading.Lock()
 _queue_thread: threading.Thread | None = None
 _queue_stop: threading.Event | None = None
@@ -237,7 +240,7 @@ def _merge_on_disk(task_id: str) -> None:
 
 def _in_background(task_id: str, fn, *args) -> None:
     with _active_lock:
-        if _restart_pending:
+        if _restart_pending or _restart_drain:
             raise ValueError("Nexo is restarting")
         if task_id in _active:
             raise ValueError("Task is already running")
@@ -250,6 +253,11 @@ def _in_background(task_id: str, fn, *args) -> None:
         finally:
             with _active_lock:
                 _active.discard(task_id)
+            if _restart_httpd is not None:
+                try:
+                    _restart_tick(_restart_httpd)
+                except Exception:
+                    logging.getLogger(__name__).exception("Idle restart check failed")
 
     try:
         threading.Thread(target=target, name=f"nexo-{task_id}", daemon=True).start()
@@ -380,7 +388,7 @@ def _queue_tick(objective_id: str | None = None) -> list[str]:
     """Fill each repository's slots with tasks whose workers are available."""
     started = []
     with _active_lock:
-        if _restart_pending:
+        if _restart_pending or _restart_drain:
             return started
         rows = [dict(r) for r in store.all_tasks(-1)]
         busy = {}
@@ -425,11 +433,53 @@ def _queue_tick(objective_id: str | None = None) -> list[str]:
     return started
 
 
+def _restart_status() -> dict:
+    with _active_lock:
+        return {"draining": _restart_drain, "restarting": _restart_pending,
+                "running": len(_active),
+                "terminals": sum(bool(t["alive"]) for t in terminals.manager.list())}
+
+
+def _restart_tick(httpd) -> None:
+    """Reserve idle shutdown atomically with task and terminal starts."""
+    global _restart_drain, _restart_pending
+    with _active_lock:
+        callback = getattr(httpd, "restart_callback", None)
+        if _restart_pending or not callback:
+            return
+        if not _restart_drain and settings.load()["auto_restart"]:
+            health = runtime.health()
+            if health["stale"] and health.get("disk_code") != _restart_cancelled_code:
+                _restart_drain = True
+        if not _restart_drain or _active or any(t["alive"] for t in terminals.manager.list()):
+            return
+        _restart_pending = True
+
+        def restart():
+            global _restart_pending
+            try:
+                callback()
+            except Exception:
+                with _active_lock:
+                    _restart_pending = False
+                logging.getLogger(__name__).exception("Idle restart failed")
+
+        threading.Thread(target=restart, name="nexo-restart", daemon=True).start()
+
+
 def _queue_runner(stop: threading.Event) -> None:
-    while not stop.wait(10):
+    next_queue = time.monotonic() + 10
+    while not stop.wait(1):
         try:
-            queueing.rebase_pending()
-            _queue_tick()
+            if _restart_httpd is not None and (_restart_drain or time.monotonic() >= next_queue):
+                _restart_tick(_restart_httpd)
+            if time.monotonic() >= next_queue:
+                next_queue = time.monotonic() + 10
+                with _active_lock:
+                    if _restart_drain or _restart_pending:
+                        continue
+                queueing.rebase_pending()
+                _queue_tick()
         except Exception:
             traceback.print_exc()
 
@@ -473,8 +523,9 @@ def _recover_orphans() -> set[str]:
 
 def start_background(httpd: Server) -> threading.Event:
     """Recover orphan tasks once, then start pending approvals and the queue."""
-    global _queue_thread, _queue_stop, _recovered_startup
+    global _queue_thread, _queue_stop, _recovered_startup, _restart_httpd
     with _background_lock:
+        _restart_httpd = httpd
         recovered = set()
         if not _recovered_startup:
             recovered = _recover_orphans()
@@ -651,6 +702,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(404, "Not found")
         if not self._authorized():
             return self._error(HTTPStatus.UNAUTHORIZED, "Missing or invalid token")
+        if path == "/api/restart":
+            return self._json(200, _restart_status())
         activity_match = re.fullmatch(r"/api/tasks/([0-9a-f]{4,32})/activity", path)
         if activity_match:
             row = store.get(activity_match.group(1))
@@ -839,7 +892,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._error(404, "Not found")
 
     def do_POST(self):
-        global _restart_pending
+        global _restart_pending, _restart_drain, _restart_httpd, _restart_cancelled_code
         if not self._local_host():
             return self._error(HTTPStatus.FORBIDDEN, "Host not allowed")
         if not self._authorized():
@@ -901,9 +954,28 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/settings":
                 return self._json(200, settings.save(body))
             if path == "/api/restart":
-                if any(t["alive"] for t in terminals.manager.list()):
-                    raise ValueError("Close running terminals before restarting Nexo")
+                when = body.get("when", "now")
+                if when not in ("now", "idle", "cancel"):
+                    raise ValueError("Restart when must be now, idle or cancel")
+                if when in ("idle", "cancel"):
+                    with _active_lock:
+                        if _restart_pending:
+                            raise ValueError("Nexo is restarting")
+                        if not getattr(self.server, "restart_callback", None):
+                            raise ValueError("Restart is unavailable for this embedded server; reopen Nexo")
+                        _restart_httpd = self.server
+                        _restart_drain = when == "idle"
+                        if when == "cancel":
+                            _restart_cancelled_code = runtime.health().get("disk_code")
+                        self._json(202 if _restart_drain else 200, _restart_status())
+                    if when == "idle":
+                        _restart_tick(self.server)
+                    return
                 with _active_lock:
+                    if _restart_pending:
+                        raise ValueError("Nexo is restarting")
+                    if any(t["alive"] for t in terminals.manager.list()):
+                        raise ValueError("Close running terminals before restarting Nexo")
                     if _active:
                         raise ValueError("Wait for running tasks to finish before restarting Nexo")
                     callback = getattr(self.server, "restart_callback", None)
@@ -918,8 +990,11 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/api/workspace/save", "/api/workspace/vscode", "/api/terminals"):
                 root = workspace.target(body.get("repo") or "", body.get("task_id") or "", body.get("work_id") or "")
                 if path == "/api/terminals":
-                    return self._json(201, terminals.manager.create(root, body.get("profile") or "shell",
-                        body.get("task_id") or "", body.get("rows", 24), body.get("cols", 100)))
+                    with _active_lock:
+                        if _restart_drain or _restart_pending:
+                            raise ValueError("Nexo is restarting; cancel the idle restart to open a terminal")
+                        return self._json(201, terminals.manager.create(root, body.get("profile") or "shell",
+                            body.get("task_id") or "", body.get("rows", 24), body.get("cols", 100)))
                 if path.endswith("/vscode"):
                     return self._json(200, workspace.open_vscode(root, body.get("path") or ""))
                 return self._json(200, workspace.save(root, body.get("path") or "", body.get("content"), body.get("version") or ""))
