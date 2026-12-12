@@ -101,3 +101,13 @@ pre.code span { display: block; padding: 0 var(--space-3); white-space: pre; }
 }
 
 .task-route { margin-top: var(--space-2); font-size: 12px; line-height: 1.4; }
+.activity-feed { max-height: 55vh; min-height: 160px; overflow: auto; overflow-anchor: none; padding: var(--space-3); }
+.activity-event { padding: var(--space-2) 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.activity-event > summary { cursor: pointer; }
+.activity-icon { display: inline-block; width: 26px; }
+.activity-event time { margin-right: var(--space-2); font-size: 11px; }
+.activity-text, .activity-body { white-space: pre-wrap; font: 12px/1.6 var(--mono); }
+.activity-body { margin: var(--space-2) 0; }
+.activity-error { color: var(--bad); }
+.activity-files { padding: var(--space-3); border-bottom: 1px solid var(--line); }
+.activity-files > b, .activity-files > span { display: block; margin-bottom: var(--space-2); }

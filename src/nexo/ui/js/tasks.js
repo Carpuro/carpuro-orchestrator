@@ -59,6 +59,11 @@ async function refresh() {
   try {
     const delta = await api(`/api/tasks?since=${encodeURIComponent(tasksSince)}`);
     const previous = new Map(tasks.map(t => [t.id, t]));
+    const usageChanged = delta.tasks.some(fresh => {
+      const old = previous.get(fresh.id);
+      return old && (old.rounds !== fresh.rounds || old.worker_seconds !== fresh.worker_seconds ||
+        old.verdict !== fresh.verdict || old.status !== fresh.status || (old.running && !fresh.running));
+    });
     for (const fresh of delta.tasks) {
       if (tasksSince !== "1970-01-01T00:00:00Z" && needsRefresh(previous.get(fresh.id), fresh)) {
         taskPulses.set(fresh.id, Date.now() + 3000);
@@ -66,6 +71,7 @@ async function refresh() {
       previous.set(fresh.id, fresh);
     }
     tasks = [...previous.values()].sort((a, b) => (b.created_at || "").localeCompare(a.created_at || ""));
+    if (usageChanged) loadUsage(true).catch(() => {});
     // Store timestamps have second precision: overlap the boundary second.
     tasksSince = new Date(Date.parse(delta.server_time) - 1000).toISOString();
     if (typeof checkTaskNotifications === "function") checkTaskNotifications(tasks);
@@ -388,7 +394,7 @@ function initComposer() {
       $("cUndoPlan").hidden = true; $("cPlanInfo").textContent = "";
       advice.local = advice.ai = advice.aiKey = null; renderAdvice();
       toast(backlog ? "Added to backlog" : res.ids.length > 1 ? `${res.ids.length} parallel runs started` : `Task ${res.id} started`);
-      setView("tasks"); selected = res.id; tab = "logs";
+      setView("tasks"); selected = res.id; tab = null;
       await refresh();
     } catch (e) { $("cErr").textContent = e.message; }
     finally { btn.disabled = false; $("cBacklog").disabled = false; updateSummary(); }

@@ -48,6 +48,125 @@ def test_codex_large_transcript_reads_recent_tail_only(tmp_path, monkeypatch):
     assert usage.read_codex(tmp_path)["windows"][0]["used"] == 23
 
 
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_file_cache_uses_mtime_and_returns_independent_data(tmp_path, monkeypatch, agent):
+    from pathlib import Path
+    import os
+
+    if agent == "claude":
+        path = tmp_path / ".claude.json"
+        payload = {"cachedUsageUtilization": {"utilization": {"limits": [{"kind": "session", "percent": 12}]}}}
+    else:
+        path = tmp_path / ".codex" / "sessions" / "rollout-demo.jsonl"
+        path.parent.mkdir(parents=True)
+        payload = {"payload": {"rate_limits": {"primary": {"used_percent": 12, "window_minutes": 300}}}}
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    reader = getattr(usage, "read_" + agent)
+    first = reader(tmp_path)
+    first["windows"][0]["used"] = 99
+    original = Path.open
+    calls = []
+
+    def opened(self, *args, **kwargs):
+        if self == path:
+            calls.append(self)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", opened)
+    assert reader(tmp_path)["windows"][0]["used"] == 12
+    assert calls == []
+    stamp = path.stat().st_mtime_ns + 1_000_000_000
+    os.utime(path, ns=(stamp, stamp))
+    assert reader(tmp_path)["windows"][0]["used"] == 12
+    assert calls == [path]
+    if agent == "codex":
+        newer = path.with_name("rollout-new.jsonl")
+        payload["payload"]["rate_limits"]["primary"]["used_percent"] = 23
+        newer.write_text(json.dumps(payload), encoding="utf-8")
+        os.utime(newer, ns=(stamp + 1_000_000_000, stamp + 1_000_000_000))
+        assert reader(tmp_path)["windows"][0]["used"] == 23
+
+
+def test_cached_window_resets_without_source_change(tmp_path, monkeypatch):
+    now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    (tmp_path / ".claude.json").write_text(json.dumps({"cachedUsageUtilization": {"utilization": {"limits": [
+        {"kind": "session", "percent": 82, "resets_at": (now + timedelta(minutes=1)).isoformat()}
+    ]}}}))
+    monkeypatch.setitem(usage.READERS, "claude", lambda: usage.read_claude(tmp_path))
+    monkeypatch.setattr(usage, "_now", lambda: now)
+    assert usage.status("claude")["used"] == 82
+    monkeypatch.setattr(usage, "_now", lambda: now + timedelta(minutes=2))
+    result = usage.status("claude")
+    assert result["used"] == 0
+    assert result["windows"][0]["expired"]
+    assert result["level"] == "ok"
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_live_usage_off_never_reads_credentials_or_network(monkeypatch, agent):
+    monkeypatch.setattr(usage, "_usage_request", lambda *a: pytest.fail("network while disabled"))
+    monkeypatch.setitem(usage.READERS, agent, lambda: {"source": "local", "windows": []})
+    assert usage.policy()["live_usage"] is False
+    assert usage.status(agent)["source"] == "local"
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+@pytest.mark.parametrize("fails", [False, True])
+def test_live_usage_throttles_and_falls_back(monkeypatch, agent, fails):
+    from pathlib import Path
+
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    root = Path.home() / (".claude" if agent == "claude" else ".codex")
+    root.mkdir()
+    auth = {"claudeAiOauth": {"accessToken": "test-session"}} if agent == "claude" else {
+        "tokens": {"access_token": "test-session", "account_id": "test-account"}}
+    (root / (".credentials.json" if agent == "claude" else "auth.json")).write_text(json.dumps(auth))
+    usage.save_policy(20, 70, True, True)
+    clock = [1000.0]
+    monkeypatch.setattr(usage.time, "monotonic", lambda: clock[0])
+    calls = []
+
+    def request(url, headers):
+        calls.append(url)
+        assert headers["Authorization"] == "Bearer test-session"
+        if fails:
+            raise OSError("test-session must never be exposed")
+        return {"five_hour": {"utilization": 42, "resets_at": "2030-01-01T00:00:00Z"}} if agent == "claude" else {
+            "rate_limit": {"primary_window": {"used_percent": 42, "reset_at": 1900000000}}}
+
+    monkeypatch.setattr(usage, "_usage_request", request)
+    monkeypatch.setitem(usage.READERS, agent, lambda: {"source": "local", "windows": []})
+    first = usage.status(agent)
+    assert first["source"] == ("local" if fails else f"{agent.title()} account usage")
+    if not fails:
+        assert first["windows"][0]["used"] == 42
+    assert "test-session" not in json.dumps(first)
+    usage.status(agent)
+    assert len(calls) == 1
+    clock[0] += 301
+    usage.status(agent)
+    assert len(calls) == 2
+    usage.save_policy(20, 70, True, False)
+    assert usage.status(agent)["source"] == "local"
+    assert len(calls) == 2
+
+
+def test_usage_credentials_are_never_redirected():
+    assert usage._NoUsageRedirect().redirect_request(None, None, 302, "", {}, "https://example.com") is None
+
+
+def test_live_usage_off_never_reads_credentials(monkeypatch):
+    from pathlib import Path
+
+    assert usage.policy()["live_usage"] is False
+    monkeypatch.setattr(usage, "_usage_request", lambda *args: pytest.fail("network while disabled"))
+    monkeypatch.setattr(Path, "read_text", lambda *args, **kwargs: pytest.fail("credential read while disabled"))
+    monkeypatch.setattr(usage, "policy", lambda: dict(usage.DEFAULT_POLICY))
+    assert usage.read_live("claude") is None
+    assert usage.read_live("codex") is None
+
+
 @pytest.mark.parametrize("used,level", [(20, "ok"), (70, "conserve"), (80, "reserve")])
 def test_usage_thresholds_and_expired_windows(monkeypatch, used, level):
     future = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()

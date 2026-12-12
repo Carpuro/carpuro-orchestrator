@@ -29,7 +29,7 @@ from . import advisor, agents, availability, bench, config, connections, context
 from . import coord, mergeflow, review, queueing
 from . import __version__
 from . import runtime, settings
-from . import chat, projects, objectives
+from . import activity, chat, projects, objectives
 from .proc import HIDDEN
 
 TOKEN = secrets.token_urlsafe(24)
@@ -704,6 +704,20 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(HTTPStatus.UNAUTHORIZED, "Missing or invalid token")
         if path == "/api/restart":
             return self._json(200, _restart_status())
+        activity_match = re.fullmatch(r"/api/tasks/([0-9a-f]{4,32})/activity", path)
+        if activity_match:
+            row = store.get(activity_match.group(1))
+            if row is None:
+                return self._error(404, "Task not found")
+            query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+            try:
+                after = int(query.get("after", ["0"])[0])
+                if after < 0:
+                    raise ValueError
+            except ValueError:
+                return self._error(400, "after must be a nonnegative byte offset")
+            return self._json(200, activity.page(dict(row), after, query.get("source", [None])[0],
+                                                 running=row["id"] in _active))
         if path == "/api/tasks":
             query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
             if "since" in query:
@@ -1034,7 +1048,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, _queue_project(project))
             if path == "/api/usage-policy":
                 return self._json(200, usage.save_policy(body.get("reserve_percent", 20), body.get("conserve_percent", 70),
-                                                         body.get("fallback", True)))
+                                                         body.get("fallback", True), body.get("live_usage", False)))
             summary = WORK_REVIEW.match(path)
             if summary and summary.group(2) == "summary":
                 return self._json(200, review.summarize(summary.group(1)))
